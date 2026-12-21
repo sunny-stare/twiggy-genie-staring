@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 from app.api.auth import current_user_session
 from app.api.auth import router as auth_router
@@ -29,6 +32,20 @@ app.include_router(auth_router)
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "version": "0.1.0"}
+
+
+@app.get("/api/ops/stream", include_in_schema=False)
+async def stream_probe(
+    _session: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+) -> StreamingResponse:
+    """Emit two synthetic events so deployment checks can detect proxy buffering."""
+
+    async def events() -> AsyncIterator[str]:
+        yield 'data: {"probe":"start"}\n\n'
+        await asyncio.sleep(1)
+        yield 'data: {"probe":"done"}\n\n'
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 @app.get("/mcp")

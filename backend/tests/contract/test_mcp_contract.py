@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.api import auth
 from app.mcp.registry import list_registered_tool_names
 
 CONTRACT_PATH = Path(__file__).resolve().parents[3] / "contracts" / "mcp_tools.json"
@@ -48,3 +51,15 @@ def test_health_endpoint(client: TestClient) -> None:
     resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
+
+
+def test_eval_token_issuance_is_limited(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(auth, "_eval_requests", deque())
+    monkeypatch.setattr(auth.settings, "eval_token_rate_limit_per_min", 1)
+    payload = {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500}
+    assert client.post("/api/eval/token", json=payload).status_code == 200
+    response = client.post("/api/eval/token", json=payload)
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "60"

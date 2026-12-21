@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       - run: uv run ruff check .
       - run: uv run pytest
 
@@ -39,5 +39,34 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm ci || npm install
+      - run: npm ci
       - run: npm run build
+
+  deployment-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: twiggy
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: twiggy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U twiggy -d twiggy"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - run: docker build -t twiggy-smoke .
+      - name: Boot against PostgreSQL and check the proxy
+        env:
+          DATABASE_URL: postgresql+psycopg://twiggy:ci-only@127.0.0.1:5432/twiggy
+        run: |
+          export SECRET_KEY="$(openssl rand -hex 32)"
+          docker run --detach --name twiggy --network host -e DATABASE_URL -e SECRET_KEY twiggy-smoke
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/health
+          uv run --directory backend --locked --no-dev python scripts/smoke_deployment.py http://127.0.0.1:8080
+      - if: failure()
+        run: docker logs twiggy
