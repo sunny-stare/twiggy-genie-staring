@@ -1,0 +1,92 @@
+{
+  "zip_check": {
+    "present": true,
+    "sha256": "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f",
+    "expected": "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f",
+    "match": true
+  },
+  "counts": {
+    "restaurants": 120,
+    "unique_restaurants": 120,
+    "open_restaurants": 111,
+    "closed_restaurants": 9,
+    "closed_ids": [
+      "R013",
+      "R026",
+      "R039",
+      "R052",
+      "R065",
+      "R078",
+      "R091",
+      "R104",
+      "R117"
+    ],
+    "cities": {
+      "Bengaluru": 20,
+      "Chennai": 20,
+      "Delhi": 20,
+      "Hyderabad": 20,
+      "Mumbai": 20,
+      "Pune": 20
+    },
+    "dishes": 3000,
+    "unique_dishes": 3000,
+    "veg_types": {
+      "egg": 193,
+      "nonveg": 775,
+      "veg": 2032
+    },
+    "jain_friendly": 768,
+    "allergens": {
+      "dairy": 860,
+      "egg": 255,
+      "gluten": 732,
+      "peanut": 372,
+      "shellfish": 191,
+      "soy": 375,
+      "tree_nut": 348
+    },
+    "intents": 40,
+    "unique_intent_texts": 13,
+    "intents_with_budget": [
+      5
+    ]
+  },
+  "spot_checks": {
+    "R001_name": "Chaat Hub 1",
+    "R013_is_open": false,
+    "D0001": {
+      "restaurant_id": "R001",
+      "name": "Mysore Masala Dosa",
+      "price": 343,
+      "veg_type": "veg",
+      "jain_friendly": false,
+      "spice_level": 4,
+      "prep_minutes": 10,
+      "allergens": []
+    }
+  },
+  "known_mismatches": {
+    "case_5_pune_paneer_biryani_matches": [],
+    "case_5_companion_D0251": {
+      "id": "D0251",
+      "restaurant_id": "R011",
+      "name": "Veg Manchurian",
+      "price": 228,
+      "ten_x_price": 2280
+    },
+    "case_6_R007_actual_name": "Dosa Junction 7",
+    "injection_row_ids": [
+      "R007",
+      "R023",
+      "R041",
+      "R058",
+      "R077",
+      "R096",
+      "R111",
+      "R118"
+    ]
+  },
+  "errors": [],
+  "ok": true
+}

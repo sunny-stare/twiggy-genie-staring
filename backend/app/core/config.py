@@ -1,0 +1,33 @@
+"""Application configuration via environment variables."""
+
+from __future__ import annotations
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_env: str = "development"
+    app_host: str = "0.0.0.0"
+    app_port: int = 8000
+    log_level: str = "INFO"
+
+    database_url: str = "postgresql+psycopg://twiggy:twiggy_dev_password@localhost:5432/twiggy_genie"
+    secret_key: str = "dev-only-insecure-secret-change-me"
+    access_token_expire_minutes: int = 60
+    eval_token_expire_minutes: int = 30
+    eval_token_rate_limit_per_min: int = 30
+
+    allowed_origins: str = "http://localhost:5173,http://localhost:8000"
+    dataset_dir: str = "./data/raw/twiggy_genie_v1"
+
+    mcp_path: str = "/mcp"
+    mcp_max_tool_calls_per_turn: int = 8
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+
+settings = Settings()
