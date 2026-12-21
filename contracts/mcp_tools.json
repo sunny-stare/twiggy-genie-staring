@@ -1,0 +1,46 @@
+{
+  "contract_version": "0.1.0",
+  "mcp_path": "/mcp",
+  "transport": "streamable-http",
+  "auth": "Authorization: Bearer <token>",
+  "required_tools": [
+    "search_restaurants",
+    "get_menu",
+    "add_to_cart",
+    "view_cart",
+    "preview_order",
+    "place_order",
+    "track_order",
+    "cancel_order"
+  ],
+  "units": {
+    "public_price": "INR_rupees",
+    "internal_price": "integer_paise",
+    "eta": "integer_minutes"
+  },
+  "error_codes": [
+    "UNAUTHORIZED",
+    "FORBIDDEN",
+    "NOT_FOUND",
+    "RESTAURANT_CLOSED",
+    "INELIGIBLE_DIET",
+    "ALLERGEN_CONFLICT",
+    "BUDGET_EXCEEDED",
+    "STALE_CART_VERSION",
+    "CONFIRMATION_INVALID",
+    "CONFIRMATION_EXPIRED",
+    "CONFIRMATION_CONSUMED",
+    "HIGH_VALUE_APPROVAL_REQUIRED",
+    "CANCEL_NOT_ALLOWED",
+    "VALIDATION_ERROR"
+  ],
+  "stream_events": [
+    "message_delta",
+    "tool_started",
+    "tool_finished",
+    "cart_updated",
+    "preview_created",
+    "order_status",
+    "error"
+  ]
+}
