@@ -7,11 +7,9 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.main import app
 from app.mcp.registry import list_registered_tool_names
 
 CONTRACT_PATH = Path(__file__).resolve().parents[3] / "contracts" / "mcp_tools.json"
-client = TestClient(app)
 
 
 def test_required_mcp_tools_match_contract() -> None:
@@ -23,12 +21,12 @@ def test_required_mcp_tools_match_contract() -> None:
     )
 
 
-def test_mcp_requires_bearer_token() -> None:
+def test_mcp_requires_bearer_token(client: TestClient) -> None:
     resp = client.get("/mcp")
     assert resp.status_code == 401
 
 
-def test_eval_token_creates_distinct_users_and_authorizes_mcp() -> None:
+def test_eval_token_creates_distinct_users_and_authorizes_mcp(client: TestClient) -> None:
     payload = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}
     r1 = client.post("/api/eval/token", json=payload)
     r2 = client.post("/api/eval/token", json=payload)
@@ -46,7 +44,7 @@ def test_eval_token_creates_distinct_users_and_authorizes_mcp() -> None:
     assert m1.json()["tools"] == list_registered_tool_names()
 
 
-def test_health_endpoint() -> None:
+def test_health_endpoint(client: TestClient) -> None:
     resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
