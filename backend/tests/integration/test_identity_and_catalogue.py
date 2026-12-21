@@ -1,0 +1,176 @@
+"""Integration tests for M1.1 identity & isolation and M1.2 catalogue seeding."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.catalogue import Dish, Restaurant
+from app.models.identity import User
+from scripts.seed_catalogue import seed_from_dir
+
+
+def test_signup_login_profile_roundtrip_and_revocation(client: TestClient) -> None:
+    s = client.post(
+        "/api/auth/signup",
+        json={
+            "email": "alice@example.com",
+            "password": "StrongPassword123!",
+            "display_name": "Alice",
+            "diet": "jain",
+            "allergens": ["Peanuts", "milk"],
+            "city": "Pune",
+            "budget": 600,
+        },
+    )
+    assert s.status_code == 201
+    token = s.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    prof = client.get("/api/profile", headers=headers)
+    assert prof.status_code == 200
+    body = prof.json()
+    assert body["diet"] == "jain"
+    assert body["allergens"] == ["dairy", "peanut"]
+    assert body["city"] == "Pune"
+    assert body["budget"] == 600
+    assert body["version"] == 1
+
+    upd = client.put(
+        "/api/profile",
+        headers=headers,
+        json={"diet": "eggetarian", "budget": 800, "expected_version": 1},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["diet"] == "eggetarian"
+    assert upd.json()["version"] == 2
+
+    stale = client.put(
+        "/api/profile",
+        headers=headers,
+        json={"diet": "veg", "expected_version": 1},
+    )
+    assert stale.status_code == 409
+
+    # Logout revokes the session token immediately
+    out = client.post("/api/auth/logout", headers=headers)
+    assert out.status_code == 204
+    assert client.get("/api/profile", headers=headers).status_code == 401
+
+    # Fresh login works
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "alice@example.com", "password": "StrongPassword123!"},
+    )
+    assert login.status_code == 200
+    assert login.json()["token"] != token
+
+
+def test_all_four_diets_roundtrip_via_eval_token(client: TestClient) -> None:
+    for diet in ("veg", "jain", "eggetarian", "nonveg"):
+        tok = client.post(
+            "/api/eval/token",
+            json={"diet": diet, "allergens": [], "city": "Bengaluru", "budget": 500},
+        )
+        assert tok.status_code == 200
+        prof = client.get(
+            "/api/profile",
+            headers={"Authorization": f"Bearer {tok.json()['token']}"},
+        )
+        assert prof.status_code == 200
+        assert prof.json()["diet"] == diet
+
+
+def test_two_users_isolated_profiles(client: TestClient) -> None:
+    t1 = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": ["peanut"], "city": "Mumbai", "budget": 400},
+    ).json()["token"]
+    t2 = client.post(
+        "/api/eval/token",
+        json={"diet": "nonveg", "allergens": [], "city": "Delhi", "budget": 900},
+    ).json()["token"]
+    p1 = client.get("/api/profile", headers={"Authorization": f"Bearer {t1}"}).json()
+    p2 = client.get("/api/profile", headers={"Authorization": f"Bearer {t2}"}).json()
+    assert p1["user_id"] != p2["user_id"]
+    assert p1["diet"] == "veg" and p2["diet"] == "nonveg"
+    assert p1["city"] == "Mumbai" and p2["city"] == "Delhi"
+
+
+def test_seed_idempotent_and_preserves_users(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    dataset_dir = repo_root / "data" / "raw" / "twiggy_genie_v1"
+    if not dataset_dir.exists():
+        pytest.skip("Local dataset not present")
+
+    # Create a user before seeding
+    tok = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+    ).json()["token"]
+    uid = client.get("/api/profile", headers={"Authorization": f"Bearer {tok}"}).json()["user_id"]
+
+    c1 = seed_from_dir(db_session, dataset_dir)
+    c2 = seed_from_dir(db_session, dataset_dir)
+    assert c1 == c2
+    assert c1["restaurants"] == 120
+    assert c1["dishes"] == 3000
+
+    # User survives reseeding
+    assert db_session.get(User, uid) is not None
+
+    # Spot check R001 and D0001
+    r001 = db_session.get(Restaurant, "R001")
+    d0001 = db_session.get(Dish, "D0001")
+    assert r001 is not None and r001.name == "Chaat Hub 1"
+    assert d0001 is not None
+    assert d0001.name == "Mysore Masala Dosa"
+    assert d0001.price_paise == 34300
+    assert d0001.veg_type == "veg"
+    assert d0001.jain_friendly is False
+    assert d0001.spice_level == 4
+    assert d0001.prep_minutes == 10
+
+
+def test_seed_invalid_fk_rolls_back(db_session: Session, tmp_path: Path) -> None:
+    (tmp_path / "restaurants.json").write_text(
+        json.dumps([
+            {
+                "id": "R001",
+                "name": "Ok",
+                "city": "Pune",
+                "cuisine": "Indian",
+                "lat": 18.5,
+                "lng": 73.8,
+                "rating": 4.0,
+                "is_open": True,
+            }
+        ]),
+        encoding="utf-8",
+    )
+    (tmp_path / "dishes.json").write_text(
+        json.dumps([
+            {
+                "id": "D0001",
+                "restaurant_id": "R999",
+                "name": "Bad FK",
+                "veg_type": "veg",
+                "jain_friendly": False,
+                "price": 100,
+                "allergens": [],
+            }
+        ]),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unknown restaurant_id"):
+        seed_from_dir(db_session, tmp_path)
+    assert db_session.scalars(select(Restaurant)).all() == []
+    assert db_session.scalars(select(Dish)).all() == []
