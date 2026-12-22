@@ -6,7 +6,7 @@ Backend owns eligibility, pricing, approval checks, and order state.
 
 ## Status
 
-Day 1 (M0 Foundation) in progress. See [docs/STATUS.md](docs/STATUS.md) for current stage status and [ARCHITECTURE.md](ARCHITECTURE.md) for design.
+M0–M2 engineering verified (identity, catalogue, discovery/policy, cart, checkout, lifecycle, Streamable HTTP MCP server). Next: M3.1 provider selection & agent host. See [docs/STATUS.md](docs/STATUS.md) for current stage status and [ARCHITECTURE.md](ARCHITECTURE.md) for design.
 
 ## Quick start (local)
 
@@ -57,4 +57,4 @@ Content-Type: application/json
 See [docs/AI_USAGE.md](docs/AI_USAGE.md).
 
 ## License / Redistribution
-Dataset redistribution terms are verified during M0.2. Keep `data/raw/` out of Git.
+No explicit public redistribution license was found in the organizer archive. Keep `data/raw/` out of Git; verify local copies with [docs/DATASET_MANIFEST.json](docs/DATASET_MANIFEST.json).
