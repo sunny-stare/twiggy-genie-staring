@@ -363,3 +363,67 @@ def test_race_worker_vs_cancel_serialized(tmp_path: Path) -> None:
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_cancel_and_advance_refresh_stale_identity_map_with_expire_on_commit_false(
+    tmp_path: Path,
+) -> None:
+    """CAS updates must not return stale rows when expire_on_commit=False."""
+    db_file = tmp_path / "expire_false.db"
+    engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(bind=engine)
+    ProdStyleSession = sessionmaker(
+        bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
+    )
+
+    def _override_get_db():
+        db = ProdStyleSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with ProdStyleSession() as seed_db:
+            _seed_fixture(seed_db)
+
+        with TestClient(app) as tc:
+            token = _signup(tc, email="stale_session@example.com")
+
+            # 1. cancel_order response reflects committed CANCELLED state immediately
+            o1 = _place_test_order(tc, token)
+            o1_id = str(o1["id"])
+            c1 = tc.post(
+                f"/api/orders/{o1_id}/cancel",
+                headers=_auth(token),
+                json={"reason": "No stale PLACED"},
+            )
+            assert c1.status_code == 200, c1.text
+            body = c1.json()
+            assert body["status"] == "CANCELLED"
+            assert body["version"] == 2
+            assert body["can_cancel"] is False
+            assert body["next_transition_at"] is None
+            assert body["cancelled_at"] is not None
+            assert body["cancellation_reason"] == "No stale PLACED"
+            assert [e["status"] for e in body["events"]] == ["PLACED", "CANCELLED"]
+
+            # 2. advance_order_if_due expires cached Order in expire_on_commit=False session
+            o2 = _place_test_order(tc, token)
+            o2_id = str(o2["id"])
+            with ProdStyleSession() as worker_db:
+                cached = worker_db.get(Order, o2_id)
+                assert cached is not None and cached.status == "PLACED"
+                assert cached.next_transition_at is not None
+                assert advance_order_if_due(worker_db, o2_id, now=cached.next_transition_at) == (
+                    "ACCEPTED"
+                )
+                assert cached.status == "ACCEPTED"
+                assert cached.version == 2
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

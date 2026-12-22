@@ -150,6 +150,7 @@ def advance_order_if_due(
             )
         )
         db.commit()
+        db.expire(order)
         return target_status
     except IntegrityError:
         db.rollback()
@@ -289,6 +290,7 @@ def cancel_order(
             )
         )
         db.commit()
+        db.expire(order)
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(
