@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager, suppress
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy.orm import Session
+from starlette.responses import Response
 
 from app.api.auth import current_user_session
 from app.api.auth import router as auth_router
@@ -18,8 +20,13 @@ from app.api.cart import router as cart_router
 from app.api.discovery import router as discovery_router
 from app.api.orders import router as orders_router
 from app.core.config import settings
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, get_db
 from app.mcp.registry import REQUIRED_TOOLS, prototype_ping
+from app.mcp.server import (
+    get_session_manager,
+    mcp_request_context,
+    mcp_session_manager_lifespan,
+)
 from app.models.identity import User, UserSession
 from app.services.lifecycle import advance_due_orders
 
@@ -44,15 +51,16 @@ async def _lifecycle_worker_loop() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     task: asyncio.Task[None] | None = None
-    if settings.lifecycle_worker_enabled and settings.app_env != "test":
-        task = asyncio.create_task(_lifecycle_worker_loop())
-    try:
-        yield
-    finally:
-        if task is not None:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+    async with mcp_session_manager_lifespan():
+        if settings.lifecycle_worker_enabled and settings.app_env != "test":
+            task = asyncio.create_task(_lifecycle_worker_loop())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
 
 app = FastAPI(title="Twiggy Genie API", version="0.1.0", lifespan=lifespan)
@@ -90,15 +98,59 @@ async def stream_probe(
     return StreamingResponse(events(), media_type="text/event-stream")
 
 
-@app.get("/mcp")
-def mcp_info(
+async def _dispatch_mcp_asgi(request: Request, db: Session, user_id: str) -> Response:
+    """Invoke the stateless MCP Streamable HTTP session manager inside authenticated context."""
+    messages: list[dict[str, Any]] = []
+    body_sent = False
+    raw_body = await request.body()
+
+    async def receive() -> dict[str, Any]:
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": raw_body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        messages.append(dict(message))
+
+    async with mcp_request_context(db, user_id):
+        await get_session_manager().handle_request(request.scope, receive, send)
+
+    status_code = 200
+    headers: dict[str, str] = {}
+    body_parts: list[bytes] = []
+    for msg in messages:
+        if msg["type"] == "http.response.start":
+            status_code = int(msg["status"])
+            for k, v in msg.get("headers", []):
+                key = k.decode("latin-1")
+                if key.lower() != "content-length":
+                    headers[key] = v.decode("latin-1")
+        elif msg["type"] == "http.response.body":
+            chunk = msg.get("body", b"")
+            if chunk:
+                body_parts.append(chunk)
+    return Response(content=b"".join(body_parts), status_code=status_code, headers=headers)
+
+
+@app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
+async def mcp_endpoint(
+    request: Request,
     us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
-) -> dict[str, Any]:
-    """Authenticated /mcp prototype discovery endpoint (Streamable HTTP MCP SDK wired in M2.3)."""
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Response:
+    """Authenticated Streamable HTTP MCP endpoint (/mcp) with JSON discovery fallback on GET."""
     user, _ = us
-    return {
-        "protocol": "mcp",
-        "path": settings.mcp_path,
-        "tools": list(REQUIRED_TOOLS),
-        "probe": prototype_ping(owner_id=user.id),
-    }
+    accept = request.headers.get("accept", "").lower()
+    if request.method == "GET" and "text/event-stream" not in accept:
+        return JSONResponse(
+            {
+                "protocol": "mcp",
+                "transport": "streamable-http",
+                "path": settings.mcp_path,
+                "tools": list(REQUIRED_TOOLS),
+                "probe": prototype_ping(owner_id=user.id),
+            }
+        )
+    return await _dispatch_mcp_asgi(request, db, user.id)
