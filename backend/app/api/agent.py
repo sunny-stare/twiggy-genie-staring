@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.agent.consent import check_preview_freshness, make_event
 from app.agent.controller import AgentController, create_session, get_owned_session
 from app.agent.mcp_client import StreamableHTTPMCPClient
 from app.agent.providers import PROVIDER_ENDPOINTS, ProviderConfig, ProviderName
@@ -17,12 +18,20 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models.agent import AgentSession
 from app.models.identity import User, UserSession
+from app.schemas.order import PlaceOrderRequest
+from app.services import checkout as checkout_svc
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 
 class SendMessageRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
+
+
+class ApprovePreviewRequest(BaseModel):
+    confirmation_id: str = Field(..., min_length=1, max_length=64)
+    cart_version: int = Field(..., ge=1)
+    profile_version: int = Field(..., ge=1)
 
 
 def _api_key_for(provider: str) -> str:
@@ -157,6 +166,95 @@ async def send_agent_message(
         "active_restrictions": result.active_restrictions,
         "referenced_ids": result.referenced_ids,
         "tool_runs": result.tool_runs,
+        "events": result.events,
         "terminated_reason": result.terminated_reason,
         "error": result.error,
+    }
+
+
+@router.post("/sessions/{session_id}/approve")
+def approve_agent_preview(
+    session_id: str,
+    body: ApprovePreviewRequest,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    """Authoritative UI button event tied to displayed confirmation_id and versions."""
+    user, _ = us
+    session = get_owned_session(db, user, session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Agent session not found"},
+        )
+    if session.pending_confirmation_id != body.confirmation_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_MISMATCH",
+                "message": "Confirmation ID does not match this session's pending preview.",
+            },
+        )
+    fresh = check_preview_freshness(
+        db,
+        user,
+        body.confirmation_id,
+        displayed_cart_version=body.cart_version,
+        displayed_profile_version=body.profile_version,
+    )
+    if not fresh.ok or fresh.confirmation is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": fresh.code or "STALE_PREVIEW",
+                "message": fresh.message or "Preview is no longer valid.",
+            },
+        )
+
+    refs = json.loads(session.referenced_ids_json or "{}")
+    snap = refs.get("pending_preview") if isinstance(refs.get("pending_preview"), dict) else {}
+    conf = fresh.confirmation
+
+    if conf.high_value_required and conf.high_value_approved_at is None:
+        if not snap.get("first_approval_granted"):
+            snap = dict(snap)
+            snap["confirmation_id"] = conf.id
+            snap["high_value_required"] = True
+            snap["first_approval_granted"] = True
+            snap["first_approval_turn_index"] = session.turn_count
+            refs["pending_preview"] = snap
+            session.state = "HIGH_VALUE_PENDING"
+            session.referenced_ids_json = json.dumps(refs)
+            db.commit()
+            return {
+                "session_id": session.id,
+                "state": session.state,
+                "requires_second_approval": True,
+                "confirmation_id": conf.id,
+                "events": [
+                    make_event(
+                        "consent_required",
+                        reason="HIGH_VALUE_SECOND_APPROVAL_REQUIRED",
+                        confirmation_id=conf.id,
+                    )
+                ],
+            }
+        checkout_svc.approve_high_value(db, user, conf.id)
+        snap = dict(snap)
+        snap["high_value_approved"] = True
+        refs["pending_preview"] = snap
+
+    order = checkout_svc.place_order(db, user, PlaceOrderRequest(confirmation_id=conf.id))
+    session.state = "ORDER_PLACED"
+    session.pending_confirmation_id = None
+    refs.pop("pending_preview", None)
+    refs["last_order_id"] = order.id
+    session.referenced_ids_json = json.dumps(refs)
+    db.commit()
+    return {
+        "session_id": session.id,
+        "state": session.state,
+        "requires_second_approval": False,
+        "order": order.model_dump(mode="json"),
+        "events": [make_event("order_status", order_id=order.id, status=order.status)],
     }
