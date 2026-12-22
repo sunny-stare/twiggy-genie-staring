@@ -1,0 +1,96 @@
+"""M2.1 Pydantic schemas for checkout previews, high-value approvals, and immutable orders."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+from app.schemas.identity import DietType
+
+
+class PreviewItemSnapshot(BaseModel):
+    dish_id: str
+    name: str
+    veg_type: str
+    jain_friendly: bool
+    spice_level: int
+    quantity: int
+    unit_price: int | float
+    line_total: int | float
+    prep_minutes: int
+
+
+class PreviewOrderRequest(BaseModel):
+    expected_version: int | None = Field(default=None, ge=1)
+
+
+class PreviewOrderResponse(BaseModel):
+    confirmation_id: str
+    cart_id: str
+    cart_version: int
+    profile_version: int
+    restaurant_id: str
+    restaurant_name: str
+    address_summary: str
+    effective_diet: DietType
+    effective_allergens: list[str]
+    items: list[PreviewItemSnapshot]
+    subtotal: int | float
+    total: int | float
+    eta_minutes: int
+    is_eta_estimated: bool
+    high_value_required: bool
+    high_value_approved: bool
+    approval_url: str | None = None
+    status: str
+    expires_at: datetime
+
+
+class PlaceOrderRequest(BaseModel):
+    confirmation_id: str = Field(min_length=1, max_length=64)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class OrderItemResponse(BaseModel):
+    id: str
+    dish_id: str
+    dish_name: str
+    veg_type: str
+    jain_friendly: bool
+    spice_level: int
+    quantity: int
+    unit_price: int | float
+    line_total: int | float
+    prep_minutes: int
+
+
+class OrderEventResponse(BaseModel):
+    id: str
+    seq: int
+    event_type: str
+    status: str
+    message: str
+    created_at: datetime
+
+
+class OrderResponse(BaseModel):
+    id: str
+    confirmation_id: str
+    cart_id: str
+    cart_version: int
+    profile_version: int
+    restaurant_id: str
+    restaurant_name: str
+    address_summary: str
+    effective_diet: DietType
+    effective_allergens: list[str]
+    subtotal: int | float
+    total: int | float
+    eta_minutes: int
+    is_eta_estimated: bool
+    status: str
+    high_value_approved: bool
+    placed_at: datetime
+    items: list[OrderItemResponse]
+    events: list[OrderEventResponse]

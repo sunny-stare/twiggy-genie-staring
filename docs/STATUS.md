@@ -35,6 +35,7 @@
 | M1.1 Identity | Local and hosted smoke verified | SQLite suite and issuance-cap test passed; PostgreSQL token issuance, scoped `/mcp`, and logout passed through Caddy. |
 | M1.2 Catalogue | Local and hosted PostgreSQL verified | Migration and two idempotent seeds passed locally and on Neon; SQLite tests verify rollback and user-state preservation. |
 | M1.3 Discovery and policy | Verified (`349d018`) | CI run `50998098843` passed all jobs; 32 backend tests, Ruff, and mypy passed. |
-| M1.4 Cart | Engineering verified (local) | Alembic `0002_cart` round-trip, independent write-time policy checks, server-side repricing, atomic swap, spending authority, optimistic locking, and 9 new tests passed (`ruff` 0, `mypy` 0, `pytest` 41/41). Commit/CI pending. |
+| M1.4 Cart | Verified (`3c22148`) | CI run `51006287985` passed; Alembic `0002_cart` round-trip, independent write-time policy checks, server-side repricing, atomic swap, spending authority, optimistic locking, and 9 cart tests passed (`ruff` 0, `mypy` 0, `pytest` 41/41). |
 | M1 Gate (Interview) | Pending human rehearsal | Technical drills covered in tests (₹343 strict boundary; unsafe swap). Owner live walkthrough/rehearsal pending per production plan Section 1. |
-| M2–M5 | Pending | Next: M2.1 Checkout. |
+| M2.1 Checkout | Engineering verified (local) | Alembic `0003_checkout_and_orders` round-trip, single-use previews, rejection matrix, exact ₹2,000 vs > ₹2,000 gate, idempotent recovery, and racing distinct-preview test passed. Commit/CI pending. |
+| M2.2–M5 | Pending | Next: M2.2 Lifecycle. |
