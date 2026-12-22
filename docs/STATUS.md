@@ -1,28 +1,38 @@
 # Project Status Ledger
 
-## Day 1 handoff
+## Day 1 closeout and Day 2 handoff
 
-- **Date and owner:** 2026-12-21 IST, Sunny. Day 1 engineering and deployment evidence recorded. Owner sign-off pending.
-- **Repository and deployed revision:** The [live Render service](https://twiggy-genie-staring.onrender.com) runs the Day 1 application revision `57f5656`. GitHub reports repository creation at 2026-12-21 17:19:02 UTC. Compare with the organizer’s unlock.
-- **Inputs and decisions:** Verified the organizer archive checksum. Owner reports a fresh AWS Free account, $140 available, and eligible products including Lambda, API Gateway and DynamoDB. The list excludes EC2 and RDS. Selected Render Free plus Neon Free for the existing Docker/Caddy/PostgreSQL stack. Owner reports Gemini AI Studio trial and NVIDIA Build free access. Gemini, NVIDIA NIM and OpenRouter remain the model candidates with $0 out of pocket.
-- **Changes:** Single-service Docker image, Caddy routing, authenticated synthetic SSE check, provider probes, PostgreSQL-backed CI smoke workflow, anonymous eval token issuance limit, and the organizer expectation matrix.
-- **Evidence:** [Existing CI run](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/50857872104) passed backend, frontend and secret scan. Locally Ruff, 12 backend tests and the Vite build passed. Dataset audit passed with 120 restaurants, 3,000 dishes and 40 intents. On PostgreSQL 16.16, Alembic reached head and both seed runs returned 120 restaurants, 3,000 dishes and 3,133 allergen links. Local Caddy served the frontend, passed authenticated prototype discovery and delivered two SSE events 1.00 seconds apart.
-- **Hosted evidence:** [Deployment CI](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/50867560022) passed, including the container and PostgreSQL smoke. Render Free and Neon Free are both in Singapore. Public HTTPS, PostgreSQL-backed eval token issuance, anonymous rejection and authenticated prototype discovery on exact `/mcp`, SSE and logout passed. First observed health request took 9.39 seconds during rollout, and the repeat took 0.48 seconds. The two SSE events arrived 0.98 and 1.00 seconds apart on the two runs. The first run is rollout timing. Cold-start timing after an idle window is pending.
-- **Model evidence:** Gemini `gemini-3.1-flash-lite` passed synthetic inference in 1.75 seconds and NVIDIA `qwen/qwen4-35b-a3b` in 21.44 seconds. OpenRouter model discovery passed, while generation attempts failed or were rate-limited. Final model selection is M3.1.
-- **Hosted catalogue:** Neon reported `0001_identity_and_catalogue` at migration head. Two successive seeds each produced 120 restaurants, 3,000 dishes and 3,133 allergen links.
-- **Blockers:** Owner confirmed the submission deadline as Sunday, 27 December 2026 at 11:59 PM IST and a seven-day build period. Exact unlock wording and dataset redistribution terms are still pending. Full MCP transport is planned for M2.3.
-- **AI and review:** See [AI usage](AI_USAGE.md). Owner validation and M0 interview sign-off are pending. The duplicate-ID drill ran in pytest. The renamed-tool drill is recorded in the private M0 report.
-- **Next acceptance check:** Begin M1.3 discovery and policy using the verified catalogue and owner-scoped profile. Acceptance is deterministic eligibility and ranking before cart mutations. Recheck [deployment and model probes](DEPLOYMENT.md) as the service changes.
+- **Date and owner:** 2026-12-22 IST, Sunny. Day 1 closeout decisions and M1.3 engineering evidence recorded. M0 engineering is verified; M0 human interview rehearsal remains pending per the production plan.
+- **Repository and deployed revision:** The [live Render service](https://twiggy-genie-staring.onrender.com) runs the Day 1 deployment blueprint; the latest pushed application commit on `main` is `349d018` (M1.3 Discovery and Policy).
+- **Official unlock verification (M0.1 — Closed):** The owner confirmed the official contest start as `2026-12-21 00:00:00 IST` (`2026-12-20 18:30:00 UTC`), with submission due `2026-12-27 23:59:00 IST` (seven-day build window). GitHub records repository creation at `2026-12-21 17:19:02 UTC` (`2026-12-21 22:49:02 IST`), which is 22 hours, 49 minutes, and 2 seconds after the official unlock.
+- **Dataset redistribution policy (M0.2 — Closed):** The organizer archive `README.md` specifies seeding instructions but contains no explicit license granting public redistribution. In accordance with Section 5 of the production plan, raw dataset files remain excluded from the public repository (`.gitignore`) and are provisioned locally via the organizer download and SHA-256 verification manifest in [DATASET_MANIFEST.json](DATASET_MANIFEST.json). Revisit only if the organizer issues explicit public redistribution terms.
+- **Inputs and decisions:** Verified the organizer archive checksum (`c05d33d4...ce5c68f`). Owner reports a fresh AWS Free account with $140 available covering Lambda, API Gateway, and DynamoDB (excluding EC2 and RDS). Selected Render Free plus Neon Free (both Singapore) to run the existing Docker/Caddy/PostgreSQL stack at $0 out of pocket. Gemini, NVIDIA NIM, and OpenRouter remain the model candidates for M3.1 selection.
+- **Changes:**
+  - Day 1 (`9f67375`, `c0a9d5f`, `57f5656`, `ceb0952`): Repository setup, dataset audit, identity/catalogue schema and migrations (`0001_identity_and_catalogue`), transactional catalogue seed, single-service Docker/Caddy image, SSE probe, provider probes, and CI smoke workflow.
+  - Day 2 (`349d018`): M1.3 deterministic policy engine, own-city discovery and ranking service, per-dish menu eligibility API (`/api/restaurants`, `/api/restaurants/{restaurant_id}/menu`), and 20 new unit/integration tests.
+- **Evidence:**
+  - [M1.3 CI run](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/50998098843) passed all four jobs (`backend` 11s, `frontend` 10s, `deployment-smoke` 46s, `secret-scan` 9s).
+  - Local M1.3 verification passed: `ruff check .` (0 issues), `mypy app` (0 issues across 21 source files), and `pytest` (32 passed).
+  - Dataset audit passed with 120 restaurants (111 open, 9 closed including `R013`), 3,000 dishes, and 40 intents. Hosted Neon PostgreSQL reached `0001_identity_and_catalogue` and produced identical counts across two successive seeds (120 restaurants, 3,000 dishes, 3,133 allergen links).
+- **Hosted cold-start observation (M0.4 — Preliminary measured):**
+  - Day 1 rollout health timing: 9.39s initial, 0.48s warm repeat.
+  - Day 2 idle wake observation (2026-12-22 ~12:45 IST, after overnight idle): the initial PowerShell wake request encountered a connection abort and 30s timeout while the container resumed; the immediate `httpx` follow-up returned `HTTP 200` in 7.56s (~38s total observed wake window), and the warm repeat returned `HTTP 200` in 0.67s.
+  - Follow-up: execute one clean single-request probe with a 120s timeout after a documented 15+ minute idle interval prior to M5 submission.
+- **Model evidence:** Gemini `gemini-3.1-flash-lite` completed synthetic inference in 1.75s and NVIDIA `qwen/qwen4-35b-a3b` in 21.44s. OpenRouter model discovery succeeded, while generation calls failed or were rate-limited. Final selection occurs in M3.1.
+- **M0 milestone sign-off status:** **Engineering verified / human interview rehearsal pending.** Per Section 1 of the production plan, an AI-generated summary cannot certify human rehearsal performance. Both technical drills have recorded evidence (duplicate-ID check in `pytest`; renamed-tool contract check in the private M0 report). A plain-language walkthrough is provided to the owner for rehearsal before final submission.
+- **AI and review:** See [AI usage](AI_USAGE.md).
+- **Next acceptance check:** Implement M1.4 Cart (persistent cart, active constraints, item quantities, versioned optimistic locking, server-side repricing, atomic swap, and independent write-time policy checks rejecting direct unsafe dish IDs).
 
 ## Stage matrix
 
 | Stage | Status | Evidence or remaining work |
 |---|---|---|
-| M0.1 Release owner | Public repo and CI verified | Official unlock comparison pending |
-| M0.2 Data and QA | Local audit verified | [Expectation matrix](EVAL_MATRIX.md) and [manifest](DATASET_MANIFEST.json) recorded. Redistribution terms pending. |
-| M0.3 Platform | Verified | Local Caddy and PostgreSQL smoke and remote container CI passed |
-| M0.4 Operations | Live feasibility verified | Public Render/Neon smoke and Gemini inference passed. Idle cold-start measurement and additional provider comparison pending. |
-| M1.1 Identity | Local verification passed | SQLite identity suite and issuance-cap test passed. PostgreSQL token issuance, scoped MCP and logout worked through local Caddy. |
-| M1.2 Catalogue | Local and hosted PostgreSQL verification passed | Migration and two full seeds succeeded on Neon and locally. SQLite tests cover rollback and preservation of user state. |
-| M1.3 Discovery and policy | Local verification passed | Deterministic own-city eligibility, diet/allergen policy, Haversine ETA, price boundaries, stable ranking, and `/api/restaurants` + `/api/restaurants/{id}/menu`. Ruff, mypy, and 32 backend tests passed. |
+| M0.1 Release owner | Engineering verified | Public repo, CI, secret scan, and unlock comparison (`2026-12-21 00:00 IST` vs `2026-12-21 22:49 IST` creation) verified. |
+| M0.2 Data and QA | Engineering verified | Audit, [EVAL_MATRIX.md](EVAL_MATRIX.md), and [DATASET_MANIFEST.json](DATASET_MANIFEST.json) verified. Raw dataset excluded from public repo pending any explicit redistribution license. |
+| M0.3 Platform | Engineering verified | Local Caddy/PostgreSQL smoke, contract checks, and remote container CI passed. |
+| M0.4 Operations | Engineering verified | Render Free + Neon Free live smoke and Gemini probe passed. Overnight wake observed (~38s window, 0.67s warm); clean single-request 120s cold-start probe scheduled before M5. |
+| M0 Gate (Interview) | Pending human rehearsal | Technical drills recorded; owner live walkthrough/rehearsal pending per production plan Section 1. |
+| M1.1 Identity | Local and hosted smoke verified | SQLite suite and issuance-cap test passed; PostgreSQL token issuance, scoped `/mcp`, and logout passed through Caddy. |
+| M1.2 Catalogue | Local and hosted PostgreSQL verified | Migration and two idempotent seeds passed locally and on Neon; SQLite tests verify rollback and user-state preservation. |
+| M1.3 Discovery and policy | Verified (`349d018`) | CI run `50998098843` passed all jobs; 32 backend tests, Ruff, and mypy passed. |
 | M1.4–M5 | Pending | Next: M1.4 Cart. |

@@ -22,6 +22,11 @@ The smoke command checks HTTPS, anonymous rejection on exact `/mcp`, eval token 
 
 Record the hostname, Git SHA, Alembic revision, seed counts, cold and warm health times, and smoke output in the handoff. For app rollback, redeploy the last verified revision, then run the smoke command. Check schema compatibility before rolling back across a migration, and restore from a verified database backup if necessary.
 
+### Observed Render Free latency
+
+- **2026-12-21 (rollout):** initial `/health` 9.39s, repeat 0.48s.
+- **2026-12-22 (~12:45 IST, overnight idle wake):** initial wake attempt aborted and timed out at 30s while the instance resumed; immediate `httpx` retry returned `HTTP 200` in 7.56s (~38s total observed wake window), warm repeat `HTTP 200` in 0.67s. Perform a single-request 120s-timeout idle probe prior to M5 submission to record an exact cold-start figure.
+
 ## LLM feasibility
 
 Use Gemini, NVIDIA NIM and OpenRouter as access permits. Check the exact model's free allowance in each account. Supply keys through the process environment and run the synthetic probe once per accessible provider. For a local-only environment file, put the keys in ignored `backend/.env.local` and insert `--env-file .env.local` before `python` in the commands below. API keys are unnecessary on the public application for Day 1.
