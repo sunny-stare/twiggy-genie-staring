@@ -24,4 +24,5 @@
 | M0.4 Operations | Live feasibility verified | Public Render/Neon smoke and Gemini inference passed. Idle cold-start measurement and additional provider comparison pending. |
 | M1.1 Identity | Local verification passed | SQLite identity suite and issuance-cap test passed. PostgreSQL token issuance, scoped MCP and logout worked through local Caddy. |
 | M1.2 Catalogue | Local and hosted PostgreSQL verification passed | Migration and two full seeds succeeded on Neon and locally. SQLite tests cover rollback and preservation of user state. |
-| M1.3–M5 | Pending | Scheduled for Days 2–5 |
+| M1.3 Discovery and policy | Local verification passed | Deterministic own-city eligibility, diet/allergen policy, Haversine ETA, price boundaries, stable ranking, and `/api/restaurants` + `/api/restaurants/{id}/menu`. Ruff, mypy, and 32 backend tests passed. |
+| M1.4–M5 | Pending | Next: M1.4 Cart. |
