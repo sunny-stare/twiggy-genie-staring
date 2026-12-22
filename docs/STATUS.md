@@ -1,27 +1,28 @@
 # Project Status Ledger
 
-## Day 1 closeout and Day 2 handoff
+## Day 2 closeout — M2 Engineering Verified
 
-- **Date and owner:** 2026-12-22 IST, Sunny. Day 1 closeout decisions and M1.3 engineering evidence recorded. M0 engineering is verified; M0 human interview rehearsal remains pending per the production plan.
-- **Repository and deployed revision:** The [live Render service](https://twiggy-genie-staring.onrender.com) runs the Day 1 deployment blueprint; the latest pushed application commit on `main` is `349d018` (M1.3 Discovery and Policy).
+- **Date and owner:** 2026-12-22 IST, Sunny. M0–M2 engineering verified in local checks and GitHub Actions CI. Human interview rehearsal remains pending for M0, M1, and M2 per the production plan.
+- **Repository and deployed revision:** The [live Render service](https://twiggy-genie-staring.onrender.com) runs the Day 1 deployment blueprint; the latest pushed application commit on `main` is `6498e6c` (M2.3 Streamable HTTP MCP server).
 - **Official unlock verification (M0.1 — Closed):** The owner confirmed the official contest start as `2026-12-21 00:00:00 IST` (`2026-12-20 18:30:00 UTC`), with submission due `2026-12-27 23:59:00 IST` (seven-day build window). GitHub records repository creation at `2026-12-21 17:19:02 UTC` (`2026-12-21 22:49:02 IST`), which is 22 hours, 49 minutes, and 2 seconds after the official unlock.
 - **Dataset redistribution policy (M0.2 — Closed):** The organizer archive `README.md` specifies seeding instructions but contains no explicit license granting public redistribution. In accordance with Section 5 of the production plan, raw dataset files remain excluded from the public repository (`.gitignore`) and are provisioned locally via the organizer download and SHA-256 verification manifest in [DATASET_MANIFEST.json](DATASET_MANIFEST.json). Revisit only if the organizer issues explicit public redistribution terms.
 - **Inputs and decisions:** Verified the organizer archive checksum (`c05d33d4...ce5c68f`). Owner reports a fresh AWS Free account with $140 available covering Lambda, API Gateway, and DynamoDB (excluding EC2 and RDS). Selected Render Free plus Neon Free (both Singapore) to run the existing Docker/Caddy/PostgreSQL stack at $0 out of pocket. Gemini, NVIDIA NIM, and OpenRouter remain the model candidates for M3.1 selection.
 - **Changes:**
   - Day 1 (`9f67375`, `c0a9d5f`, `57f5656`, `ceb0952`): Repository setup, dataset audit, identity/catalogue schema and migrations (`0001_identity_and_catalogue`), transactional catalogue seed, single-service Docker/Caddy image, SSE probe, provider probes, and CI smoke workflow.
-  - Day 2 (`349d018`): M1.3 deterministic policy engine, own-city discovery and ranking service, per-dish menu eligibility API (`/api/restaurants`, `/api/restaurants/{restaurant_id}/menu`), and 20 new unit/integration tests.
+  - Day 2 — M1 (`349d018`, `3c22148`): M1.3 deterministic policy engine, discovery/menu API; M1.4 persistent cart (`0002_cart`), write-time policy checks, server-side repricing, atomic swap, spending authority, optimistic locking.
+  - Day 2 — M2 (`446f270`, `37a1bf4`, `6498e6c`): M2.1 checkout previews/orders (`0003_checkout_and_orders`), high-value gate (> ₹2,000), idempotency recovery; M2.2 lifecycle progression (`0004_order_lifecycle`), cancellation matrix, worker serialization; M2.3 Streamable HTTP MCP server (`mcp 2.4.0`) wired to all 8 contract tools via Bearer `ContextVar` scoping.
 - **Evidence:**
-  - [M1.3 CI run](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/50998098843) passed all four jobs (`backend` 11s, `frontend` 10s, `deployment-smoke` 46s, `secret-scan` 9s).
-  - Local M1.3 verification passed: `ruff check .` (0 issues), `mypy app` (0 issues across 21 source files), and `pytest` (32 passed).
+  - Latest CI runs all passed 4/4 jobs (`secret-scan`, `backend`, `frontend`, `deployment-smoke`): M1.3 (`50998098843`), M1.4 (`51006287985`), M2.1 (`51008014902`), M2.2 (`51033797185`), M2.3 (`51035099934`), docs (`51035434557`).
+  - Local M2.3 verification passed: `ruff check .` (0 issues), `mypy app` (0 issues across 31 source files), and `pytest` (53 passed).
   - Dataset audit passed with 120 restaurants (111 open, 9 closed including `R013`), 3,000 dishes, and 40 intents. Hosted Neon PostgreSQL reached `0001_identity_and_catalogue` and produced identical counts across two successive seeds (120 restaurants, 3,000 dishes, 3,133 allergen links).
 - **Hosted cold-start observation (M0.4 — Preliminary measured):**
   - Day 1 rollout health timing: 9.39s initial, 0.48s warm repeat.
   - Day 2 idle wake observation (2026-12-22 ~12:45 IST, after overnight idle): the initial PowerShell wake request encountered a connection abort and 30s timeout while the container resumed; the immediate `httpx` follow-up returned `HTTP 200` in 7.56s (~38s total observed wake window), and the warm repeat returned `HTTP 200` in 0.67s.
   - Follow-up: execute one clean single-request probe with a 120s timeout after a documented 15+ minute idle interval prior to M5 submission.
 - **Model evidence:** Gemini `gemini-3.1-flash-lite` completed synthetic inference in 1.75s and NVIDIA `qwen/qwen4-35b-a3b` in 21.44s. OpenRouter model discovery succeeded, while generation calls failed or were rate-limited. Final selection occurs in M3.1.
-- **M0 milestone sign-off status:** **Engineering verified / human interview rehearsal pending.** Per Section 1 of the production plan, an AI-generated summary cannot certify human rehearsal performance. Both technical drills have recorded evidence (duplicate-ID check in `pytest`; renamed-tool contract check in the private M0 report). A plain-language walkthrough is provided to the owner for rehearsal before final submission.
+- **Milestone sign-off status:** M0, M1, and M2 are **Engineering verified / human interview rehearsal pending.** Per Section 1 of the production plan, an AI-generated summary cannot certify human rehearsal performance.
 - **AI and review:** See [AI usage](AI_USAGE.md).
-- **Next acceptance check:** Implement M1.4 Cart (persistent cart, active constraints, item quantities, versioned optimistic locking, server-side repricing, atomic swap, and independent write-time policy checks rejecting direct unsafe dish IDs).
+- **Next acceptance check:** Implement M3.1 provider selection and agent host (streaming tool-calling agent over `/mcp`).
 
 ## Stage matrix
 
