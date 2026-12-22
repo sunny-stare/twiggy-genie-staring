@@ -43,4 +43,5 @@
 | M2.3 MCP server | Verified (`6498e6c`) | CI run `51035099934` passed all 4 jobs (`backend` 18s, `frontend` 8s, `deployment-smoke` 42s, `secret-scan` 6s); Streamable HTTP `/mcp` (`mcp 2.4.0`), all 8 contract tools, Bearer `ContextVar` owner isolation, `CANCEL_NOT_ALLOWED` mapping, and 3 integration tests passed (`ruff` 0, `mypy` 0 across 31 files, `pytest` 53/53). |
 | M2 Milestone (Engineering) | Engineering verified | M2.1 (`446f270`, CI `51008014902`), M2.2 (`37a1bf4`, CI `51033797185`), and M2.3 (`6498e6c`, CI `51035099934`) all verified in GitHub Actions with PostgreSQL container smoke. |
 | M2 Gate (Interview) | Pending human rehearsal | Technical drills covered in tests (race two distinct previews; worker vs cancel race; unsafe MCP `add_to_cart`; high-value gate). Owner live walkthrough/rehearsal pending per production plan Section 1. |
-| M3–M5 | Pending | Next: M3.1 Provider selection & agent host. |
+| M3.1 Model selection | Verified (local checks + live bench) | Selected primary `nvidia/nemotron-3.5-lightning-30b-a3b` (7/8, 0 err, 4.27s mean, 5.45s p95) and fallback `gemini-3.5-flash-lite` (6/8, 0 err, 4.37s mean, 7.98s p95). See [M3_MODEL_SELECTION.md](M3_MODEL_SELECTION.md). `test_llm_provider.py` 8/8 passed. |
+| M3.2–M5 | Pending | Next: M3.2 Agent orchestration (stateful sessions, scoped MCP client, allowlisted tools, loop bounds). |

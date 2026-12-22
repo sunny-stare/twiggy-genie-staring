@@ -25,6 +25,17 @@ class Settings(BaseSettings):
     mcp_path: str = "/mcp"
     mcp_max_tool_calls_per_turn: int = 8
 
+    # M3.1 LLM provider settings (primary + optional fallback)
+    llm_provider: str = ""
+    llm_model: str = ""
+    llm_fallback_provider: str = ""
+    llm_fallback_model: str = ""
+    llm_timeout_seconds: float = 20.0
+    llm_max_retries: int = 0
+    gemini_api_key: str = ""
+    nvidia_api_key: str = ""
+    openrouter_api_key: str = ""
+
     # M2.2 order lifecycle simulator delays (seconds)
     order_accept_delay_seconds: int = 15
     order_prepare_delay_seconds: int = 30
