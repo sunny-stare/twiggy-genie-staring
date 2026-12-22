@@ -20,6 +20,12 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.agent.consent import (
+    build_pending_preview_snapshot,
+    check_preview_freshness,
+    classify_user_consent,
+    make_event,
+)
 from app.agent.mcp_client import MCPToolClient
 from app.agent.policy import (
     allowed_tools_for_state,
@@ -37,6 +43,7 @@ from app.agent.providers import (
 )
 from app.models.agent import AgentMessage, AgentSession, AgentToolRun
 from app.models.identity import User
+from app.services import checkout as checkout_svc
 from app.services import identity as identity_svc
 
 SYSTEM_PROMPT = """You are Twiggy Genie, a food ordering assistant for 6 Indian cities.
@@ -85,6 +92,7 @@ class TurnResult:
     active_restrictions: dict[str, Any]
     referenced_ids: dict[str, Any]
     tool_runs: list[dict[str, Any]] = field(default_factory=list)
+    events: list[dict[str, Any]] = field(default_factory=list)
     terminated_reason: str = "completed"
     error: dict[str, Any] | None = None
 
@@ -269,6 +277,218 @@ class AgentController:
         db.commit()
         db.refresh(session)
 
+        restrictions = _safe_json_loads(session.active_restrictions_json)
+        refs = _safe_json_loads(session.referenced_ids_json)
+        events: list[dict[str, Any]] = []
+        run_summaries: list[dict[str, Any]] = []
+        owner_user = db.get(User, session.user_id)
+
+        # M3.3 deterministic consent classification on authenticated user message only
+        consent = classify_user_consent(user_text)
+        turn_consent_granted = False
+        pending_preview = refs.get("pending_preview")
+        if not isinstance(pending_preview, dict):
+            pending_preview = None
+
+        if consent.kind == "bare_yes" and session.pending_confirmation_id is None:
+            reply = (
+                "There is no pending order preview to confirm. "
+                "Ask me to preview your cart first before placing an order."
+            )
+            events.append(make_event("consent_required", reason="NO_PENDING_PREVIEW"))
+            db.add(
+                AgentMessage(
+                    id=_new_id("msg"),
+                    session_id=session.id,
+                    turn_index=turn_index,
+                    role="assistant",
+                    content=reply,
+                )
+            )
+            db.commit()
+            return TurnResult(
+                session_id=session.id,
+                turn_index=turn_index,
+                state=session.state,
+                reply=reply,
+                pending_confirmation_id=None,
+                active_restrictions=restrictions,
+                referenced_ids=refs,
+                tool_runs=[],
+                events=events,
+                terminated_reason="no_pending_preview",
+            )
+
+        if consent.kind == "decline" and session.pending_confirmation_id is not None:
+            old_cid = session.pending_confirmation_id
+            session.pending_confirmation_id = None
+            refs.pop("pending_preview", None)
+            if session.state in ("PREVIEW_PENDING", "HIGH_VALUE_PENDING"):
+                session.state = "CART_ACTIVE"
+            session.referenced_ids_json = json.dumps(refs)
+            reply = (
+                f"Cancelled pending preview {old_cid}. Your cart is unchanged; "
+                "let me know if you want to edit items or preview again."
+            )
+            events.append(
+                make_event("consent_invalidated", reason="USER_DECLINED", confirmation_id=old_cid)
+            )
+            db.add(
+                AgentMessage(
+                    id=_new_id("msg"),
+                    session_id=session.id,
+                    turn_index=turn_index,
+                    role="assistant",
+                    content=reply,
+                )
+            )
+            db.commit()
+            return TurnResult(
+                session_id=session.id,
+                turn_index=turn_index,
+                state=session.state,
+                reply=reply,
+                pending_confirmation_id=None,
+                active_restrictions=restrictions,
+                referenced_ids=refs,
+                tool_runs=[],
+                events=events,
+                terminated_reason="consent_declined",
+            )
+
+        if consent.kind == "edit_with_yes" and session.pending_confirmation_id is not None:
+            old_cid = session.pending_confirmation_id
+            session.pending_confirmation_id = None
+            refs.pop("pending_preview", None)
+            if session.state in ("PREVIEW_PENDING", "HIGH_VALUE_PENDING"):
+                session.state = "CART_ACTIVE"
+            session.referenced_ids_json = json.dumps(refs)
+            events.append(
+                make_event(
+                    "consent_invalidated",
+                    reason="EDIT_REQUESTED",
+                    confirmation_id=old_cid,
+                )
+            )
+            db.commit()
+            db.refresh(session)
+
+        elif consent.kind == "bare_yes" and session.pending_confirmation_id is not None:
+            cid = session.pending_confirmation_id
+            if owner_user is not None:
+                fresh = check_preview_freshness(db, owner_user, cid)
+                if not fresh.ok:
+                    session.pending_confirmation_id = None
+                    refs.pop("pending_preview", None)
+                    if session.state in ("PREVIEW_PENDING", "HIGH_VALUE_PENDING"):
+                        session.state = "CART_ACTIVE"
+                    session.referenced_ids_json = json.dumps(refs)
+                    reply = fresh.message or "Preview is no longer valid. Please preview again."
+                    events.append(
+                        make_event(
+                            "consent_invalidated",
+                            reason=fresh.code or "STALE_PREVIEW",
+                            confirmation_id=cid,
+                        )
+                    )
+                    db.add(
+                        AgentMessage(
+                            id=_new_id("msg"),
+                            session_id=session.id,
+                            turn_index=turn_index,
+                            role="assistant",
+                            content=reply,
+                        )
+                    )
+                    db.commit()
+                    return TurnResult(
+                        session_id=session.id,
+                        turn_index=turn_index,
+                        state=session.state,
+                        reply=reply,
+                        pending_confirmation_id=None,
+                        active_restrictions=restrictions,
+                        referenced_ids=refs,
+                        tool_runs=[],
+                        events=events,
+                        terminated_reason="stale_preview",
+                    )
+
+            # High-value (> Rs 2,000) requires TWO distinct user approval events on separate turns
+            is_high_value = session.state == "HIGH_VALUE_PENDING" or bool(
+                pending_preview and pending_preview.get("high_value_required")
+            )
+            already_hv_approved = bool(
+                pending_preview and pending_preview.get("high_value_approved")
+            )
+            if is_high_value and not already_hv_approved:
+                first_done = bool(
+                    pending_preview and pending_preview.get("first_approval_granted")
+                )
+                first_turn = (
+                    pending_preview.get("first_approval_turn_index") if pending_preview else None
+                )
+                if not first_done:
+                    snap = dict(pending_preview or {"confirmation_id": cid})
+                    snap["high_value_required"] = True
+                    snap["first_approval_granted"] = True
+                    snap["first_approval_turn_index"] = turn_index
+                    refs["pending_preview"] = snap
+                    session.state = "HIGH_VALUE_PENDING"
+                    session.referenced_ids_json = json.dumps(refs)
+                    total_val = snap.get("total", "above ₹2,000")
+                    reply = (
+                        f"This high-value order (₹{total_val}) exceeds ₹2,000 and requires "
+                        "a second distinct approval before placing. Please reply 'confirm' "
+                        "again (or use the Approve button) to finalize."
+                    )
+                    events.append(
+                        make_event(
+                            "consent_required",
+                            reason="HIGH_VALUE_SECOND_APPROVAL_REQUIRED",
+                            confirmation_id=cid,
+                            total=snap.get("total"),
+                        )
+                    )
+                    db.add(
+                        AgentMessage(
+                            id=_new_id("msg"),
+                            session_id=session.id,
+                            turn_index=turn_index,
+                            role="assistant",
+                            content=reply,
+                        )
+                    )
+                    db.commit()
+                    return TurnResult(
+                        session_id=session.id,
+                        turn_index=turn_index,
+                        state=session.state,
+                        reply=reply,
+                        pending_confirmation_id=cid,
+                        active_restrictions=restrictions,
+                        referenced_ids=refs,
+                        tool_runs=[],
+                        events=events,
+                        terminated_reason="high_value_second_approval_required",
+                    )
+                if isinstance(first_turn, int) and first_turn < turn_index and owner_user:
+                    checkout_svc.approve_high_value(db, owner_user, cid)
+                    snap = dict(pending_preview or {"confirmation_id": cid})
+                    snap["high_value_approved"] = True
+                    refs["pending_preview"] = snap
+                    session.state = "PREVIEW_PENDING"
+                    session.referenced_ids_json = json.dumps(refs)
+                    db.commit()
+                    db.refresh(session)
+                    turn_consent_granted = True
+            else:
+                created_turn = (
+                    pending_preview.get("created_turn_index") if pending_preview else None
+                )
+                if not isinstance(created_turn, int) or created_turn < turn_index:
+                    turn_consent_granted = True
+
         # Fetch live tool schemas from the real scoped MCP client
         try:
             all_schemas = await mcp_client.list_tools()
@@ -280,15 +500,13 @@ class AgentController:
                 state=session.state,
                 reply="Ordering tools are temporarily unavailable. Please try again shortly.",
                 pending_confirmation_id=session.pending_confirmation_id,
-                active_restrictions=_safe_json_loads(session.active_restrictions_json),
-                referenced_ids=_safe_json_loads(session.referenced_ids_json),
+                active_restrictions=restrictions,
+                referenced_ids=refs,
+                events=events,
                 terminated_reason="mcp_error",
                 error=err_dict,
             )
 
-        restrictions = _safe_json_loads(session.active_restrictions_json)
-        refs = _safe_json_loads(session.referenced_ids_json)
-        run_summaries: list[dict[str, Any]] = []
         calls_used = 0
         seen_signatures: dict[str, int] = {}
         final_reply = ""
@@ -476,6 +694,61 @@ class AgentController:
                     )
                     continue
 
+                if tc.name == "place_order":
+                    req_cid = str(tc.arguments.get("confirmation_id", ""))
+                    block_code: str | None = None
+                    block_msg: str | None = None
+                    if not turn_consent_granted:
+                        block_code = (
+                            "EDIT_INVALIDATES_CONSENT"
+                            if consent.kind == "edit_with_yes"
+                            else "CONSENT_REQUIRED"
+                        )
+                        block_msg = (
+                            "Cannot place order without a separate explicit user approval "
+                            "for the displayed preview."
+                        )
+                    elif req_cid != (session.pending_confirmation_id or ""):
+                        block_code = "CONFIRMATION_MISMATCH"
+                        block_msg = (
+                            "Requested confirmation_id does not match the active pending preview."
+                        )
+                    elif owner_user is not None:
+                        fresh = check_preview_freshness(db, owner_user, req_cid)
+                        if not fresh.ok:
+                            block_code = fresh.code or "STALE_PREVIEW"
+                            block_msg = fresh.message or "Preview is no longer valid."
+                    if block_code is not None:
+                        payload = {"code": block_code, "message": block_msg or block_code}
+                        events.append(
+                            make_event("consent_invalidated", reason=block_code, tool="place_order")
+                        )
+                        run_summaries.append(
+                            self._record_tool_run(
+                                db,
+                                session,
+                                turn_index=turn_index,
+                                tool_name=tc.name,
+                                arguments=tc.arguments,
+                                status="blocked",
+                                result=payload,
+                                error_code=block_code,
+                                provider=llm_resp.provider,
+                                model=llm_resp.model,
+                            )
+                        )
+                        db.add(
+                            AgentMessage(
+                                id=_new_id("msg"),
+                                session_id=session.id,
+                                turn_index=turn_index,
+                                role="tool",
+                                tool_call_id=tc.id,
+                                content=json.dumps(payload),
+                            )
+                        )
+                        continue
+
                 # Execute real scoped MCP tool call
                 tool_res = await mcp_client.call_tool(tc.name, tc.arguments)
                 run_summaries.append(
@@ -514,10 +787,27 @@ class AgentController:
                         is_error=False,
                     )
                     session.state = new_state
-                    if new_conf is not None:
+                    if tc.name == "preview_order" and new_conf is not None:
+                        snap = build_pending_preview_snapshot(
+                            tool_res.data, created_turn_index=turn_index
+                        )
+                        refs["pending_preview"] = snap
+                        session.pending_confirmation_id = new_conf
+                        events.append(make_event("preview_created", **snap))
+                    elif new_conf is not None:
                         session.pending_confirmation_id = new_conf
                     elif tc.name in ("place_order", "cancel_order", "add_to_cart"):
                         session.pending_confirmation_id = None
+                        refs.pop("pending_preview", None)
+                        if tc.name == "place_order":
+                            events.append(
+                                make_event(
+                                    "order_status",
+                                    order_id=tool_res.data.get("order_id")
+                                    or tool_res.data.get("id"),
+                                    status=tool_res.data.get("status", "PLACED"),
+                                )
+                            )
                     session.active_restrictions_json = json.dumps(restrictions)
                     session.referenced_ids_json = json.dumps(refs)
 
@@ -547,5 +837,6 @@ class AgentController:
             active_restrictions=restrictions,
             referenced_ids=refs,
             tool_runs=run_summaries,
+            events=events,
             terminated_reason=terminated_reason,
         )
