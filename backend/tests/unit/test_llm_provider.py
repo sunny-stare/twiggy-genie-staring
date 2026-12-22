@@ -1,0 +1,220 @@
+"""Unit tests for M3.1 LLM provider client, validation, and timeout isolation."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.agent.providers import (
+    LLMProviderError,
+    ProviderConfig,
+    chat_completion,
+    estimate_cost_usd,
+)
+
+
+def _make_config(
+    *,
+    provider: str = "gemini",
+    model: str = "gemini-3.1-flash-lite",
+    api_key: str = "sk-test-secret-value-do-not-leak",
+    max_retries: int = 0,
+    allow_paid_openrouter: bool = False,
+) -> ProviderConfig:
+    return ProviderConfig(
+        provider=provider,  # type: ignore[arg-type]
+        model=model,
+        api_key=api_key,
+        timeout_seconds=1.0,
+        max_retries=max_retries,
+        allow_paid_openrouter=allow_paid_openrouter,
+    )
+
+
+def test_config_rejects_missing_key() -> None:
+    cfg = _make_config(api_key="  ")
+    with pytest.raises(LLMProviderError) as exc_info:
+        cfg.validate()
+    assert exc_info.value.kind == "missing_key"
+
+
+def test_openrouter_requires_free_suffix_by_default() -> None:
+    cfg = _make_config(provider="openrouter", model="openai/gpt-4o-mini")
+    with pytest.raises(LLMProviderError) as exc_info:
+        cfg.validate()
+    assert exc_info.value.kind == "invalid_response"
+
+    free_cfg = _make_config(provider="openrouter", model="scaledown/toolcall-fast:free")
+    free_cfg.validate()
+
+
+def test_cost_estimation() -> None:
+    assert estimate_cost_usd("scaledown/toolcall-fast:free", 1000, 500) == 0.0
+    assert estimate_cost_usd("gemini-3.1-flash-lite", 1000, 500) == 0.0
+    assert estimate_cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000) == 2.8
+    assert estimate_cost_usd("unknown/custom-model", 100, 50) is None
+
+
+async def test_chat_completion_parses_tool_calls_and_usage() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer sk-test-secret-value-do-not-leak"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "search_restaurants",
+                                        "arguments": json.dumps({"diet": "veg", "max_price": 350}),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 25, "total_tokens": 145},
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        resp = await chat_completion(
+            _make_config(),
+            [{"role": "user", "content": "veg dosa under 350"}],
+            tools=[{"type": "function", "function": {"name": "search_restaurants"}}],
+            client=client,
+        )
+
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].name == "search_restaurants"
+    assert resp.tool_calls[0].arguments == {"diet": "veg", "max_price": 350}
+    assert resp.tool_calls[0].arguments_valid is True
+    assert resp.usage.total_tokens == 145
+    assert resp.usage.estimated_cost_usd == 0.0
+
+
+async def test_malformed_tool_call_json_is_flagged_not_crash() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_bad",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "add_to_cart",
+                                        "arguments": "{not valid json",
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        resp = await chat_completion(
+            _make_config(),
+            [{"role": "user", "content": "add"}],
+            client=client,
+        )
+
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].arguments_valid is False
+    assert resp.tool_calls[0].parse_error is not None
+
+
+async def test_timeout_and_retry_never_leak_api_key() -> None:
+    attempts = 0
+    secret = "sk-super-secret-xyz-123"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ReadTimeout(f"timed out talking with {secret}")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(LLMProviderError) as exc_info:
+            await chat_completion(
+                _make_config(api_key=secret, max_retries=1),
+                [{"role": "user", "content": "hi"}],
+                client=client,
+            )
+
+    assert attempts == 2
+    err = exc_info.value
+    assert err.kind == "timeout"
+    assert secret not in str(err)
+    assert secret not in json.dumps(err.to_safe_dict())
+
+
+async def test_non_retryable_400_stops_immediately() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(400, json={"error": "bad request"})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(LLMProviderError) as exc_info:
+            await chat_completion(
+                _make_config(max_retries=2),
+                [{"role": "user", "content": "hi"}],
+                client=client,
+            )
+
+    assert attempts == 1
+    assert exc_info.value.kind == "http_error"
+    assert exc_info.value.status_code == 400
+
+
+async def test_provider_timeout_leaves_commerce_api_usable(client: TestClient) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("upstream stalled")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as mock_http:
+        with pytest.raises(LLMProviderError) as exc_info:
+            await chat_completion(
+                _make_config(),
+                [{"role": "user", "content": "hello"}],
+                client=mock_http,
+            )
+    assert exc_info.value.kind == "timeout"
+
+    # Commerce health, eval token, and cart remain fully operational despite LLM timeout.
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+    tok_resp = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500},
+    )
+    assert tok_resp.status_code == 200
+    token = tok_resp.json()["token"]
+
+    cart_resp = client.get("/api/cart", headers={"Authorization": f"Bearer {token}"})
+    assert cart_resp.status_code == 200
+    assert cart_resp.json()["items"] == []
