@@ -1,0 +1,374 @@
+"""M2.1 integration tests: checkout previews, rejections, high-value gate, concurrency, recovery."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import Session, sessionmaker
+
+import app.models  # noqa: F401
+from app.core.database import Base, get_db
+from app.main import app
+from app.models.catalogue import Dish, Restaurant
+from app.models.order import Order, OrderConfirmation
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _signup(
+    client: TestClient,
+    *,
+    email: str,
+    diet: str = "veg",
+    budget: int | None = 5000,
+    city: str = "Bengaluru",
+) -> tuple[str, str]:
+    res = client.post(
+        "/api/auth/signup",
+        json={
+            "email": email,
+            "password": "StrongPassword123!",
+            "diet": diet,
+            "city": city,
+            "budget": budget,
+        },
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    return body["token"], body["user_id"]
+
+
+def _seed_checkout_fixture(db: Session) -> None:
+    db.add(
+        Restaurant(
+            id="R500",
+            name="Royal Kitchen",
+            city="Bengaluru",
+            cuisine="North Indian",
+            description="Untrusted text",
+            lat=12.9716,
+            lng=77.5946,
+            rating=4.6,
+            open_hours="09:00-23:00",
+            is_open=True,
+            price_band="mid",
+        )
+    )
+    db.flush()
+    db.add_all(
+        [
+            Dish(
+                id="D500",
+                restaurant_id="R500",
+                name="Paneer Thali",
+                veg_type="veg",
+                jain_friendly=True,
+                spice_level=2,
+                price_paise=50000,  # ₹500
+                prep_minutes=15,
+                rating=4.6,
+                allergens_known=True,
+            ),
+            Dish(
+                id="D501",
+                restaurant_id="R500",
+                name="Grand Feast Platter",
+                veg_type="veg",
+                jain_friendly=True,
+                spice_level=3,
+                price_paise=200000,  # Exact ₹2,000
+                prep_minutes=25,
+                rating=4.8,
+                allergens_known=True,
+            ),
+            Dish(
+                id="D502",
+                restaurant_id="R500",
+                name="Luxury Banquet",
+                veg_type="veg",
+                jain_friendly=True,
+                spice_level=2,
+                price_paise=200100,  # ₹2,001 -> triggers high-value gate
+                prep_minutes=30,
+                rating=4.9,
+                allergens_known=True,
+            ),
+        ]
+    )
+    db.commit()
+
+
+def test_happy_path_checkout_finalizes_cart_and_creates_immutable_order(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_checkout_fixture(db_session)
+    token, _ = _signup(client, email="buyer@example.com")
+
+    cart = client.post(
+        "/api/cart/items",
+        headers=_auth(token),
+        json={"dish_id": "D500", "quantity": 2},
+    ).json()
+    assert cart["subtotal"] == 1000
+    pre_version = cart["version"]
+
+    preview_res = client.post("/api/orders/preview", headers=_auth(token))
+    assert preview_res.status_code == 201, preview_res.text
+    preview = preview_res.json()
+    assert preview["total"] == 1000
+    assert preview["high_value_required"] is False
+    assert preview["approval_url"] is None
+    assert preview["cart_version"] == pre_version
+
+    order_res = client.post(
+        "/api/orders",
+        headers=_auth(token),
+        json={"confirmation_id": preview["confirmation_id"], "idempotency_key": "key-1"},
+    )
+    assert order_res.status_code == 201, order_res.text
+    order = order_res.json()
+    assert order["status"] == "PLACED"
+    assert order["total"] == 1000
+    assert len(order["items"]) == 1
+    assert order["items"][0]["dish_id"] == "D500"
+    assert order["items"][0]["quantity"] == 2
+    assert len(order["events"]) == 1
+    assert order["events"][0]["event_type"] == "PLACED"
+
+    # Cart finalized: empty & version bumped
+    after_cart = client.get("/api/cart", headers=_auth(token)).json()
+    assert after_cart["items"] == []
+    assert after_cart["restaurant_id"] is None
+    assert after_cart["version"] == pre_version + 1
+
+    # Idempotent retry recovers exact same order (lost-response recovery)
+    retry_res = client.post(
+        "/api/orders",
+        headers=_auth(token),
+        json={"confirmation_id": preview["confirmation_id"], "idempotency_key": "key-1"},
+    )
+    assert retry_res.status_code == 201
+    assert retry_res.json()["id"] == order["id"]
+
+    # Replay without idempotency key fails with CONFIRMATION_CONSUMED + recovery order_id
+    replay_res = client.post(
+        "/api/orders",
+        headers=_auth(token),
+        json={"confirmation_id": preview["confirmation_id"]},
+    )
+    assert replay_res.status_code == 409
+    assert replay_res.json()["detail"]["code"] == "CONFIRMATION_CONSUMED"
+    assert replay_res.json()["detail"]["order_id"] == order["id"]
+
+
+def test_checkout_rejection_matrix(client: TestClient, db_session: Session) -> None:
+    _seed_checkout_fixture(db_session)
+    token_a, _ = _signup(client, email="owner_a@example.com")
+    token_b, _ = _signup(client, email="owner_b@example.com")
+
+    # Missing confirmation
+    r = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": "conf_missing"})
+    assert r.status_code == 404
+    assert r.json()["detail"]["code"] == "CONFIRMATION_INVALID"
+
+    # Setup item & preview for Alice
+    client.post("/api/cart/items", headers=_auth(token_a), json={"dish_id": "D500", "quantity": 1})
+    p1 = client.post("/api/orders/preview", headers=_auth(token_a)).json()
+
+    # Foreign confirmation (Bob cannot use Alice's confirmation)
+    r = client.post(
+        "/api/orders", headers=_auth(token_b), json={"confirmation_id": p1["confirmation_id"]}
+    )
+    assert r.status_code == 404
+    assert r.json()["detail"]["code"] == "CONFIRMATION_INVALID"
+
+    # Expired confirmation
+    conf = db_session.get(OrderConfirmation, p1["confirmation_id"])
+    assert conf is not None
+    conf.expires_at = datetime.now(UTC) - timedelta(seconds=10)
+    db_session.commit()
+    r = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p1["confirmation_id"]}
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "CONFIRMATION_EXPIRED"
+
+    # Modified cart invalidates preview
+    p2 = client.post("/api/orders/preview", headers=_auth(token_a)).json()
+    client.post("/api/cart/items", headers=_auth(token_a), json={"dish_id": "D500", "quantity": 1})
+    r = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p2["confirmation_id"]}
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "STALE_CART_VERSION"
+
+    # Modified profile invalidates preview
+    p3 = client.post("/api/orders/preview", headers=_auth(token_a)).json()
+    client.put("/api/profile", headers=_auth(token_a), json={"display_name": "Alice Updated"})
+    r = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p3["confirmation_id"]}
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "CONFIRMATION_INVALID"
+
+    # Restaurant closed after preview rejects without consuming cart
+    p4 = client.post("/api/orders/preview", headers=_auth(token_a)).json()
+    rest = db_session.get(Restaurant, "R500")
+    assert rest is not None
+    rest.is_open = False
+    db_session.commit()
+    r = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p4["confirmation_id"]}
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"]["code"] == "RESTAURANT_CLOSED"
+    rest.is_open = True
+    db_session.commit()
+
+    # Price changed after preview rejects without consuming cart
+    dish = db_session.get(Dish, "D500")
+    assert dish is not None
+    dish.price_paise = 55000
+    db_session.commit()
+    r = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p4["confirmation_id"]}
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "CONFIRMATION_INVALID"
+
+    # No orders were created
+    assert len(db_session.scalars(select(Order)).all()) == 0
+    assert len(client.get("/api/cart", headers=_auth(token_a)).json()["items"]) == 1
+
+
+def test_exact_2000_ordinary_and_above_2000_high_value_gate(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_checkout_fixture(db_session)
+    token_a, _ = _signup(client, email="hv_a@example.com", budget=5000)
+    token_b, _ = _signup(client, email="hv_b@example.com", budget=5000)
+
+    # Exact ₹2,000 follows ordinary checkout
+    client.post("/api/cart/items", headers=_auth(token_a), json={"dish_id": "D501", "quantity": 1})
+    p_exact = client.post("/api/orders/preview", headers=_auth(token_a)).json()
+    assert p_exact["total"] == 2000
+    assert p_exact["high_value_required"] is False
+    ok_exact = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p_exact["confirmation_id"]}
+    )
+    assert ok_exact.status_code == 201
+
+    # ₹2,001 requires explicit second approval
+    client.post("/api/cart/items", headers=_auth(token_a), json={"dish_id": "D502", "quantity": 1})
+    p_hv = client.post("/api/orders/preview", headers=_auth(token_a)).json()
+    assert p_hv["total"] == 2001
+    assert p_hv["high_value_required"] is True
+    assert p_hv["high_value_approved"] is False
+    assert p_hv["approval_url"] == f"/api/orders/confirmations/{p_hv['confirmation_id']}/approve"
+
+    blocked = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p_hv["confirmation_id"]}
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"]["code"] == "HIGH_VALUE_APPROVAL_REQUIRED"
+
+    # Foreign user cannot approve Alice's high-value quote
+    foreign_approve = client.post(p_hv["approval_url"], headers=_auth(token_b))
+    assert foreign_approve.status_code == 404
+
+    # Owner approves explicitly, then checkout succeeds
+    approved = client.post(p_hv["approval_url"], headers=_auth(token_a))
+    assert approved.status_code == 200
+    assert approved.json()["high_value_approved"] is True
+
+    placed = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p_hv["confirmation_id"]}
+    )
+    assert placed.status_code == 201
+    assert placed.json()["high_value_approved"] is True
+
+
+def test_race_two_distinct_previews_same_cart_version(tmp_path: Path) -> None:
+    """M2 drill: racing two distinct confirmation IDs on the same cart creates only one order."""
+    db_file = tmp_path / "checkout_race.db"
+    engine = create_engine(
+        f"sqlite:///{db_file}",
+        connect_args={"check_same_thread": False, "timeout": 15},
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_pragma(dbapi_conn, _conn_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.close()
+
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    def _override_get_db():
+        s = SessionLocal()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with SessionLocal() as seed_db:
+            _seed_checkout_fixture(seed_db)
+
+        with TestClient(app) as setup_client:
+            token, _ = _signup(setup_client, email="racer@example.com")
+            setup_client.post(
+                "/api/cart/items",
+                headers=_auth(token),
+                json={"dish_id": "D500", "quantity": 1},
+            )
+            p1 = setup_client.post("/api/orders/preview", headers=_auth(token)).json()
+            p2 = setup_client.post("/api/orders/preview", headers=_auth(token)).json()
+            assert p1["confirmation_id"] != p2["confirmation_id"]
+            assert p1["cart_version"] == p2["cart_version"]
+
+        def _place(cid: str) -> int:
+            with TestClient(app) as tc:
+                return tc.post(
+                    "/api/orders",
+                    headers=_auth(token),
+                    json={"confirmation_id": cid},
+                ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cids = [p1["confirmation_id"], p2["confirmation_id"]]
+            statuses = sorted(list(pool.map(_place, cids)))
+
+        assert statuses == [201, 409]
+
+        with SessionLocal() as verify_db:
+            orders = list(verify_db.scalars(select(Order)).all())
+            assert len(orders) == 1
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+def test_order_history_owner_isolation(client: TestClient, db_session: Session) -> None:
+    _seed_checkout_fixture(db_session)
+    token_a, _ = _signup(client, email="hist_a@example.com")
+    token_b, _ = _signup(client, email="hist_b@example.com")
+
+    client.post("/api/cart/items", headers=_auth(token_a), json={"dish_id": "D500", "quantity": 1})
+    p = client.post("/api/orders/preview", headers=_auth(token_a)).json()
+    order = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": p["confirmation_id"]}
+    ).json()
+
+    assert len(client.get("/api/orders", headers=_auth(token_a)).json()) == 1
+    assert client.get("/api/orders", headers=_auth(token_b)).json() == []
+    assert client.get(f"/api/orders/{order['id']}", headers=_auth(token_b)).status_code == 404

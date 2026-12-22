@@ -3,12 +3,17 @@
 from app.models.cart import Cart, CartItem
 from app.models.catalogue import Dish, DishAllergen, Restaurant
 from app.models.identity import User, UserAddress, UserAllergen, UserProfile, UserSession
+from app.models.order import Order, OrderConfirmation, OrderEvent, OrderItem
 
 __all__ = [
     "Cart",
     "CartItem",
     "Dish",
     "DishAllergen",
+    "Order",
+    "OrderConfirmation",
+    "OrderEvent",
+    "OrderItem",
     "Restaurant",
     "User",
     "UserAddress",
