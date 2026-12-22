@@ -1,0 +1,327 @@
+"""M1.3 discovery & ranking service backed by the seeded catalogue and owner-scoped profile."""
+
+from __future__ import annotations
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.models.catalogue import Dish, Restaurant
+from app.models.identity import User
+from app.schemas.discovery import (
+    DishSummary,
+    MenuDishItem,
+    MenuResponse,
+    RestaurantDiscoveryItem,
+    RestaurantInfo,
+    SearchRestaurantsRequest,
+    SearchRestaurantsResponse,
+)
+from app.schemas.identity import DietType, normalize_allergens
+from app.services import identity as identity_svc
+from app.services.policy import (
+    SPICY_MIN_LEVEL,
+    check_price_bounds,
+    compute_travel_minutes,
+    evaluate_dish_eligibility,
+    haversine_km,
+    paise_to_rupees_value,
+    resolve_effective_diet,
+    resolve_user_location,
+)
+
+
+def _compute_restaurant_score(
+    restaurant_rating: float,
+    min_eta_minutes: int,
+    best_dish_rating: float,
+) -> float:
+    """Deterministic ranking score (higher is better)."""
+    return round(restaurant_rating * 20.0 - min_eta_minutes * 0.5 + best_dish_rating * 5.0, 4)
+
+
+def search_restaurants(
+    db: Session,
+    user: User,
+    req: SearchRestaurantsRequest,
+) -> SearchRestaurantsResponse:
+    """Search own-city open restaurants and rank only eligible matching dishes."""
+    profile = identity_svc.get_profile(db, user)
+    user_city = profile.city
+    effective_allergens = normalize_allergens([*profile.allergens, *req.allergens])
+
+    # Helper for returning empty response with conflict/message
+    def _empty(
+        effective_diet: DietType = profile.diet,
+        *,
+        is_estimated: bool = True,
+        conflict: str | None = None,
+        message: str | None = None,
+    ) -> SearchRestaurantsResponse:
+        return SearchRestaurantsResponse(
+            city=user_city,
+            eta_basis="saved_address" if not is_estimated else "city_mean_estimate",
+            is_eta_estimated=is_estimated,
+            effective_diet=effective_diet,
+            effective_allergens=effective_allergens,
+            restaurants=[],
+            total_restaurants=0,
+            total_dishes=0,
+            conflict=conflict,
+            message=message,
+        )
+
+    # Check conflicting city filter (own-city enforcement)
+    if req.city is not None and req.city.strip().lower() != user_city.strip().lower():
+        return _empty(
+            conflict="CITY_MISMATCH",
+            message=(
+                f"Requested city '{req.city.strip()}' conflicts with profile city '{user_city}'"
+            ),
+        )
+
+    # Check diet tightening vs relaxation conflict
+    effective_diet, diet_conflict = resolve_effective_diet(profile.diet, req.diet)
+    if effective_diet is None:
+        return _empty(conflict="DIET_CONFLICT", message=diet_conflict)
+
+    # Check conflicting spice filters
+    eff_min_spice = req.min_spice
+    if req.spicy is True:
+        eff_min_spice = max(eff_min_spice, SPICY_MIN_LEVEL) if eff_min_spice else SPICY_MIN_LEVEL
+    eff_max_spice = req.max_spice
+    if req.spicy is False and eff_max_spice is None:
+        eff_max_spice = SPICY_MIN_LEVEL - 1
+    if eff_min_spice is not None and eff_max_spice is not None and eff_min_spice > eff_max_spice:
+        return _empty(
+            effective_diet=effective_diet,
+            conflict="SPICE_CONFLICT",
+            message=(
+                f"Conflicting spice filters: min_spice={eff_min_spice} > max_spice={eff_max_spice}"
+            ),
+        )
+
+    # Check contradictory price filters
+    max_price_paise = req.max_price * 100 if req.max_price is not None else None
+    max_price_lt_paise = req.max_price_lt * 100 if req.max_price_lt is not None else None
+    if max_price_lt_paise == 0:
+        return _empty(
+            effective_diet=effective_diet,
+            conflict="IMPOSSIBLE_PRICE",
+            message="Strict price cap under ₹0 cannot match any dish",
+        )
+
+    location = resolve_user_location(db, user.id, user_city)
+    if location is None:
+        return _empty(
+            effective_diet=effective_diet,
+            message=f"No restaurants found in {user_city}",
+        )
+    origin_lat, origin_lng, is_estimated = location
+
+    stmt = (
+        select(Restaurant)
+        .options(selectinload(Restaurant.dishes).selectinload(Dish.allergens))
+        .where(
+            func.lower(Restaurant.city) == user_city.strip().lower(),
+            Restaurant.is_open.is_(True),
+        )
+    )
+    if req.cuisine is not None and req.cuisine.strip():
+        cuisine_term = req.cuisine.strip().lower()
+        stmt = stmt.where(func.lower(Restaurant.cuisine).contains(cuisine_term))
+    if req.min_rating is not None:
+        stmt = stmt.where(Restaurant.rating >= req.min_rating)
+
+    restaurants = list(db.scalars(stmt).all())
+    query_term = req.query.strip().lower() if req.query and req.query.strip() else None
+
+    results: list[RestaurantDiscoveryItem] = []
+    total_dishes = 0
+
+    for rest in restaurants:
+        dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
+        travel_mins = compute_travel_minutes(dist_km)
+        rest_name_matches = query_term is not None and query_term in rest.name.lower()
+
+        eligible_dishes: list[DishSummary] = []
+        for dish in rest.dishes:
+            decision = evaluate_dish_eligibility(
+                dish,
+                rest,
+                user_city=user_city,
+                user_diet=profile.diet,
+                user_allergens=profile.allergens,
+                extra_diet=req.diet,
+                extra_allergens=req.allergens,
+            )
+            if not decision.eligible:
+                continue
+
+            if query_term is not None and not rest_name_matches:
+                if query_term not in dish.name.lower():
+                    continue
+
+            if not check_price_bounds(
+                dish.price_paise,
+                max_price_paise=max_price_paise,
+                max_price_lt_paise=max_price_lt_paise,
+            ):
+                continue
+
+            if eff_min_spice is not None and dish.spice_level < eff_min_spice:
+                continue
+            if eff_max_spice is not None and dish.spice_level > eff_max_spice:
+                continue
+
+            eta_mins = travel_mins + dish.prep_minutes
+            if req.max_eta is not None and eta_mins > req.max_eta:
+                continue
+
+            dish_allergens = normalize_allergens([a.allergen for a in dish.allergens])
+            eligible_dishes.append(
+                DishSummary(
+                    id=dish.id,
+                    restaurant_id=dish.restaurant_id,
+                    name=dish.name,
+                    veg_type=dish.veg_type,
+                    jain_friendly=dish.jain_friendly,
+                    spice_level=dish.spice_level,
+                    price=paise_to_rupees_value(dish.price_paise),
+                    prep_minutes=dish.prep_minutes,
+                    eta_minutes=eta_mins,
+                    rating=dish.rating,
+                    allergens=dish_allergens,
+                    allergens_known=dish.allergens_known,
+                    eligible=True,
+                    metadata_warning=decision.metadata_warning,
+                )
+            )
+
+        if not eligible_dishes:
+            continue
+
+        # Stable deterministic dish sort: rating desc, eta asc, price asc, id asc
+        eligible_dishes.sort(
+            key=lambda d: (-d.rating, d.eta_minutes, float(d.price), d.id)
+        )
+        min_eta = min(d.eta_minutes for d in eligible_dishes)
+        best_dish_rating = max(d.rating for d in eligible_dishes)
+        score = _compute_restaurant_score(rest.rating, min_eta, best_dish_rating)
+        total_dishes += len(eligible_dishes)
+
+        # Restaurant description intentionally excluded (untrusted catalogue text)
+        results.append(
+            RestaurantDiscoveryItem(
+                id=rest.id,
+                name=rest.name,
+                city=rest.city,
+                cuisine=rest.cuisine,
+                rating=rest.rating,
+                open_hours=rest.open_hours,
+                is_open=rest.is_open,
+                price_band=rest.price_band,
+                distance_km=dist_km,
+                travel_minutes=travel_mins,
+                min_eta_minutes=min_eta,
+                is_eta_estimated=is_estimated,
+                score=score,
+                matching_dishes=eligible_dishes,
+            )
+        )
+
+    # Stable deterministic restaurant sort: score desc, rating desc, min_eta asc, id asc
+    results.sort(key=lambda r: (-r.score, -r.rating, r.min_eta_minutes, r.id))
+    limited = results[: req.limit]
+    limited_dish_count = sum(len(r.matching_dishes) for r in limited)
+
+    return SearchRestaurantsResponse(
+        city=user_city,
+        eta_basis="saved_address" if not is_estimated else "city_mean_estimate",
+        is_eta_estimated=is_estimated,
+        effective_diet=effective_diet,
+        effective_allergens=effective_allergens,
+        restaurants=limited,
+        total_restaurants=len(limited),
+        total_dishes=limited_dish_count,
+        message=None if limited else "No eligible restaurants or dishes match these filters",
+    )
+
+
+def get_restaurant_menu(
+    db: Session,
+    user: User,
+    restaurant_id: str,
+) -> MenuResponse:
+    """Return a restaurant's menu with per-dish deterministic eligibility for the user."""
+    profile = identity_svc.get_profile(db, user)
+    stmt = (
+        select(Restaurant)
+        .options(selectinload(Restaurant.dishes).selectinload(Dish.allergens))
+        .where(Restaurant.id == restaurant_id.strip())
+    )
+    rest = db.scalar(stmt)
+    if rest is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": f"Restaurant {restaurant_id} not found"},
+        )
+
+    location = resolve_user_location(db, user.id, profile.city)
+    dist_km: float | None = None
+    travel_mins: int | None = None
+    is_estimated = True
+    if location is not None and rest.city.strip().lower() == profile.city.strip().lower():
+        origin_lat, origin_lng, is_estimated = location
+        dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
+        travel_mins = compute_travel_minutes(dist_km)
+
+    items: list[MenuDishItem] = []
+    for dish in sorted(rest.dishes, key=lambda d: d.id):
+        decision = evaluate_dish_eligibility(
+            dish,
+            rest,
+            user_city=profile.city,
+            user_diet=profile.diet,
+            user_allergens=profile.allergens,
+        )
+        eta_mins = (travel_mins + dish.prep_minutes) if travel_mins is not None else None
+        items.append(
+            MenuDishItem(
+                id=dish.id,
+                restaurant_id=dish.restaurant_id,
+                name=dish.name,
+                veg_type=dish.veg_type,
+                jain_friendly=dish.jain_friendly,
+                spice_level=dish.spice_level,
+                price=paise_to_rupees_value(dish.price_paise),
+                prep_minutes=dish.prep_minutes,
+                eta_minutes=eta_mins,
+                rating=dish.rating,
+                allergens=normalize_allergens([a.allergen for a in dish.allergens]),
+                allergens_known=dish.allergens_known,
+                eligible=decision.eligible,
+                error_code=decision.error_code,
+                reason=decision.reason,
+                metadata_warning=decision.metadata_warning,
+            )
+        )
+
+    return MenuResponse(
+        restaurant=RestaurantInfo(
+            id=rest.id,
+            name=rest.name,
+            city=rest.city,
+            cuisine=rest.cuisine,
+            rating=rest.rating,
+            open_hours=rest.open_hours,
+            is_open=rest.is_open,
+            price_band=rest.price_band,
+            distance_km=dist_km,
+            travel_minutes=travel_mins,
+            is_eta_estimated=is_estimated,
+        ),
+        effective_diet=profile.diet,
+        effective_allergens=profile.allergens,
+        dishes=items,
+    )

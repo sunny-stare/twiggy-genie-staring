@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api.auth import current_user_session
 from app.api.auth import router as auth_router
+from app.api.discovery import router as discovery_router
 from app.core.config import settings
 from app.mcp.registry import REQUIRED_TOOLS, prototype_ping
 from app.models.identity import User, UserSession
@@ -27,6 +28,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(discovery_router)
 
 
 @app.get("/health")
