@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
+from app.api.agent import router as agent_router
 from app.api.auth import current_user_session
 from app.api.auth import router as auth_router
 from app.api.cart import router as cart_router
@@ -77,6 +78,7 @@ app.include_router(auth_router)
 app.include_router(discovery_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
+app.include_router(agent_router)
 
 
 @app.get("/health")
