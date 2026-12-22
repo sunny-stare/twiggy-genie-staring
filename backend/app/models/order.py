@@ -91,6 +91,13 @@ class Order(Base):
     eta_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     is_eta_estimated: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="PLACED", index=True, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    next_transition_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancellation_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     high_value_approved: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

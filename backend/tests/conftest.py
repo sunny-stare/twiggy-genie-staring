@@ -11,8 +11,11 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.models  # noqa: F401
+from app.core.config import settings
 from app.core.database import Base, get_db
 from app.main import app
+
+settings.lifecycle_worker_enabled = False
 
 
 @pytest.fixture()
