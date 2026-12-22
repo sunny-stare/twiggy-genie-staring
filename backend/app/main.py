@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI
@@ -16,10 +18,44 @@ from app.api.cart import router as cart_router
 from app.api.discovery import router as discovery_router
 from app.api.orders import router as orders_router
 from app.core.config import settings
+from app.core.database import SessionLocal
 from app.mcp.registry import REQUIRED_TOOLS, prototype_ping
 from app.models.identity import User, UserSession
+from app.services.lifecycle import advance_due_orders
 
-app = FastAPI(title="Twiggy Genie API", version="0.1.0")
+logger = logging.getLogger(__name__)
+
+
+async def _lifecycle_worker_loop() -> None:
+    """Poll due orders periodically and advance them one serialized step at a time."""
+    while True:
+        try:
+            await asyncio.sleep(settings.lifecycle_worker_poll_seconds)
+            with SessionLocal() as db:
+                transitioned = await asyncio.to_thread(advance_due_orders, db)
+                if transitioned:
+                    logger.info("Lifecycle worker advanced %d order(s)", len(transitioned))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Lifecycle worker tick failed")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    task: asyncio.Task[None] | None = None
+    if settings.lifecycle_worker_enabled and settings.app_env != "test":
+        task = asyncio.create_task(_lifecycle_worker_loop())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title="Twiggy Genie API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

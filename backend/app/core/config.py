@@ -25,6 +25,14 @@ class Settings(BaseSettings):
     mcp_path: str = "/mcp"
     mcp_max_tool_calls_per_turn: int = 8
 
+    # M2.2 order lifecycle simulator delays (seconds)
+    order_accept_delay_seconds: int = 15
+    order_prepare_delay_seconds: int = 30
+    order_dispatch_delay_seconds: int = 45
+    order_deliver_delay_seconds: int = 60
+    lifecycle_worker_enabled: bool = True
+    lifecycle_worker_poll_seconds: float = 5.0
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]

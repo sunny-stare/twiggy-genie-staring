@@ -28,6 +28,7 @@ from app.schemas.order import (
 )
 from app.services import cart as cart_svc
 from app.services import identity as identity_svc
+from app.services.lifecycle import CANCELLABLE_STATUSES, next_due_at
 from app.services.policy import (
     compute_cart_eta_minutes,
     evaluate_dish_eligibility,
@@ -120,6 +121,14 @@ def _to_order_response(order: Order) -> OrderResponse:
         eta_minutes=order.eta_minutes,
         is_eta_estimated=order.is_eta_estimated,
         status=order.status,
+        version=order.version,
+        can_cancel=order.status in CANCELLABLE_STATUSES,
+        next_transition_at=(
+            _as_utc(order.next_transition_at) if order.next_transition_at is not None else None
+        ),
+        cancelled_at=_as_utc(order.cancelled_at) if order.cancelled_at is not None else None,
+        delivered_at=_as_utc(order.delivered_at) if order.delivered_at is not None else None,
+        cancellation_reason=order.cancellation_reason,
         high_value_approved=order.high_value_approved,
         placed_at=_as_utc(order.placed_at),
         items=[
@@ -633,6 +642,8 @@ def place_order(
             eta_minutes=eta_mins,
             is_eta_estimated=is_est,
             status="PLACED",
+            version=1,
+            next_transition_at=next_due_at("PLACED", base_time=now),
             idempotency_key=req.idempotency_key,
             high_value_approved=conf.high_value_approved_at is not None,
             placed_at=now,

@@ -37,5 +37,6 @@
 | M1.3 Discovery and policy | Verified (`349d018`) | CI run `50998098843` passed all jobs; 32 backend tests, Ruff, and mypy passed. |
 | M1.4 Cart | Verified (`3c22148`) | CI run `51006287985` passed; Alembic `0002_cart` round-trip, independent write-time policy checks, server-side repricing, atomic swap, spending authority, optimistic locking, and 9 cart tests passed (`ruff` 0, `mypy` 0, `pytest` 41/41). |
 | M1 Gate (Interview) | Pending human rehearsal | Technical drills covered in tests (₹343 strict boundary; unsafe swap). Owner live walkthrough/rehearsal pending per production plan Section 1. |
-| M2.1 Checkout | Engineering verified (local) | Alembic `0003_checkout_and_orders` round-trip, single-use previews, rejection matrix, exact ₹2,000 vs > ₹2,000 gate, idempotent recovery, and racing distinct-preview test passed. Commit/CI pending. |
-| M2.2–M5 | Pending | Next: M2.2 Lifecycle. |
+| M2.1 Checkout | Pushed (`446f270`), CI pending | Alembic `0003_checkout_and_orders` round-trip, single-use previews, rejection matrix, exact ₹2,000 vs > ₹2,000 gate, idempotent recovery, and racing distinct-preview test passed locally (`pytest` 46/46). |
+| M2.2 Lifecycle | Engineering verified (local) | Alembic `0004_order_lifecycle` round-trip, `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`, due-time gating, cancellation matrix, `/api/orders/{id}/events`, `/api/orders/{id}/cancel`, worker lifespan loop, and concurrent worker/cancel race tests passed (`ruff` 0, `mypy` 0 across 30 files, `pytest` 50/50). Commit/CI pending. |
+| M2.3–M5 | Pending | Next: M2.3 Streamable HTTP MCP server. |

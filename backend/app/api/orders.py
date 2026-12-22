@@ -11,12 +11,15 @@ from app.api.auth import current_user_session
 from app.core.database import get_db
 from app.models.identity import User, UserSession
 from app.schemas.order import (
+    CancelOrderRequest,
+    OrderEventResponse,
     OrderResponse,
     PlaceOrderRequest,
     PreviewOrderRequest,
     PreviewOrderResponse,
 )
 from app.services import checkout as checkout_svc
+from app.services import lifecycle as lifecycle_svc
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
 
@@ -68,3 +71,29 @@ def get_order(
 ) -> OrderResponse:
     user, _ = us
     return checkout_svc.get_order(db, user, order_id)
+
+
+@router.get("/{order_id}/events", response_model=list[OrderEventResponse])
+def list_order_events(
+    order_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[OrderEventResponse]:
+    user, _ = us
+    return lifecycle_svc.list_order_events(db, user, order_id)
+
+
+@router.post("/{order_id}/cancel", response_model=OrderResponse)
+def cancel_order(
+    order_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    req: CancelOrderRequest | None = None,
+    db: Session = Depends(get_db),  # noqa: B008
+) -> OrderResponse:
+    user, _ = us
+    return lifecycle_svc.cancel_order(
+        db,
+        user,
+        order_id,
+        reason=req.reason if req is not None else None,
+    )

@@ -1,0 +1,365 @@
+"""M2.2 integration tests: order lifecycle, due times, cancellation matrix, worker races."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import Session, sessionmaker
+
+import app.models  # noqa: F401
+from app.core.database import Base, get_db
+from app.main import app
+from app.models.catalogue import Dish, Restaurant
+from app.models.order import Order, OrderEvent
+from app.services.lifecycle import advance_due_orders, advance_order_if_due
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _signup(client: TestClient, *, email: str) -> str:
+    res = client.post(
+        "/api/auth/signup",
+        json={
+            "email": email,
+            "password": "StrongPassword123!",
+            "diet": "veg",
+            "city": "Bengaluru",
+            "budget": 5000,
+        },
+    )
+    assert res.status_code == 201, res.text
+    return str(res.json()["token"])
+
+
+def _seed_fixture(db: Session) -> None:
+    db.add(
+        Restaurant(
+            id="R600",
+            name="Lifecycle Kitchen",
+            city="Bengaluru",
+            cuisine="South Indian",
+            description="Test kitchen",
+            lat=12.9716,
+            lng=77.5946,
+            rating=4.5,
+            open_hours="09:00-23:00",
+            is_open=True,
+            price_band="mid",
+        )
+    )
+    db.flush()
+    db.add(
+        Dish(
+            id="D600",
+            restaurant_id="R600",
+            name="Masala Dosa Combo",
+            veg_type="veg",
+            jain_friendly=False,
+            spice_level=2,
+            price_paise=30000,
+            prep_minutes=15,
+            rating=4.7,
+            allergens_known=True,
+        )
+    )
+    db.commit()
+
+
+def _place_test_order(client: TestClient, token: str) -> dict[str, object]:
+    r = client.post(
+        "/api/cart/items",
+        headers=_auth(token),
+        json={"dish_id": "D600", "quantity": 1},
+    )
+    assert r.status_code == 200, r.text
+    p = client.post("/api/orders/preview", headers=_auth(token))
+    assert p.status_code == 201, p.text
+    o = client.post(
+        "/api/orders",
+        headers=_auth(token),
+        json={"confirmation_id": p.json()["confirmation_id"]},
+    )
+    assert o.status_code == 201, o.text
+    return dict(o.json())
+
+
+def _as_utc(raw: str) -> datetime:
+    return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(UTC)
+
+
+def test_full_lifecycle_progression_and_due_time_gating(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_fixture(db_session)
+    token = _signup(client, email="flow@example.com")
+    order = _place_test_order(client, token)
+    order_id = str(order["id"])
+
+    assert order["status"] == "PLACED"
+    assert order["version"] == 1
+    assert order["can_cancel"] is True
+    assert order["next_transition_at"] is not None
+    assert order["delivered_at"] is None
+
+    # Before due time: worker does nothing
+    first_due = _as_utc(str(order["next_transition_at"]))
+    assert advance_due_orders(db_session, now=first_due - timedelta(seconds=1)) == []
+
+    expected_sequence = ["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
+    cur_due = first_due
+    for idx, expected_status in enumerate(expected_sequence, start=2):
+        transitioned = advance_due_orders(db_session, now=cur_due)
+        assert transitioned == [(order_id, expected_status)]
+
+        refreshed = client.get(f"/api/orders/{order_id}", headers=_auth(token)).json()
+        assert refreshed["status"] == expected_status
+        assert refreshed["version"] == idx
+
+        # Calling worker again at the exact same timestamp does not skip another step
+        assert advance_due_orders(db_session, now=cur_due) == []
+
+        if expected_status == "DELIVERED":
+            assert refreshed["can_cancel"] is False
+            assert refreshed["next_transition_at"] is None
+            assert refreshed["delivered_at"] is not None
+        else:
+            assert refreshed["can_cancel"] is (expected_status == "ACCEPTED")
+            assert refreshed["next_transition_at"] is not None
+            cur_due = _as_utc(refreshed["next_transition_at"])
+
+    # Terminal order stays DELIVERED even far in the future
+    assert advance_due_orders(db_session, now=cur_due + timedelta(days=1)) == []
+
+    events = client.get(f"/api/orders/{order_id}/events", headers=_auth(token)).json()
+    assert [e["seq"] for e in events] == [1, 2, 3, 4, 5]
+    assert [e["status"] for e in events] == [
+        "PLACED",
+        "ACCEPTED",
+        "PREPARING",
+        "OUT_FOR_DELIVERY",
+        "DELIVERED",
+    ]
+
+
+def test_cancellation_matrix_and_owner_isolation(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_fixture(db_session)
+    token_a = _signup(client, email="cancel_a@example.com")
+    token_b = _signup(client, email="cancel_b@example.com")
+
+    # 1. Cancel in PLACED succeeds; worker ignores cancelled order
+    o_placed = _place_test_order(client, token_a)
+    oid_placed = str(o_placed["id"])
+    due_placed = _as_utc(str(o_placed["next_transition_at"]))
+
+    # Foreign user blocked
+    assert (
+        client.post(f"/api/orders/{oid_placed}/cancel", headers=_auth(token_b)).status_code == 404
+    )
+    assert (
+        client.get(f"/api/orders/{oid_placed}/events", headers=_auth(token_b)).status_code == 404
+    )
+
+    c1 = client.post(
+        f"/api/orders/{oid_placed}/cancel",
+        headers=_auth(token_a),
+        json={"reason": "Changed mind"},
+    )
+    assert c1.status_code == 200, c1.text
+    body1 = c1.json()
+    assert body1["status"] == "CANCELLED"
+    assert body1["can_cancel"] is False
+    assert body1["next_transition_at"] is None
+    assert body1["cancelled_at"] is not None
+    assert body1["cancellation_reason"] == "Changed mind"
+
+    # Second cancel rejected
+    c1_dup = client.post(f"/api/orders/{oid_placed}/cancel", headers=_auth(token_a))
+    assert c1_dup.status_code == 409
+    assert c1_dup.json()["detail"]["code"] == "ORDER_ALREADY_CANCELLED"
+
+    # Worker never advances cancelled order
+    assert advance_due_orders(db_session, now=due_placed + timedelta(hours=1)) == []
+
+    # 2. Cancel in ACCEPTED succeeds
+    o_acc = _place_test_order(client, token_a)
+    oid_acc = str(o_acc["id"])
+    due_acc = _as_utc(str(o_acc["next_transition_at"]))
+    assert advance_order_if_due(db_session, oid_acc, now=due_acc) == "ACCEPTED"
+
+    c2 = client.post(f"/api/orders/{oid_acc}/cancel", headers=_auth(token_a))
+    assert c2.status_code == 200
+    assert c2.json()["status"] == "CANCELLED"
+    assert [e["status"] for e in c2.json()["events"]] == ["PLACED", "ACCEPTED", "CANCELLED"]
+
+    # 3. Cancel in PREPARING, OUT_FOR_DELIVERY, DELIVERED rejected
+    o_late = _place_test_order(client, token_a)
+    oid_late = str(o_late["id"])
+    for expected in ["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]:
+        cur = db_session.get(Order, oid_late)
+        assert cur is not None and cur.next_transition_at is not None
+        due = cur.next_transition_at
+        assert advance_order_if_due(db_session, oid_late, now=due) == expected
+        if expected != "ACCEPTED":
+            rej = client.post(f"/api/orders/{oid_late}/cancel", headers=_auth(token_a))
+            assert rej.status_code == 409
+            assert rej.json()["detail"]["code"] == "ORDER_NOT_CANCELLABLE"
+
+
+def test_worker_serialization_no_duplicate_transitions(tmp_path: Path) -> None:
+    """Two concurrent workers polling the same due order produce exactly one transition/event."""
+    db_file = tmp_path / "lifecycle_race.db"
+    engine = create_engine(
+        f"sqlite:///{db_file}",
+        connect_args={"check_same_thread": False, "timeout": 15},
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_pragma(dbapi_conn, _conn_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.close()
+
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    def _override_get_db():
+        s = SessionLocal()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with SessionLocal() as seed_db:
+            _seed_fixture(seed_db)
+
+        with TestClient(app) as tc:
+            token = _signup(tc, email="worker_race@example.com")
+            order = _place_test_order(tc, token)
+            order_id = str(order["id"])
+            due_time = _as_utc(str(order["next_transition_at"]))
+
+        def _worker_pass(_idx: int) -> list[tuple[str, str]]:
+            with SessionLocal() as s:
+                return advance_due_orders(s, now=due_time)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(_worker_pass, [0, 1]))
+
+        winners = [r for r in results if r]
+        assert winners == [[(order_id, "ACCEPTED")]]
+
+        with SessionLocal() as verify_db:
+            refreshed = verify_db.get(Order, order_id)
+            assert refreshed is not None
+            assert refreshed.status == "ACCEPTED"
+            assert refreshed.version == 2
+            events = list(
+                verify_db.scalars(
+                    select(OrderEvent)
+                    .where(OrderEvent.order_id == order_id)
+                    .order_by(OrderEvent.seq.asc())
+                ).all()
+            )
+            assert [e.seq for e in events] == [1, 2]
+            assert [e.status for e in events] == ["PLACED", "ACCEPTED"]
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+def test_race_worker_vs_cancel_serialized(tmp_path: Path) -> None:
+    """Racing ACCEPTED->PREPARING against cancel yields one valid state and sequential events."""
+    db_file = tmp_path / "cancel_race.db"
+    engine = create_engine(
+        f"sqlite:///{db_file}",
+        connect_args={"check_same_thread": False, "timeout": 15},
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_pragma(dbapi_conn, _conn_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.close()
+
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    def _override_get_db():
+        s = SessionLocal()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with SessionLocal() as seed_db:
+            _seed_fixture(seed_db)
+
+        with TestClient(app) as tc:
+            token = _signup(tc, email="cancel_race@example.com")
+            order = _place_test_order(tc, token)
+            order_id = str(order["id"])
+            due_1 = _as_utc(str(order["next_transition_at"]))
+
+        with SessionLocal() as s:
+            assert advance_order_if_due(s, order_id, now=due_1) == "ACCEPTED"
+            o = s.get(Order, order_id)
+            assert o is not None and o.next_transition_at is not None
+            due_2 = o.next_transition_at
+
+        def _do_advance() -> str | None:
+            with SessionLocal() as s:
+                return advance_order_if_due(s, order_id, now=due_2)
+
+        def _do_cancel() -> int:
+            with TestClient(app) as tc:
+                return tc.post(
+                    f"/api/orders/{order_id}/cancel",
+                    headers=_auth(token),
+                ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_adv = pool.submit(_do_advance)
+            f_can = pool.submit(_do_cancel)
+            adv_res = f_adv.result()
+            can_status = f_can.result()
+
+        with SessionLocal() as verify_db:
+            final_order = verify_db.get(Order, order_id)
+            assert final_order is not None
+            assert final_order.version == 3
+            events = list(
+                verify_db.scalars(
+                    select(OrderEvent)
+                    .where(OrderEvent.order_id == order_id)
+                    .order_by(OrderEvent.seq.asc())
+                ).all()
+            )
+            assert [e.seq for e in events] == [1, 2, 3]
+
+            if can_status == 200:
+                assert adv_res is None
+                assert final_order.status == "CANCELLED"
+                assert final_order.next_transition_at is None
+                assert [e.status for e in events] == ["PLACED", "ACCEPTED", "CANCELLED"]
+            else:
+                assert can_status == 409
+                assert adv_res == "PREPARING"
+                assert final_order.status == "PREPARING"
+                assert [e.status for e in events] == ["PLACED", "ACCEPTED", "PREPARING"]
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

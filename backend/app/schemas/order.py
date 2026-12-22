@@ -74,6 +74,10 @@ class OrderEventResponse(BaseModel):
     created_at: datetime
 
 
+class CancelOrderRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=255)
+
+
 class OrderResponse(BaseModel):
     id: str
     confirmation_id: str
@@ -90,6 +94,12 @@ class OrderResponse(BaseModel):
     eta_minutes: int
     is_eta_estimated: bool
     status: str
+    version: int
+    can_cancel: bool
+    next_transition_at: datetime | None = None
+    cancelled_at: datetime | None = None
+    delivered_at: datetime | None = None
+    cancellation_reason: str | None = None
     high_value_approved: bool
     placed_at: datetime
     items: list[OrderItemResponse]
