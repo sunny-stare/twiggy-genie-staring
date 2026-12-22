@@ -442,6 +442,51 @@ async def chat_completion(
     raise last_error
 
 
+def is_failover_error(err: LLMProviderError) -> bool:
+    """Return True when a provider error warrants failing over to the fallback model."""
+    if err.kind in {"timeout", "rate_limited"}:
+        return True
+    if err.kind == "http_error" and (err.status_code is None or err.status_code >= 500):
+        return True
+    return False
+
+
+async def chat_completion_with_fallback(
+    primary: ProviderConfig,
+    fallback: ProviderConfig | None,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = "auto",
+    temperature: float = 0.0,
+    max_tokens: int = 1024,
+    client: httpx.AsyncClient | None = None,
+) -> LLMResponse:
+    """Call primary provider, failing over once to fallback on timeout/429/5xx."""
+    try:
+        return await chat_completion(
+            primary,
+            messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            client=client,
+        )
+    except LLMProviderError as err:
+        if fallback is not None and is_failover_error(err):
+            return await chat_completion(
+                fallback,
+                messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                client=client,
+            )
+        raise
+
+
 def chat_completion_sync(
     config: ProviderConfig,
     messages: list[dict[str, Any]],
