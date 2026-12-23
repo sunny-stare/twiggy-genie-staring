@@ -72,6 +72,71 @@ def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
 
 
+_MAX_LLM_RESTAURANTS = 8
+_MAX_LLM_DISHES_PER_RESTAURANT = 5
+_MAX_LLM_MENU_DISHES = 30
+
+
+def _compact_dish_for_llm(dish: Any) -> Any:
+    if not isinstance(dish, dict):
+        return dish
+    item: dict[str, Any] = {}
+    for key in (
+        "id",
+        "restaurant_id",
+        "name",
+        "veg_type",
+        "jain_friendly",
+        "spice_level",
+        "price",
+        "eta_minutes",
+        "rating",
+        "allergens",
+        "allergens_known",
+        "eligible",
+    ):
+        if key in dish:
+            item[key] = dish[key]
+    if dish.get("metadata_warning"):
+        item["metadata_warning"] = dish["metadata_warning"]
+    return item
+
+
+def _compact_tool_result_for_llm(tool_name: str, data: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return data
+    if tool_name == "search_restaurants" and isinstance(data.get("restaurants"), list):
+        raw_restaurants = data["restaurants"]
+        compact_restaurants: list[dict[str, Any]] = []
+        for rest in raw_restaurants[:_MAX_LLM_RESTAURANTS]:
+            if not isinstance(rest, dict):
+                continue
+            r_copy = {k: v for k, v in rest.items() if k != "matching_dishes"}
+            raw_dishes = rest.get("matching_dishes")
+            if isinstance(raw_dishes, list):
+                r_copy["matching_dishes"] = [
+                    _compact_dish_for_llm(d) for d in raw_dishes[:_MAX_LLM_DISHES_PER_RESTAURANT]
+                ]
+                if len(raw_dishes) > _MAX_LLM_DISHES_PER_RESTAURANT:
+                    r_copy["truncated_dishes"] = len(raw_dishes) - _MAX_LLM_DISHES_PER_RESTAURANT
+            compact_restaurants.append(r_copy)
+        out = {k: v for k, v in data.items() if k != "restaurants"}
+        out["restaurants"] = compact_restaurants
+        if len(raw_restaurants) > _MAX_LLM_RESTAURANTS:
+            out["truncated_restaurants"] = len(raw_restaurants) - _MAX_LLM_RESTAURANTS
+        return out
+    if tool_name == "get_menu":
+        out = dict(data)
+        for key in ("dishes", "menu", "items"):
+            raw_items = out.get(key)
+            if isinstance(raw_items, list):
+                out[key] = [_compact_dish_for_llm(d) for d in raw_items[:_MAX_LLM_MENU_DISHES]]
+                if len(raw_items) > _MAX_LLM_MENU_DISHES:
+                    out["truncated_dishes"] = len(raw_items) - _MAX_LLM_MENU_DISHES
+        return out
+    return data
+
+
 def _safe_json_loads(raw: str | None) -> dict[str, Any]:
     if not raw:
         return {}
@@ -166,7 +231,7 @@ class AgentController:
             tools=tools,
             tool_choice="auto",
             temperature=0.0,
-            max_tokens=1024,
+            max_tokens=2048,
         )
 
     def _build_llm_messages(self, session: AgentSession) -> list[dict[str, Any]]:
@@ -547,7 +612,19 @@ class AgentController:
                 )
 
             if not llm_resp.tool_calls:
-                final_reply = llm_resp.content.strip() or "Done."
+                stripped = llm_resp.content.strip()
+                if not stripped:
+                    terminated_reason = (
+                        "truncated_empty_reply"
+                        if llm_resp.finish_reason == "length"
+                        else "empty_reply"
+                    )
+                    final_reply = (
+                        "I could not complete that response in time. "
+                        "Please try rephrasing or narrowing your request."
+                    )
+                else:
+                    final_reply = stripped
                 db.add(
                     AgentMessage(
                         id=_new_id("msg"),
@@ -773,7 +850,10 @@ class AgentController:
                         turn_index=turn_index,
                         role="tool",
                         tool_call_id=tc.id,
-                        content=json.dumps(tool_res.data, default=str),
+                        content=json.dumps(
+                            _compact_tool_result_for_llm(tc.name, tool_res.data),
+                            default=str,
+                        ),
                     )
                 )
 

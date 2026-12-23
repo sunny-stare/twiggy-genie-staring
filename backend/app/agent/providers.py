@@ -451,6 +451,56 @@ def is_failover_error(err: LLMProviderError) -> bool:
     return False
 
 
+def _has_unsigned_tool_calls(messages: list[dict[str, Any]]) -> bool:
+    for msg in messages:
+        if msg.get("role") != "assistant":
+            continue
+        tcs = msg.get("tool_calls")
+        if not isinstance(tcs, list):
+            continue
+        for tc in tcs:
+            if not isinstance(tc, dict):
+                continue
+            extra = tc.get("extra_content")
+            google_meta = extra.get("google") if isinstance(extra, dict) else None
+            if not (isinstance(google_meta, dict) and google_meta.get("thought_signature")):
+                return True
+    return False
+
+
+def _flatten_unsigned_tool_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Flatten tool_calls lacking Gemini thought_signature into plain text for failover."""
+    if not _has_unsigned_tool_calls(messages):
+        return messages
+    call_names: dict[str, str] = {}
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        role = msg.get("role")
+        if role == "assistant" and isinstance(msg.get("tool_calls"), list) and msg["tool_calls"]:
+            parts: list[str] = []
+            if msg.get("content"):
+                parts.append(str(msg["content"]))
+            for tc in msg["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") or {}
+                name = str(fn.get("name", "tool"))
+                args = str(fn.get("arguments", "{}"))
+                tc_id = str(tc.get("id", ""))
+                if tc_id:
+                    call_names[tc_id] = name
+                parts.append(f"[Prior tool call: {name}({args})]")
+            out.append({"role": "assistant", "content": "\n".join(parts)})
+        elif role == "tool":
+            tc_id = str(msg.get("tool_call_id", ""))
+            name = call_names.get(tc_id, "tool")
+            content = str(msg.get("content", ""))
+            out.append({"role": "user", "content": f"[Tool result from {name}: {content}]"})
+        else:
+            out.append(msg)
+    return out
+
+
 async def chat_completion_with_fallback(
     primary: ProviderConfig,
     fallback: ProviderConfig | None,
@@ -475,9 +525,14 @@ async def chat_completion_with_fallback(
         )
     except LLMProviderError as err:
         if fallback is not None and is_failover_error(err):
+            retry_messages = (
+                _flatten_unsigned_tool_history(messages)
+                if fallback.provider == "gemini"
+                else messages
+            )
             return await chat_completion(
                 fallback,
-                messages,
+                retry_messages,
                 tools=tools,
                 tool_choice=tool_choice,
                 temperature=temperature,
