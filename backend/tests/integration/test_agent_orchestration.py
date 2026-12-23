@@ -506,3 +506,71 @@ async def test_primary_to_fallback_failover_policy() -> None:
             raise AssertionError("Expected HTTP 400 error")
         except Exception:
             assert calls == ["primary-400"]
+
+
+def test_compact_search_restaurants_caps_payload_for_llm() -> None:
+    from app.agent.controller import _compact_tool_result_for_llm
+
+    big = {
+        "city": "Bengaluru",
+        "total_restaurants": 18,
+        "total_dishes": 358,
+        "restaurants": [
+            {
+                "id": f"R{i:03d}",
+                "name": f"Rest {i}",
+                "matching_dishes": [
+                    {
+                        "id": f"D{i}_{j}",
+                        "name": f"Dish {j}",
+                        "price": 200,
+                        "veg_type": "veg",
+                        "allergens": [],
+                        "eligible": True,
+                        "prep_minutes": 15,
+                        "metadata_warning": None,
+                    }
+                    for j in range(20)
+                ],
+            }
+            for i in range(18)
+        ],
+    }
+    compacted = _compact_tool_result_for_llm("search_restaurants", big)
+    assert len(compacted["restaurants"]) == 8
+    assert compacted["truncated_restaurants"] == 10
+    assert len(compacted["restaurants"][0]["matching_dishes"]) == 5
+    assert compacted["restaurants"][0]["truncated_dishes"] == 15
+    assert "metadata_warning" not in compacted["restaurants"][0]["matching_dishes"][0]
+
+
+async def test_empty_llm_reply_does_not_return_done(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_fixture(db_session)
+    tok, uid = _signup(client, email="empty-reply@example.com")
+    user = db_session.get(User, uid)
+    assert user is not None
+    session = create_session(db_session, user)
+    mcp = _TestClientMCPAdapter(client, tok)
+
+    async def empty_reply_llm(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        from app.agent.providers import LLMUsage
+
+        return LLMResponse(
+            provider="nvidia",
+            model="nvidia/nemotron-3.5-lightning-30b-a3b",
+            content="",
+            tool_calls=[],
+            finish_reason="length",
+            latency_ms=100.0,
+            usage=LLMUsage(),
+        )
+
+    res = await AgentController(llm_fn=empty_reply_llm).run_turn(
+        db_session, session, mcp, "Show veg restaurants"
+    )
+    assert res.terminated_reason == "truncated_empty_reply"
+    assert res.reply != "Done."

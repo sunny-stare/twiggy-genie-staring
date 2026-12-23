@@ -12,6 +12,7 @@ from app.agent.providers import (
     LLMProviderError,
     ProviderConfig,
     chat_completion,
+    chat_completion_with_fallback,
     estimate_cost_usd,
 )
 
@@ -218,3 +219,58 @@ async def test_provider_timeout_leaves_commerce_api_usable(client: TestClient) -
     cart_resp = client.get("/api/cart", headers={"Authorization": f"Bearer {token}"})
     assert cart_resp.status_code == 200
     assert cart_resp.json()["items"] == []
+
+
+async def test_failover_to_gemini_flattens_unsigned_tool_calls() -> None:
+    captured_fallback_messages: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "integrate.api.nvidia.com" in str(request.url):
+            raise httpx.ReadTimeout("nvidia stalled")
+        body = json.loads(request.content.decode("utf-8"))
+        captured_fallback_messages.extend(body["messages"])
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "Found Sweet Corner."},
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            },
+        )
+
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "veg restaurants"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "search_restaurants", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": '{"restaurants":[{"id":"R085"}]}'},
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_http:
+        resp = await chat_completion_with_fallback(
+            _make_config(provider="nvidia", model="nvidia/nemotron-3.5-lightning-30b-a3b"),
+            _make_config(provider="gemini", model="gemini-3.5-flash-lite"),
+            messages,
+            client=mock_http,
+        )
+
+    assert resp.provider == "gemini"
+    assert resp.content == "Found Sweet Corner."
+    # Gemini must not receive raw unsigned tool_calls or role="tool"
+    assert all("tool_calls" not in m for m in captured_fallback_messages)
+    assert all(m.get("role") != "tool" for m in captured_fallback_messages)
+    assert any(
+        "search_restaurants" in str(m.get("content", "")) for m in captured_fallback_messages
+    )
