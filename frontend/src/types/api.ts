@@ -291,6 +291,15 @@ export interface AgentSessionResponse {
   tool_runs: AgentToolRunItem[];
 }
 
+export interface AgentTurnErrorObject {
+  error_kind?: string;
+  provider?: string;
+  model?: string;
+  status_code?: number | null;
+  latency_ms?: number | null;
+  message?: string;
+}
+
 export interface AgentTurnResponse {
   session_id: string;
   turn_index: number;
@@ -302,7 +311,7 @@ export interface AgentTurnResponse {
   tool_runs: AgentToolRunItem[];
   events: AgentStreamEvent[];
   terminated_reason: string | null;
-  error: string | null;
+  error: string | AgentTurnErrorObject | null;
 }
 
 export interface AgentApproveResponse {

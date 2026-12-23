@@ -160,3 +160,23 @@ export function statusLabel(status: string): string {
     .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ""))
     .join(" ");
 }
+
+/**
+ * Safely convert an agent turn `error` (string or structured provider error object)
+ * into a human-readable message so React never attempts to render an object child.
+ */
+export function formatAgentError(error: unknown): string | null {
+  if (!error) return null;
+  if (typeof error === "string") return error;
+  if (typeof error === "object") {
+    const rec = error as Record<string, unknown>;
+    const msg = typeof rec.message === "string" && rec.message.trim() ? rec.message.trim() : null;
+    const kind = typeof rec.error_kind === "string" ? rec.error_kind : null;
+    if (msg && kind === "missing_key") {
+      return `${msg}. You can still order safely via Browse Menu.`;
+    }
+    if (msg) return msg;
+    if (kind) return `Assistant unavailable (${kind}).`;
+  }
+  return "Genie is temporarily unavailable. You can still order safely via Browse Menu.";
+}
