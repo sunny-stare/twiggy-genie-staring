@@ -1,0 +1,338 @@
+import type {
+  AgentApproveResponse,
+  AgentSessionResponse,
+  AgentTurnResponse,
+  AuthResponse,
+  CartResponse,
+  DietType,
+  EvalTokenRequest,
+  MenuResponse,
+  OrderEventResponse,
+  OrderResponse,
+  PreviewOrderResponse,
+  ProfileResponse,
+  ProfileUpdateRequest,
+  SearchRestaurantsResponse,
+  SignupRequest,
+} from "../types/api";
+import { parseSseChunk } from "./events";
+
+export class ApiError extends Error {
+  status: number;
+  code: string | null;
+
+  constructor(status: number, message: string, code: string | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function extractError(status: number, payload: unknown): ApiError {
+  if (payload && typeof payload === "object") {
+    const rec = payload as Record<string, unknown>;
+    const detail = rec.detail;
+    if (detail && typeof detail === "object") {
+      const d = detail as Record<string, unknown>;
+      return new ApiError(
+        status,
+        typeof d.message === "string" ? d.message : `Request failed (${status})`,
+        typeof d.code === "string" ? d.code : null,
+      );
+    }
+    if (typeof detail === "string") {
+      return new ApiError(status, detail, null);
+    }
+    if (typeof rec.message === "string") {
+      return new ApiError(
+        status,
+        rec.message,
+        typeof rec.code === "string" ? rec.code : null,
+      );
+    }
+  }
+  return new ApiError(status, `Request failed (${status})`, null);
+}
+
+async function request<T>(
+  path: string,
+  token: string | null,
+  init: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(init.headers ?? {});
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (init.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(path, { ...init, headers });
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  let data: unknown = null;
+  const text = await res.text();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    throw extractError(res.status, data);
+  }
+  return data as T;
+}
+
+export const api = {
+  signup(body: SignupRequest): Promise<AuthResponse> {
+    return request<AuthResponse>("/api/auth/signup", null, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+  login(email: string, password: string): Promise<AuthResponse> {
+    return request<AuthResponse>("/api/auth/login", null, {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    });
+  },
+  logout(token: string): Promise<void> {
+    return request<void>("/api/auth/logout", token, { method: "POST" });
+  },
+  evalToken(body: EvalTokenRequest): Promise<{ token: string }> {
+    return request<{ token: string }>("/api/eval/token", null, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+  getProfile(token: string): Promise<ProfileResponse> {
+    return request<ProfileResponse>("/api/profile", token);
+  },
+  updateProfile(token: string, body: ProfileUpdateRequest): Promise<ProfileResponse> {
+    return request<ProfileResponse>("/api/profile", token, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    });
+  },
+  searchRestaurants(
+    token: string,
+    params: {
+      city?: string;
+      cuisine?: string;
+      diet?: DietType;
+      query?: string;
+      max_price?: number;
+      max_eta?: number;
+      spicy?: boolean;
+      limit?: number;
+    } = {},
+  ): Promise<SearchRestaurantsResponse> {
+    const q = new URLSearchParams();
+    if (params.city) q.set("city", params.city);
+    if (params.cuisine) q.set("cuisine", params.cuisine);
+    if (params.diet) q.set("diet", params.diet);
+    if (params.query) q.set("query", params.query);
+    if (params.max_price !== undefined) q.set("max_price", String(params.max_price));
+    if (params.max_eta !== undefined) q.set("max_eta", String(params.max_eta));
+    if (params.spicy) q.set("spicy", "true");
+    if (params.limit !== undefined) q.set("limit", String(params.limit));
+    const qs = q.toString();
+    return request<SearchRestaurantsResponse>(`/api/restaurants${qs ? `?${qs}` : ""}`, token);
+  },
+  getMenu(token: string, restaurantId: string): Promise<MenuResponse> {
+    return request<MenuResponse>(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu`, token);
+  },
+  getCart(token: string): Promise<CartResponse> {
+    return request<CartResponse>("/api/cart", token);
+  },
+  addCartItem(
+    token: string,
+    body: {
+      dish_id: string;
+      quantity?: number;
+      expected_version?: number;
+      replace_restaurant?: boolean;
+    },
+  ): Promise<CartResponse> {
+    return request<CartResponse>("/api/cart/items", token, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+  updateCartItem(
+    token: string,
+    itemId: string,
+    quantity: number,
+    expectedVersion?: number,
+  ): Promise<CartResponse> {
+    return request<CartResponse>(`/api/cart/items/${encodeURIComponent(itemId)}`, token, {
+      method: "PATCH",
+      body: JSON.stringify({ quantity, expected_version: expectedVersion }),
+    });
+  },
+  removeCartItem(token: string, itemId: string, expectedVersion?: number): Promise<CartResponse> {
+    const qs = expectedVersion !== undefined ? `?expected_version=${expectedVersion}` : "";
+    return request<CartResponse>(`/api/cart/items/${encodeURIComponent(itemId)}${qs}`, token, {
+      method: "DELETE",
+    });
+  },
+  swapCartItem(
+    token: string,
+    itemId: string,
+    newDishId: string,
+    quantity?: number,
+    expectedVersion?: number,
+  ): Promise<CartResponse> {
+    return request<CartResponse>(`/api/cart/items/${encodeURIComponent(itemId)}/swap`, token, {
+      method: "POST",
+      body: JSON.stringify({
+        new_dish_id: newDishId,
+        quantity,
+        expected_version: expectedVersion,
+      }),
+    });
+  },
+  previewOrder(token: string, expectedVersion?: number): Promise<PreviewOrderResponse> {
+    return request<PreviewOrderResponse>("/api/orders/preview", token, {
+      method: "POST",
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    });
+  },
+  approveHighValue(token: string, confirmationId: string): Promise<PreviewOrderResponse> {
+    return request<PreviewOrderResponse>(
+      `/api/orders/confirmations/${encodeURIComponent(confirmationId)}/approve`,
+      token,
+      { method: "POST" },
+    );
+  },
+  placeOrder(
+    token: string,
+    confirmationId: string,
+    idempotencyKey?: string,
+  ): Promise<OrderResponse> {
+    return request<OrderResponse>("/api/orders", token, {
+      method: "POST",
+      body: JSON.stringify({
+        confirmation_id: confirmationId,
+        idempotency_key: idempotencyKey,
+      }),
+    });
+  },
+  listOrders(token: string): Promise<OrderResponse[]> {
+    return request<OrderResponse[]>("/api/orders", token);
+  },
+  getOrder(token: string, orderId: string): Promise<OrderResponse> {
+    return request<OrderResponse>(`/api/orders/${encodeURIComponent(orderId)}`, token);
+  },
+  cancelOrder(token: string, orderId: string, reason?: string): Promise<OrderResponse> {
+    return request<OrderResponse>(`/api/orders/${encodeURIComponent(orderId)}/cancel`, token, {
+      method: "POST",
+      body: JSON.stringify({ reason: reason ?? null }),
+    });
+  },
+  createAgentSession(token: string): Promise<AgentSessionResponse> {
+    return request<AgentSessionResponse>("/api/agent/sessions", token, { method: "POST" });
+  },
+  getAgentSession(token: string, sessionId: string): Promise<AgentSessionResponse> {
+    return request<AgentSessionResponse>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}`,
+      token,
+    );
+  },
+  sendAgentMessage(
+    token: string,
+    sessionId: string,
+    message: string,
+  ): Promise<AgentTurnResponse> {
+    return request<AgentTurnResponse>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/messages`,
+      token,
+      {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      },
+    );
+  },
+  approveAgentPreview(
+    token: string,
+    sessionId: string,
+    body: {
+      confirmation_id: string;
+      cart_version: number;
+      profile_version: number;
+    },
+  ): Promise<AgentApproveResponse> {
+    return request<AgentApproveResponse>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/approve`,
+      token,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    );
+  },
+};
+
+export interface OrderStreamCallbacks {
+  onSnapshot: (order: OrderResponse) => void;
+  onEvent: (event: OrderEventResponse) => void;
+  onDone: (reason: string) => void;
+}
+
+/**
+ * Stream owner-scoped order events via fetch() ReadableStream so Bearer token
+ * stays in the Authorization header (never exposed in URL query params).
+ */
+export async function streamOrderEvents(
+  token: string,
+  orderId: string,
+  afterSeq: number,
+  callbacks: OrderStreamCallbacks,
+  signal: AbortSignal,
+): Promise<void> {
+  const url = `/api/orders/${encodeURIComponent(orderId)}/stream?after_seq=${encodeURIComponent(String(afterSeq))}&max_seconds=25`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "text/event-stream",
+    },
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    throw new ApiError(res.status, `Order stream unavailable (${res.status})`, null);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const parsed = parseSseChunk(buffer, decoder.decode(value, { stream: true }));
+      buffer = parsed.rest;
+      for (const ev of parsed.events) {
+        if (ev.event === "snapshot") {
+          callbacks.onSnapshot(JSON.parse(ev.data) as OrderResponse);
+        } else if (ev.event === "order_event") {
+          callbacks.onEvent(JSON.parse(ev.data) as OrderEventResponse);
+        } else if (ev.event === "done") {
+          let reason = "reconnect";
+          try {
+            const d = JSON.parse(ev.data) as { reason?: string };
+            if (d.reason) reason = d.reason;
+          } catch {
+            // keep default
+          }
+          callbacks.onDone(reason);
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
