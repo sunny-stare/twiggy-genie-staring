@@ -22,6 +22,7 @@ await build({
 
 const mod = await import(pathToFileURL(outFile).href);
 const {
+  formatAgentError,
   formatINR,
   isStaleConfirmationCode,
   mergeOrderEvents,
@@ -84,6 +85,24 @@ test("isStaleConfirmationCode identifies stale/version conflict errors", () => {
   assert.equal(isStaleConfirmationCode("STALE_PREVIEW"), true);
   assert.equal(isStaleConfirmationCode("ALLERGEN_CONFLICT"), false);
   assert.equal(formatINR(343), "₹343");
+});
+
+test("formatAgentError safely formats structured provider error objects", () => {
+  assert.equal(formatAgentError(null), null);
+  assert.equal(formatAgentError("Timeout"), "Timeout");
+  assert.equal(
+    formatAgentError({
+      error_kind: "missing_key",
+      provider: "unconfigured",
+      model: "none",
+      message: "LLM provider is not configured",
+    }),
+    "LLM provider is not configured. You can still order safely via Browse Menu.",
+  );
+  assert.equal(
+    formatAgentError({ error_kind: "rate_limit" }),
+    "Assistant unavailable (rate_limit).",
+  );
 });
 
 test.after(() => {

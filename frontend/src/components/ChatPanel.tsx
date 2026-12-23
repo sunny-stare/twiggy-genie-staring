@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
-import { formatINR, isStaleConfirmationCode, QUICK_PROMPTS } from "../lib/events";
+import { formatAgentError, formatINR, isStaleConfirmationCode, QUICK_PROMPTS } from "../lib/events";
 import type {
   AgentSessionResponse,
   AgentToolRunItem,
@@ -52,8 +52,9 @@ export function ChatPanel({
       onSessionChange(refreshed);
       setInput("");
       await onRefreshCart();
-      if (turn.error) {
-        setError(turn.error);
+      const formattedError = formatAgentError(turn.error);
+      if (formattedError) {
+        setError(formattedError);
       }
     } catch (err) {
       setError(
