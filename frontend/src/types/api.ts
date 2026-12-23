@@ -1,0 +1,315 @@
+export type DietType = "veg" | "jain" | "eggetarian" | "nonveg";
+
+export interface AuthResponse {
+  token: string;
+  user_id: string;
+}
+
+export interface EvalTokenRequest {
+  diet: DietType;
+  allergens: string[];
+  city: string;
+  budget: number | null;
+}
+
+export interface SignupRequest {
+  email: string;
+  password: string;
+  display_name: string;
+  diet: DietType;
+  allergens: string[];
+  city: string;
+  budget: number | null;
+}
+
+export interface ProfileResponse {
+  user_id: string;
+  email: string;
+  display_name: string;
+  diet: DietType;
+  allergens: string[];
+  city: string;
+  budget: number | null;
+  version: number;
+}
+
+export interface ProfileUpdateRequest {
+  display_name?: string;
+  diet?: DietType;
+  allergens?: string[];
+  city?: string;
+  budget?: number | null;
+  expected_version?: number;
+}
+
+export interface DishSummary {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  price: number;
+  prep_minutes: number;
+  eta_minutes: number;
+  rating: number;
+  allergens: string[];
+  allergens_known: boolean;
+  eligible: boolean;
+  metadata_warning: string | null;
+}
+
+export interface RestaurantDiscoveryItem {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  price_band: string;
+  distance_km: number;
+  travel_minutes: number;
+  min_eta_minutes: number;
+  is_eta_estimated: boolean;
+  score: number;
+  matching_dishes: DishSummary[];
+}
+
+export interface SearchRestaurantsResponse {
+  city: string;
+  eta_basis: string;
+  is_eta_estimated: boolean;
+  effective_diet: DietType;
+  effective_allergens: string[];
+  restaurants: RestaurantDiscoveryItem[];
+  total_restaurants: number;
+  total_dishes: number;
+  conflict: string | null;
+  message: string | null;
+}
+
+export interface RestaurantInfo {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  price_band: string;
+  distance_km: number | null;
+  travel_minutes: number | null;
+  is_eta_estimated: boolean;
+}
+
+export interface MenuDishItem {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  price: number;
+  prep_minutes: number;
+  eta_minutes: number | null;
+  rating: number;
+  allergens: string[];
+  allergens_known: boolean;
+  eligible: boolean;
+  error_code: string | null;
+  reason: string | null;
+  metadata_warning: string | null;
+}
+
+export interface MenuResponse {
+  restaurant: RestaurantInfo;
+  effective_diet: DietType;
+  effective_allergens: string[];
+  dishes: MenuDishItem[];
+}
+
+export interface CartItemResponse {
+  id: string;
+  dish_id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+  prep_minutes: number;
+  allergens: string[];
+  allergens_known: boolean;
+  eligible: boolean;
+  metadata_warning: string | null;
+}
+
+export interface CartConstraintsResponse {
+  effective_diet: DietType;
+  effective_allergens: string[];
+  active_budget: number | null;
+  active_budget_strict: boolean;
+  profile_budget: number | null;
+}
+
+export interface CartResponse {
+  id: string;
+  restaurant_id: string | null;
+  restaurant_name: string | null;
+  status: string;
+  version: number;
+  items: CartItemResponse[];
+  item_count: number;
+  subtotal: number;
+  eta_minutes: number | null;
+  is_eta_estimated: boolean;
+  constraints: CartConstraintsResponse;
+  warnings: string[];
+}
+
+export interface PreviewItemSnapshot {
+  dish_id: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+  prep_minutes: number;
+}
+
+export interface PreviewOrderResponse {
+  confirmation_id: string;
+  cart_id: string;
+  cart_version: number;
+  profile_version: number;
+  restaurant_id: string;
+  restaurant_name: string;
+  address_summary: string;
+  effective_diet: DietType;
+  effective_allergens: string[];
+  items: PreviewItemSnapshot[];
+  subtotal: number;
+  total: number;
+  eta_minutes: number;
+  is_eta_estimated: boolean;
+  high_value_required: boolean;
+  high_value_approved: boolean;
+  approval_url: string | null;
+  status: string;
+  expires_at: string;
+}
+
+export interface OrderItemResponse {
+  id: string;
+  dish_id: string;
+  dish_name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+  prep_minutes: number;
+}
+
+export interface OrderEventResponse {
+  id: string;
+  seq: number;
+  event_type: string;
+  status: string;
+  message: string;
+  created_at: string;
+}
+
+export interface OrderResponse {
+  id: string;
+  confirmation_id: string;
+  cart_id: string;
+  cart_version: number;
+  profile_version: number;
+  restaurant_id: string;
+  restaurant_name: string;
+  address_summary: string;
+  effective_diet: DietType;
+  effective_allergens: string[];
+  subtotal: number;
+  total: number;
+  eta_minutes: number;
+  is_eta_estimated: boolean;
+  status: string;
+  version: number;
+  can_cancel: boolean;
+  next_transition_at: string | null;
+  cancelled_at: string | null;
+  delivered_at: string | null;
+  cancellation_reason: string | null;
+  high_value_approved: boolean;
+  placed_at: string;
+  items: OrderItemResponse[];
+  events: OrderEventResponse[];
+}
+
+export interface AgentMessageItem {
+  id: string;
+  turn_index: number;
+  role: string;
+  content: string;
+  tool_call_id?: string | null;
+}
+
+export interface AgentToolRunItem {
+  id?: string;
+  turn_index?: number;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  status: string;
+  result?: Record<string, unknown>;
+  error_code?: string | null;
+  latency_ms?: number | null;
+  provider?: string | null;
+  model?: string | null;
+}
+
+export interface AgentStreamEvent {
+  type: string;
+  [key: string]: unknown;
+}
+
+export interface AgentSessionResponse {
+  session_id: string;
+  state: string;
+  turn_count: number;
+  pending_confirmation_id: string | null;
+  active_restrictions: Record<string, unknown>;
+  referenced_ids: Record<string, unknown>;
+  messages: AgentMessageItem[];
+  tool_runs: AgentToolRunItem[];
+}
+
+export interface AgentTurnResponse {
+  session_id: string;
+  turn_index: number;
+  state: string;
+  reply: string;
+  pending_confirmation_id: string | null;
+  active_restrictions: Record<string, unknown>;
+  referenced_ids: Record<string, unknown>;
+  tool_runs: AgentToolRunItem[];
+  events: AgentStreamEvent[];
+  terminated_reason: string | null;
+  error: string | null;
+}
+
+export interface AgentApproveResponse {
+  session_id: string;
+  state: string;
+  requires_second_approval: boolean;
+  confirmation_id?: string;
+  order?: OrderResponse;
+  events: AgentStreamEvent[];
+}

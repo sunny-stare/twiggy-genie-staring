@@ -427,3 +427,47 @@ def test_cancel_and_advance_refresh_stale_identity_map_with_expire_on_commit_fal
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_order_stream_emits_snapshot_events_dedupes_and_isolates_owner(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_fixture(db_session)
+    owner = _signup(client, email="sse-owner@example.com")
+    other = _signup(client, email="sse-other@example.com")
+    order = _place_test_order(client, owner)
+    order_id = str(order["id"])
+
+    # Foreign user gets 404
+    foreign = client.get(f"/api/orders/{order_id}/stream?max_seconds=0", headers=_auth(other))
+    assert foreign.status_code == 404
+
+    # Initial stream sends snapshot + event 1 + reconnect done
+    res = client.get(
+        f"/api/orders/{order_id}/stream?after_seq=0&max_seconds=0", headers=_auth(owner)
+    )
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    assert "event: snapshot" in res.text
+    assert "event: order_event" in res.text
+    assert "id: 1" in res.text
+    assert '"reason":"reconnect"' in res.text
+
+    # after_seq=1 skips event 1 (no duplicate delivery)
+    res_resume = client.get(
+        f"/api/orders/{order_id}/stream?after_seq=1&max_seconds=0", headers=_auth(owner)
+    )
+    assert res_resume.status_code == 200
+    assert "event: snapshot" in res_resume.text
+    assert "event: order_event" not in res_resume.text
+
+    # Cancel order -> stream emits terminal close immediately
+    cancelled = client.post(f"/api/orders/{order_id}/cancel", headers=_auth(owner))
+    assert cancelled.status_code == 200
+    res_done = client.get(
+        f"/api/orders/{order_id}/stream?after_seq=1&max_seconds=10", headers=_auth(owner)
+    )
+    assert res_done.status_code == 200
+    assert "id: 2" in res_done.text
+    assert '"status": "CANCELLED"' in res_done.text
+    assert '"reason":"terminal"' in res_done.text

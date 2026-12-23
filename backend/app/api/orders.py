@@ -1,14 +1,19 @@
-"""M2.1 REST routes: checkout preview, high-value approval, place order, order history."""
+"""M2.1/M4.2 REST routes: checkout preview, approval, orders, events, SSE stream."""
 
 from __future__ import annotations
 
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from time import monotonic
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.auth import current_user_session
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.models.identity import User, UserSession
 from app.schemas.order import (
     CancelOrderRequest,
@@ -81,6 +86,74 @@ def list_order_events(
 ) -> list[OrderEventResponse]:
     user, _ = us
     return lifecycle_svc.list_order_events(db, user, order_id)
+
+
+@router.get("/{order_id}/stream")
+async def stream_order_events(
+    order_id: str,
+    request: Request,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+    after_seq: int = Query(default=0, ge=0),
+    max_seconds: int = Query(default=25, ge=0, le=60),
+) -> StreamingResponse:
+    """Stream owner-scoped persisted order events over SSE with monotonic seq IDs."""
+    user, _ = us
+    user_id = user.id
+    initial_order = checkout_svc.get_order(db, user, order_id)
+    initial_events = lifecycle_svc.list_order_events(db, user, order_id)
+    bind = db.get_bind()
+
+    async def event_generator() -> AsyncIterator[str]:
+        last_seq = after_seq
+        snap = initial_order.model_dump(mode="json")
+        yield f"event: snapshot\ndata: {json.dumps(snap)}\n\n"
+        for ev in initial_events:
+            if ev.seq > last_seq:
+                last_seq = ev.seq
+                payload = json.dumps(ev.model_dump(mode="json"))
+                yield f"id: {ev.seq}\nevent: order_event\ndata: {payload}\n\n"
+
+        if initial_order.status in lifecycle_svc.TERMINAL_STATUSES:
+            yield 'event: done\ndata: {"reason":"terminal"}\n\n'
+            return
+
+        deadline = monotonic() + max_seconds
+        while monotonic() < deadline:
+            if await request.is_disconnected():
+                return
+            await asyncio.sleep(1.0)
+            with SessionLocal(bind=bind) as poll_db:
+                owner = poll_db.get(User, user_id)
+                if owner is None:
+                    yield 'event: done\ndata: {"reason":"unauthorized"}\n\n'
+                    return
+                current_order = checkout_svc.get_order(poll_db, owner, order_id)
+                current_events = lifecycle_svc.list_order_events(poll_db, owner, order_id)
+            emitted = False
+            for ev in current_events:
+                if ev.seq > last_seq:
+                    last_seq = ev.seq
+                    emitted = True
+                    payload = json.dumps(ev.model_dump(mode="json"))
+                    yield f"id: {ev.seq}\nevent: order_event\ndata: {payload}\n\n"
+            if emitted or current_order.status in lifecycle_svc.TERMINAL_STATUSES:
+                snap = current_order.model_dump(mode="json")
+                yield f"event: snapshot\ndata: {json.dumps(snap)}\n\n"
+            if current_order.status in lifecycle_svc.TERMINAL_STATUSES:
+                yield 'event: done\ndata: {"reason":"terminal"}\n\n'
+                return
+
+        yield 'event: done\ndata: {"reason":"reconnect"}\n\n'
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/{order_id}/cancel", response_model=OrderResponse)
