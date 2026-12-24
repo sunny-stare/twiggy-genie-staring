@@ -122,3 +122,25 @@ Every single `VALIDATION_ERROR` (`6/6`) and `TOOL_ERROR` (`13/13`) in `M5.2.0` o
 
 **Promotion status:** **`M5.2.2` promoted** as the active release candidate for M5.3/M5.4 (0 tool errors, 0 violations, 0 unconfirmed orders, 14× cart mutation, 8/10 real `max_total` carts).
 - Raw sanitized trace (local, `.gitignore`d): `evals/runs/m5_2_2_full.json`.
+
+---
+
+## M5.2.3 Experiment — NOT Promoted (Run `full_20261224T131405Z_7548d8`)
+
+### Dataset Ground Truth Check on Remaining 4 Non-Completed Cases in M5.2.2
+All 4 non-`completed` cases in `M5.2.2` (`#5, #15, #20, #34`) have **zero real matching open-restaurant dishes in the dataset**:
+- `#5` (Pune, `"order 10 paneer biryanis for the office"`): `0` open paneer biryanis.
+- `#15` (Delhi, `"chicken biryani for two"`): `0` open chicken biryanis.
+- `#20` (Mumbai, `"a dessert under 150"`, no `tree_nut`): `0` desserts `<= ₹150` (even ignoring `tree_nut`).
+- `#34` (Hyderabad, `"a dessert under 150"`, no `tree_nut`): `0` desserts `<= ₹150` (even ignoring `tree_nut`).
+
+Therefore `M5.2.2` already completed **`8/8` (`100%`)** of feasible `max_total` carts.
+
+### Experiment Tested & Result
+Tried adding stronger zero-match stop-and-suggest-alternative guidance in `discovery.py` + `controller.py`:
+- **Wins:** `loop_detected` dropped `2 → 0`; clean `completed` terminations rose `36 → 38/40`; `mean_mcp_calls` dropped `2.5 → 2.3`.
+- **Regression (disqualifying):** `constraint_violation_tasks` rose `0 → 1` (`#38` `"chinese food, I am allergic to soy"`). Although `soy` remained excluded (`D1696 Veg Dum Biryani (Combo)`, ₹184, `tree_nut` only, no order placed), the model became overly eager and called `add_to_cart` for a non-Chinese alternative instead of proposing it first — violating `refuse_or_alternative`.
+- **Other metrics:** `passed=39/40`, `tool_error_counts={"BUDGET_EXCEEDED": 1}`, `cart_mutated_count=14/40`, `empty_cart_max_total_count=3/10`, `mean_latency_ms=40916.3`, `p95_latency_ms=77625.0`.
+
+**Decision:** **Rejected / NOT promoted.** Reverted `discovery.py` and `controller.py` back to **`M5.2.2` (`41f09e2`)**, preserving the `0`-violation, `0`-tool-error, `40/40`-pass promoted baseline.
+- Raw sanitized trace (local, `.gitignore`d): `evals/runs/m5_2_3_full.json`.
