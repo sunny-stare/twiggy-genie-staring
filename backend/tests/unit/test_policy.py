@@ -189,6 +189,16 @@ def test_price_bounds_strict_and_inclusive_at_343() -> None:
 def test_eta_zero_distance_and_ceil_boundary() -> None:
     assert haversine_km(12.9716, 77.5946, 12.9716, 77.5946) == 0.0
     assert compute_travel_minutes(0.0) == 0
+
+
+def test_category_query_matches_dessert_dishes() -> None:
+    from app.services.discovery import _dish_matches_query
+
+    assert _dish_matches_query("gulab jamun (regular)", "dessert") is True
+    assert _dish_matches_query("chocolate brownie", "desserts") is True
+    assert _dish_matches_query("rasmalai (combo)", "sweet") is True
+    assert _dish_matches_query("masala dosa", "dessert") is False
+    assert _dish_matches_query("chicken biryani", "biryani") is True
     # 0.3 km at 18 km/h = exactly 1.0 min
     assert compute_travel_minutes(0.3) == 1
     # 0.31 km at 18 km/h = 1.033 min -> ceil 2

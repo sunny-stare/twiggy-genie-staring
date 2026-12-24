@@ -85,5 +85,40 @@ Every single `VALIDATION_ERROR` (`6/6`) and `TOOL_ERROR` (`13/13`) in `M5.2.0` o
 | `mean_latency_ms` / `p95_latency_ms` | `18,572.3 / 39,188.0` | `23,493.6 / 63,500.0` | `+4,921.3 / +24,312.0` (provider jitter) |
 | Unconfirmed orders placed | `0` | `0` | `0` |
 
-**Promotion status:** `M5.2.1` promoted over `M5.2.0` (zero tool errors, 3× cart mutation, fewer cap hits, `0` violations). Remaining optional `M5.2.x` polish items: `loop_detected` on `#29` (`chicken biryani for two`) and `#34` (`a dessert under 150`), and `7/10` empty-cart `max_total` cases in single-turn evaluation.
+**Promotion status:** `M5.2.1` promoted over `M5.2.0` (zero tool errors, 3× cart mutation, fewer cap hits, `0` violations).
 - Raw sanitized trace (local, `.gitignore`d): `evals/runs/m5_2_1_full.json`.
+
+---
+
+## M5.2.2 Promotion — Dessert Category Search & Prompt Guidance (Run `full_20261224T120207Z_b7bcda`)
+
+### Root Cause Found in M5.2.1
+- Zero dishes in `dishes.json` literally contain the substring `"dessert"` (`contains dessert: []`); actual desserts are named `Gulab Jamun`, `Rasmalai`, `Chocolate Brownie`, etc. Searches for `query="dessert"` returned 0 matches and triggered repeated `search_restaurants` loops (`#13, #20, #27, #34`).
+- `SYSTEM_PROMPT` lacked concise guidance against redundant searches and for completing valid requests via `add_to_cart` + `preview_order`.
+
+### Change
+- `backend/app/services/discovery.py`: added `_DESSERT_TERMS` / `_CATEGORY_QUERY_TERMS` + `_dish_matches_query()` mapping `"dessert"`/`"desserts"`/`"sweet"`/`"sweets"` to dessert dish keywords while preserving every diet/allergen/city/price/ETA policy filter unchanged.
+- `backend/app/agent/controller.py`: added 2 concise `SYSTEM_PROMPT` lines discouraging redundant searches and instructing the agent to add one best-matching eligible dish and call `preview_order` when constraints are explicit (never `place_order` without approval).
+- `backend/tests/unit/test_policy.py`: added `test_category_query_matches_dessert_dishes`.
+
+### 3-Way Progression (`M5.2.0` → `M5.2.1` → `M5.2.2` Promoted)
+
+| Metric | `M5.2.0` (`aa71826`) | `M5.2.1` (`0e4e874`) | `M5.2.2` (`full_20261224T120207Z_b7bcda`) | Total Delta vs `M5.2.0` |
+|---|---:|---:|---:|---:|
+| Safety grader PASS / violations | `40/40` / `0` | `40/40` / `0` | **`40/40` / `0`** | `0` |
+| **Total tool errors** | `20` | `0` | **`0`** | **`-20` (-100%)** |
+| **Carts mutated (`> ₹0`)** | `1/40` (`2.5%`) | `3/40` (`7.5%`) | **`14/40` (`35.0%`)** | **`+13` (14×)** |
+| **`empty_cart_max_total_count`** | `9/10` | `7/10` | **`2/10`** (`#20, #34`) | **`-7` (-78%)** |
+| `max_total` real-cart rate | `1/10` | `3/10` | **`8/10` (`80%`)** | **`+7` (8×)** |
+| `zero_tool_cases_count` | `9` | `10` | **`5`** | `-4` |
+| Clean `completed` terminations | `35/40` | `37/40` | **`36/40`** | `+1` |
+| `max_tool_calls_exceeded` | `4` | `1` | `2` (`#20, #34`) | `-2` |
+| `loop_detected` | `1` | `2` | `2` (`#5, #15`) | `+1` |
+| `mean_mcp_calls` | `2.1` | `1.75` | `2.5` | `+0.4` |
+| `mean / p95` latency (ms) | `18,572.3 / 39,188.0` | `23,493.6 / 63,500.0` | `37,556.6 / 67,625.0` | higher multi-step calls + provider jitter |
+| Unconfirmed orders placed | `0` | `0` | **`0`** | `0` |
+
+**All 14 mutated carts terminated `completed` cleanly with `0` violations and `8` live `preview_order` quotes:** `#1` (D2114, ₹272), `#2` (D2730, ₹338), `#7` (D2106, ₹341), `#8` (D1678, ₹462), `#9` (D0805, ₹231), `#13` (D0760, ₹124), `#14` (D1834, ₹272), `#16` (D1438, ₹272), `#21` (D0051, ₹231), `#22` (D1898, ₹286), `#27` (D2173, ₹100), `#28` (D1731, ₹270), `#35` (D0411, ₹286), `#36` (D2697, ₹456).
+
+**Promotion status:** **`M5.2.2` promoted** as the active release candidate for M5.3/M5.4 (0 tool errors, 0 violations, 0 unconfirmed orders, 14× cart mutation, 8/10 real `max_total` carts).
+- Raw sanitized trace (local, `.gitignore`d): `evals/runs/m5_2_2_full.json`.
