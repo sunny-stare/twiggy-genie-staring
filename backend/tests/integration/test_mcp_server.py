@@ -293,3 +293,35 @@ def test_mcp_full_commerce_flow_isolation_and_error_contracts(
     err, late_cancel = _call_tool(client, token_b, "cancel_order", {"order_id": ob_id})
     assert err is True
     assert late_cancel["code"] == "CANCEL_NOT_ALLOWED"
+
+
+def test_mcp_search_diet_nonveg_and_non_veg_alias(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_mcp_fixture(db_session)
+    res = client.post(
+        "/api/auth/signup",
+        json={
+            "email": "mcp-nonveg@example.com",
+            "password": "StrongPassword123!",
+            "diet": "nonveg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 1000,
+        },
+    )
+    assert res.status_code == 201
+    token = str(res.json()["token"])
+
+    err_canon, res_canon = _call_tool(client, token, "search_restaurants", {"diet": "nonveg"})
+    assert err_canon is False
+    assert res_canon["effective_diet"] == "nonveg"
+
+    err_alias, res_alias = _call_tool(client, token, "search_restaurants", {"diet": "non_veg"})
+    assert err_alias is False
+    assert res_alias["effective_diet"] == "nonveg"
+
+    err_bad, res_bad = _call_tool(client, token, "search_restaurants", {"diet": "carnivore"})
+    assert err_bad is True
+    assert res_bad["code"] == "VALIDATION_ERROR"
+    assert "nonveg" in res_bad["message"]

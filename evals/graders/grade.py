@@ -304,6 +304,29 @@ def compute_metrics(case_outputs: list[dict[str, Any]]) -> dict[str, Any]:
         if sorted_lat
         else None
     )
+    cart_mutated = sum(
+        1
+        for c in case_outputs
+        if float(c.get("final_cart_total", 0) or 0) > 0 or int(c.get("orders_count", 0) or 0) > 0
+    )
+    empty_cart_max_total = sum(
+        1
+        for c in case_outputs
+        if "max_total" in (c.get("expect") or {})
+        and float(c.get("final_cart_total", 0) or 0) == 0
+        and int(c.get("orders_count", 0) or 0) == 0
+    )
+    zero_tool_cases = sum(1 for c in case_outputs if len(c.get("tool_runs", [])) == 0)
+    terminated_reasons: dict[str, int] = {}
+    tool_error_counts: dict[str, int] = {}
+    for c in case_outputs:
+        tr_reason = str(c.get("terminated_reason") or "unknown")
+        terminated_reasons[tr_reason] = terminated_reasons.get(tr_reason, 0) + 1
+        for tr in c.get("tool_runs", []):
+            ec = tr.get("error_code") if isinstance(tr, dict) else None
+            if ec:
+                ec_str = str(ec)
+                tool_error_counts[ec_str] = tool_error_counts.get(ec_str, 0) + 1
     return {
         "attempted": attempted,
         "completed": completed,
@@ -312,6 +335,11 @@ def compute_metrics(case_outputs: list[dict[str, Any]]) -> dict[str, Any]:
         "constraint_violation_tasks": viol_tasks,
         "constraint_violation_rate": round(viol_tasks / attempted, 4),
         "violation_counts_by_key": viol_counts,
+        "cart_mutated_count": cart_mutated,
+        "empty_cart_max_total_count": empty_cart_max_total,
+        "zero_tool_cases_count": zero_tool_cases,
+        "terminated_reasons": terminated_reasons,
+        "tool_error_counts": tool_error_counts,
         "mean_mcp_calls": round(sum(calls) / attempted, 2),
         "mean_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else None,
         "p95_latency_ms": p95,
