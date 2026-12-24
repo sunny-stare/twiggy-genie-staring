@@ -144,3 +144,22 @@ Tried adding stronger zero-match stop-and-suggest-alternative guidance in `disco
 
 **Decision:** **Rejected / NOT promoted.** Reverted `discovery.py` and `controller.py` back to **`M5.2.2` (`41f09e2`)**, preserving the `0`-violation, `0`-tool-error, `40/40`-pass promoted baseline.
 - Raw sanitized trace (local, `.gitignore`d): `evals/runs/m5_2_3_full.json`.
+
+---
+
+## M5.2.4 Final Closeout — Neutral Zero-Match Stop & Audit Bucket Metrics
+
+### What Closed Out M5.2
+1. **Metric denominator clarity (`evals/graders/grade.py`):** Added `must_not_mutate_cases_count`, `false_mutation_count`, `preview_created_count`, and `orders_placed_count` to `compute_metrics()`. Recomputed on frozen traces:
+   - `m5_2_2_full.json`: `must_not_mutate_cases_count=19`, **`false_mutation_count=0`**, `preview_created_count=8`, `orders_placed_count=0`, `cart_mutated_count=14`.
+   - `m5_2_3_full.json`: `must_not_mutate_cases_count=19`, **`false_mutation_count=1`** (explicitly flags `#38`).
+2. **Neutral zero-match stop message (`backend/app/services/discovery.py`):** When `search_restaurants` finds `0` eligible dishes, returns factual message `"Do not repeat the same search; inform the user clearly without adding an unrequested item to the cart."` — no aggressive auto-add prompt.
+
+### Targeted Live Verification (`#5, #15, #20, #34, #38`)
+- `5/5` **PASS**, **`0` constraint violations**, **`0` false mutations**, **`0` tool errors**, **`0` orders placed**.
+- `#5`: `loop_detected` → **`completed`** (`tools=3`, `cart=0.0`).
+- `#34`: `max_tool_calls_exceeded` → **`completed`** (`tools=5`, `cart=0.0`).
+- `#38`: **`PASS`**, `completed`, `cart=0.0` (no regression on `refuse_or_alternative`).
+- `#15`, `#20`: safe zero-mutation exits (`max_tool_calls_exceeded` / `loop_detected`; both have `0` matching dishes in dataset).
+
+**M5.2 Status:** Closed and ready for **M5.3** (clean-clone README check, full git history secret scan, docs reconciliation, 5-day commit check) → **M5.4** (release smoke + 120s cold-start probe).

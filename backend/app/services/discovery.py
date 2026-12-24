@@ -275,7 +275,15 @@ def search_restaurants(
         restaurants=limited,
         total_restaurants=len(limited),
         total_dishes=limited_dish_count,
-        message=None if limited else "No eligible restaurants or dishes match these filters",
+        message=(
+            None
+            if limited
+            else (
+                f"No eligible open-restaurant dishes match these filters in {user_city}. "
+                "Do not repeat the same search; inform the user clearly without adding an "
+                "unrequested item to the cart."
+            )
+        ),
     )
 
 
