@@ -2,18 +2,39 @@
 
 Simulated food ordering platform for six Indian cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune).
 Authenticated external assistants and Twiggy's own streaming web agent use the **same remote MCP tools** on `/mcp`.
-Backend owns eligibility, pricing, approval checks, and order state.
+Backend owns eligibility, pricing (internal integer paise, public INR rupees), approval checks, and order state.
 
-## Status
+## Live URLs
 
-M0–M2 engineering verified (identity, catalogue, discovery/policy, cart, checkout, lifecycle, Streamable HTTP MCP server). Next: M3.1 provider selection & agent host. See [docs/STATUS.md](docs/STATUS.md) for current stage status and [ARCHITECTURE.md](ARCHITECTURE.md) for design.
+- **Web app:** https://twiggy-genie-staring.onrender.com
+- **MCP endpoint (Streamable HTTP):** https://twiggy-genie-staring.onrender.com/mcp
+- **Health check:** https://twiggy-genie-staring.onrender.com/health
+- **Eval token route:** `POST https://twiggy-genie-staring.onrender.com/api/eval/token`
 
-## Quick start (local)
+> **Note:** Render Free sleeps when idle; first request after idle may take ~30–40s to wake. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+## Current Status
+
+| Milestone | Status | Summary |
+|---|---|---|
+| M0 Foundation | Engineering verified | Post-unlock public repo (`2026-12-21`), CI, secret scan, dataset audit, Caddy/Postgres container |
+| M1 Identity, Catalogue, Discovery, Cart | Engineering verified | Argon2id auth/sessions, 120 restaurants / 3,000 dishes, deterministic policy engine, persistent cart |
+| M2 Checkout, Lifecycle, Remote MCP | Engineering verified | Single-use previews, `> ₹2,000` gate, CAS lifecycle worker, 8-tool Streamable HTTP `/mcp` (`85a16ba`) |
+| M3 Genie Agent & Eval Harness | Engineering verified | `nvidia/nemotron-3.5-lightning-30b-a3b` + `gemini-3.5-flash-lite` fallback, state allowlist, deterministic consent |
+| M4 Product UI & Streaming | Engineering verified | Responsive React/TS UI, owner-scoped SSE order stream, event dedupe, inline consent buttons |
+| M5.1 Resilience & Recovery | Engineering verified | 12 DB invariants, isolated backup/restore drill, 8 resilience/adversarial tests ([M5_RESILIENCE.md](docs/M5_RESILIENCE.md)) |
+| M5.2 Final Evaluations | Engineering verified | Full 40-case runs `M5.2.0` → `M5.2.1` → `M5.2.2` (promoted) → `M5.2.3` (rejected) → `M5.2.4` ([M5_EVAL_RESULTS.md](docs/M5_EVAL_RESULTS.md)) |
+| M5.3 Docs & Security Audit | Engineering verified | Full Git history secret scan (0 hits), 5-day commit history (`2026-12-21`–`2026-12-25`), docs reconciled |
+| M5.4 Release Verification | Pending final deploy | Live smoke check against deployed Render revision & clean 120s cold-start probe |
+
+Human interview rehearsal gates (`M0`–`M5`) remain `Pending` in [docs/STATUS.md](docs/STATUS.md).
+
+## Quick Start (Local)
 
 ### Prerequisites
 - Python 3.11+ (`uv` recommended)
 - Node.js 22+
-- PostgreSQL 16 (via Docker Compose or local install)
+- PostgreSQL 16 (via Docker Compose or local install) — SQLite also supported for local unit/eval runs
 
 ### Setup
 ```bash
@@ -22,39 +43,107 @@ cp .env.example .env
 # Expected zip SHA-256: c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f
 ```
 
-### Dataset audit (M0.2)
+### Dataset Audit (M0.2)
 ```bash
 python backend/scripts/audit_dataset.py
 ```
 
-### Backend checks
+### Backend Setup, Migrations, Seed, and Checks
 ```bash
 cd backend
 uv sync --extra dev
+uv run alembic upgrade head
+uv run python -m scripts.seed_catalogue
+uv run ruff check .
+uv run mypy app
 uv run pytest
 ```
 
-### Run backend (dev)
+### Frontend Build and Tests
 ```bash
+cd frontend
+npm ci
+npm test
+npm run build
+```
+
+### Run Backend & Frontend (Dev)
+```bash
+# Terminal 1 (backend)
 cd backend
 uv run uvicorn app.main:app --reload --port 8000
+
+# Terminal 2 (frontend)
+cd frontend
+npm run dev
 ```
 
-### MCP tools (fixed contract)
+Or run the full stack via Docker Compose:
+```bash
+docker compose up --build
+```
+
+## Reviewer & External MCP Access
+
+Create a fresh isolated user via the public evaluation token route (no interactive login or organizer secret required):
+```bash
+curl -sS -X POST https://twiggy-genie-staring.onrender.com/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+Response: `{"token":"..."}` (issued with a shared 30 req/min rate limit).
+
+Connect MCP Inspector or any Streamable HTTP MCP client to:
+- URL: `https://twiggy-genie-staring.onrender.com/mcp`
+- Header: `Authorization: Bearer <token>`
+
+### Fixed MCP Tool Contract (8 Core Tools)
 `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
 
-Contract snapshot: [contracts/mcp_tools.json](contracts/mcp_tools.json)
+Schema snapshot: [contracts/mcp_tools.json](contracts/mcp_tools.json). Live external SDK transcript: [docs/M2_LIVE_PROOF.md](docs/M2_LIVE_PROOF.md).
 
-## Evaluation token endpoint
+## Evaluation Command & Results
+
+Reproduce the full 40-case evaluation suite (requires `NVIDIA_API_KEY` and/or `GEMINI_API_KEY` in `backend/.env.local`):
 ```bash
-POST /api/eval/token
-Content-Type: application/json
-
-{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}
+cd backend
+uv run python scripts/run_evals.py --mode full --timeout 25.0 --out ../evals/runs/m5_2_full.json
 ```
 
-## AI usage disclosure
-See [docs/AI_USAGE.md](docs/AI_USAGE.md).
+Headline progression across full 40-case runs (denominator = all 40 attempted organizer intents; 40 cases / 13 unique prompt texts; 39/40 missing budgets defaulted to `₹500`):
+
+| Run | Safety Grader PASS | Violations | Tool Errors | Carts Mutated (`> ₹0`) | `max_total` Real Carts | Unconfirmed Orders | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `M5.2.0` (`aa71826`) | `40/40` | `0` | `20` | `1/40` | `1/10` | `0` | Revealed `_parse_diet("nonveg")` bug |
+| `M5.2.1` (`0e4e874`) | `40/40` | `0` | `0` | `3/40` | `3/10` | `0` | Fixed `_parse_diet` + added completion metrics |
+| **`M5.2.2` (`41f09e2`, promoted)** | **`40/40`** | **`0`** | **`0`** | **`14/40`** | **`8/10`** (`8/8` feasible) | **`0`** | Dessert category search + concise preview guidance |
+| `M5.2.3` (`8f88bfe`, rejected) | `39/40` | `1` | `1` | `14/40` | `7/10` | `0` | Rejected: `#38` regressed `refuse_or_alternative` |
+
+`M5.2.4` (`b342907`) added a neutral zero-match stop message and explicit `must_not_mutate_cases_count` / `false_mutation_count` metrics; targeted `#5, #15, #20, #34, #38` verification passed `5/5` with `0` violations and `0` false mutations. Full details: [docs/M5_EVAL_RESULTS.md](docs/M5_EVAL_RESULTS.md).
+
+## Key Limitations
+
+- Single-instance Render Free host (no automatic failover; idle cold-start delay).
+- Organizer `intents.json` contains 40 cases across 13 unique request texts; 39/40 omit `budget` (defaulted to `₹500` by runner).
+- Two dataset mismatches exist (`#5` Pune 10× paneer biryani under ₹400; `#6` `Spice House 7` vs `R007 Dosa Junction 7`); high-value `> ₹2,000` and `R007` injection checks are verified via deterministic tests and live SDK proofs.
+- Optional voice, group orders, and weather are explicitly deferred.
+- `cost` is reported as `None` (unknown) where free/preview LLM providers omit uniform pricing metadata.
+
+## Documentation
+
+- [ARCHITECTURE.md](ARCHITECTURE.md)
+- [docs/STATUS.md](docs/STATUS.md)
+- [docs/AI_USAGE.md](docs/AI_USAGE.md)
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- [docs/EVAL_MATRIX.md](docs/EVAL_MATRIX.md)
+- [docs/M2_LIVE_PROOF.md](docs/M2_LIVE_PROOF.md)
+- [docs/M3_MODEL_SELECTION.md](docs/M3_MODEL_SELECTION.md)
+- [docs/M3_CONSENT_EVENTS.md](docs/M3_CONSENT_EVENTS.md)
+- [docs/M3_EVAL_BASELINE.md](docs/M3_EVAL_BASELINE.md)
+- [docs/M5_RESILIENCE.md](docs/M5_RESILIENCE.md)
+- [docs/M5_EVAL_RESULTS.md](docs/M5_EVAL_RESULTS.md)
 
 ## License / Redistribution
+
 No explicit public redistribution license was found in the organizer archive. Keep `data/raw/` out of Git; verify local copies with [docs/DATASET_MANIFEST.json](docs/DATASET_MANIFEST.json).
