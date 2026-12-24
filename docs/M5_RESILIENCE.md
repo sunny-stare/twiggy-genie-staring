@@ -79,8 +79,24 @@ Using the M3.1 live benchmark mean latency (`4.27s` on primary `nvidia/nemotron-
 
 This is a **calculated planning estimate**, not a measured live Render/Neon ceiling. Single-instance Render Free hosting provides zero automatic failover and may cold-start after idle.
 
+## Cloud Recovery Drills (Measured, 2026-12-25 IST)
+
+### Render Rollback & Re-Promote Drill (`srv-dckmrtutlv9c73cnpsn0`)
+- **Rollback (`24db024` → `cac06bd`):** deploy `dep-dcmmijvlk1mc7395dpbg` (rolled back to `dep-dcm225c0916s73avgrt0`, compatible Alembic `0005_agent_sessions`) started `2026-12-25 00:19:52 IST`, reached `Live` in **`40.5s`**.
+- **Restore (`cac06bd` → `24db024`):** Manual Deploy `dep-dcmmj2ivcj2c739vn3jg` started `2026-12-25 00:20:50 IST`, reached `Live` in **`55.8s`**.
+- **Post-restore live smoke (`smoke_deployment.py`):** health `0.30s`, authenticated `/mcp` discovery & probe passed, two SSE events `1.00s` apart.
+- **Side effect observed:** Render automatically disables **Auto-Deploy** after a rollback (*"Auto-Deploy has been disabled to prevent accidental deploys"*); future pushes require Manual Deploy or re-enabling Auto-Deploy in settings.
+
+### Neon Isolated Branch / PITR Restore Drill (`twiggy-genie`, `withered-hall-25094350`)
+- **Region / Plan / Version:** `AWS Asia Pacific 1 (Singapore)` · `Free plan` · PostgreSQL `18`.
+- **PITR retention window observed:** **`6 hours`** instant history window on Free tier (earliest restore point observed: `2026-12-24 18:21:41 IST`; snapshot restore option also available).
+- **Parent branch (untouched):** `production` (`br-aged-dew-bix2hfu5`, `Default`, `Active`, `35.62 MB`, `0.25 ↔ 2 CU`).
+- **Isolated child branch:** `m5-restore-drill-20261225` (`br-mute-wave-bief3dbb`), forked from `production` HEAD at `2026-12-25 00:22:14 IST` (`2026-12-24T18:52:14.530Z`).
+- **Measured fork / ready time:** console reported **`1.07s`** fork; HTTP `201` in **`2.16s`**; primary compute (`ep-noisy-darkness-bi7r9kw0`) reached `ACTIVE`.
+- **Cleanup:** temporary branch `m5-restore-drill-20261225` deleted; `production` (`br-aged-dew-bix2hfu5`) verified intact and primary (`1 Branch`). No credentials or connection strings copied.
+
 ## Known Gaps (Honest Record)
 
-- **Local host tooling:** `pg_dump`, `psql`, and `docker` are not installed on the local Windows machine; the local backup/restore drill uses Python `sqlite3.Connection.backup()` against an isolated temp DB with identical Alembic schema (`0005_agent_sessions`). A managed Neon branch/restore drill and Render deploy rollback check remain cloud-side verification items for M5.4.
+- **Local host tooling:** `pg_dump`, `psql`, and `docker` are not installed on the local Windows machine; local backup/restore drill uses Python `sqlite3.Connection.backup()`. Cloud recovery is verified via Neon's isolated branch/PITR drill (`6h` Free-tier retention window, below the 7-day managed-backup target in Section 5).
 - **No automated load test against live Render/Neon:** capacity figures above are analytical estimates from M3.1 turn latency to avoid exhausting free-tier LLM and hosting quotas.
-- **Human interview rehearsal:** M0–M4 and M5 interview rehearsals remain `Pending`.
+- **Human interview rehearsal:** M0–M5 interview rehearsals remain `Pending`.
