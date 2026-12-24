@@ -30,6 +30,37 @@ from app.services.policy import (
     resolve_user_location,
 )
 
+_DESSERT_TERMS: tuple[str, ...] = (
+    "gulab jamun",
+    "rasmalai",
+    "brownie",
+    "halwa",
+    "kheer",
+    "kulfi",
+    "cake",
+    "ice cream",
+    "payasam",
+    "jalebi",
+    "ladoo",
+    "barfi",
+)
+
+_CATEGORY_QUERY_TERMS: dict[str, tuple[str, ...]] = {
+    "dessert": _DESSERT_TERMS,
+    "desserts": _DESSERT_TERMS,
+    "sweet": _DESSERT_TERMS,
+    "sweets": _DESSERT_TERMS,
+}
+
+
+def _dish_matches_query(dish_name_lower: str, query_term: str) -> bool:
+    if query_term in dish_name_lower:
+        return True
+    category_terms = _CATEGORY_QUERY_TERMS.get(query_term)
+    if category_terms:
+        return any(term in dish_name_lower for term in category_terms)
+    return False
+
 
 def _compute_restaurant_score(
     restaurant_rating: float,
@@ -159,7 +190,7 @@ def search_restaurants(
                 continue
 
             if query_term is not None and not rest_name_matches:
-                if query_term not in dish.name.lower():
+                if not _dish_matches_query(dish.name.lower(), query_term):
                     continue
 
             if not check_price_bounds(

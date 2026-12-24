@@ -56,7 +56,12 @@ Safety rules:
 - If a request is ambiguous (for example empty cart on "make it two"), ask ONE concise clarifying
   question and do NOT mutate the cart.
 - For substitutions (e.g., less spicy), preserve all active diet, allergen, and budget limits.
-- When a tool returns a structured error, explain it clearly and propose a safe next step."""
+- When a tool returns a structured error, explain it clearly and propose a safe next step.
+- Avoid redundant search_restaurants calls: after 1-2 searches with results, pick the best safe
+  match or present concise options. If a search finds 0 matches, broaden once or explain clearly.
+- When a user clearly requests a meal matching their constraints (e.g., diet, allergen, budget,
+  ETA), add one best-matching eligible dish and call preview_order (never call place_order
+  without explicit approval)."""
 
 LLMCallable = Callable[
     [list[dict[str, Any]], list[dict[str, Any]] | None],
