@@ -25,7 +25,8 @@ Record the hostname, Git SHA, Alembic revision, seed counts, cold and warm healt
 ### Observed Render Free latency
 
 - **2026-12-21 (rollout):** initial `/health` 9.39s, repeat 0.48s.
-- **2026-12-22 (~12:45 IST, overnight idle wake):** initial wake attempt aborted and timed out at 30s while the instance resumed; immediate `httpx` retry returned `HTTP 200` in 7.56s (~38s total observed wake window), warm repeat `HTTP 200` in 0.67s. Perform a single-request 120s-timeout idle probe prior to M5 submission to record an exact cold-start figure.
+- **2026-12-22 (~12:45 IST, overnight idle wake):** initial wake attempt aborted and timed out at 30s while the instance resumed; immediate `httpx` retry returned `HTTP 200` in 7.56s (~38s total observed wake window), warm repeat `HTTP 200` in 0.67s.
+- **2026-12-25 (~00:07 IST, clean single-request 120s idle probe):** `HTTP 200` in **44.75s** cold (`{"status":"ok","version":"0.1.0"}`), warm repeat `HTTP 200` in **0.37s**. Follow-up `smoke_deployment.py` passed: health `0.64s`, authenticated `/mcp` discovery and prototype probe passed, two SSE events arrived `1.00s` apart.
 
 ## LLM feasibility
 

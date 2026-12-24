@@ -2,33 +2,59 @@
 
 ## Overview
 
-One modular Python application (FastAPI + official MCP SDK over Streamable HTTP), a database-backed simulator worker, and PostgreSQL. Caddy serves React static assets and routes HTTPS to `/api` and `/mcp`.
+One modular Python application (FastAPI + official MCP SDK `2.4.0` over Streamable HTTP), a database-backed order lifecycle simulator worker, and PostgreSQL (SQLite supported for local tests and eval runs). Caddy serves built React/TypeScript static assets and routes HTTPS requests to `/api` and `/mcp` on a single origin.
 
 ```text
-Browser -> chat controller <-> tool-calling LLM
-                 |
-          Genie MCP client -+
-External MCP client --------+-> /mcp -+
-Browser REST requests ------+-> /api -+-> identity + commerce policies -> PostgreSQL
-Browser <- streamed events <- authenticated event reader <- persisted order events <- worker
+Browser (React/TS) -> REST /api/agent/sessions* <-> AgentController <-> Tool-calling LLM
+                                                        |       (primary: nvidia/nemotron-3.5-lightning-30b-a3b)
+                                                        |       (fallback: gemini-3.5-flash-lite)
+                                           StreamableHTTPMCPClient -+
+External MCP Client (Inspector / SDK) ------------------------------+-> /mcp -+
+Browser REST requests ----------------------------------------------+-> /api -+-> Shared commerce services -> PostgreSQL
+Browser <- SSE /api/orders/{id}/stream <- persisted OrderEvent rows <- CAS lifecycle worker
 ```
 
-## Key invariants
-- Backend owns eligibility, pricing (internal integer paise, public rupees), approval checks, and order state.
-- REST and MCP adapters call shared commerce services.
-- Never accept a tool-supplied owner ID; every request authenticates via `Authorization: Bearer <token>`.
-- Untrusted catalogue text (restaurant descriptions) is excluded from routine model context.
-- Model calls and human waits stay outside database transactions.
-- One order per `confirmation_id` enforced by unique DB constraint.
-- Orders > ₹2,000 require a second distinct approval.
+## Components & Data Model
 
-## Fixed wire contract
+- **Identity (`0001_identity_and_catalogue`):** `users`, `profiles` (with `version`, `diet`, `budget_paise`), `addresses`, `user_allergens`, `sessions` (Argon2id password hashing, hashed Bearer tokens, revocation, expiry).
+- **Catalogue (`0001_identity_and_catalogue`):** `restaurants` (120 rows, 9 closed incl. `R013`), `dishes` (3,000 rows), `dish_allergens` (3,133 rows). Restaurant descriptions are treated as untrusted data and excluded from routine model/tool context.
+- **Cart (`0002_cart`):** `carts` (optimistic `version`, `active_budget_paise`), `cart_items`. Independent write-time policy checks, server-side repricing, atomic swap, spending authority enforcement.
+- **Checkout & Lifecycle (`0003_checkout_and_orders`, `0004_order_lifecycle`):** `order_confirmations` (single-use, 5-min expiry, version-bound), `orders` (`version`, `next_transition_at`, `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` or `CANCELLED`), `order_items`, `order_events` (append-only, monotonic sequence).
+- **Agent Host (`0005_agent_sessions`):** `agent_sessions` (state, `referenced_ids_json` incl. `pending_preview`, active restrictions), `agent_messages`, `agent_tool_runs`.
+
+## Key Invariants
+
+- Backend owns eligibility, pricing (internal integer paise, public INR rupees), approval checks, and order state.
+- REST and MCP adapters call the same shared commerce services (`services/discovery.py`, `services/cart.py`, `services/checkout.py`, `services/lifecycle.py`).
+- Never accept a tool-supplied owner ID; every request authenticates via `Authorization: Bearer <token>` scoped through a request-level `ContextVar`.
+- Untrusted catalogue text (restaurant descriptions) is stripped by `app/agent/policy.py:sanitize_payload` before reaching the LLM.
+- Model calls and human waits stay outside database transactions.
+- One order per `confirmation_id` enforced by unique DB constraint and atomic cart finalization.
+- Orders strictly `> ₹2,000` require a second distinct approval step (`high_value_required=True`).
+- Deterministic consent binding (`app/agent/consent.py`): bare yes without preview, edit-with-yes, same-turn `place_order`, and stale/mismatched `cart_version`/`profile_version` previews are blocked in code.
+
+## Failure Recovery & Concurrency
+
+- **Checkout & worker races:** `SELECT ... FOR UPDATE` / CAS `UPDATE` with `version` checks and `db.expire(order)` after commit serialize concurrent checkout attempts and cancel-vs-worker transitions.
+- **Provider outages:** `LLM_TIMEOUT_SECONDS=20.0`, `LLM_MAX_RETRIES=0` on interactive turns; fails over from NVIDIA NIM to Gemini on timeout/429/5xx. When both providers fail, REST and MCP commerce flows remain fully usable.
+- **SSE reconnect:** `GET /api/orders/{id}/stream` supports `after_seq` replay and closes on terminal states. Frontend reconciles snapshots and deduplicates events via `frontend/src/lib/events.ts`.
+- **Database recovery:** `backend/scripts/verify_invariants.py` checks 12 DB invariants; `backend/scripts/backup_restore_drill.py` validates online backup/restore with stale confirmation/session invalidation.
+
+## Trade-offs & Scale Path
+
+- **Delivered:** Single Render Free container + Neon Free PostgreSQL (Singapore) at $0 out-of-pocket spend; SQL filtering for 3,000 dishes without vector DB overhead; static React bundle served by Caddy on one origin.
+- **Trade-offs:** Free-tier hosting sleeps when idle (cold-start latency) and has no automatic failover. Single API worker enforces in-process anonymous eval-token rate limiting (30 req/min).
+- **Scale path:** Tune indexes/queries first, move rate limiting to Redis/shared store, add stateless API replicas, and separate the simulator worker from the API process when measured load requires it.
+
+## Fixed Wire Contract
+
 - `POST /api/eval/token` creates a fresh isolated user and returns `{"token":"..."}`.
 - Exact HTTPS `/mcp` using Streamable HTTP and `Authorization: Bearer <token>`.
 - Core tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
-- See [contracts/mcp_tools.json](contracts/mcp_tools.json) for versioned schema snapshot.
+- See [contracts/mcp_tools.json](contracts/mcp_tools.json) for the versioned schema snapshot.
 
 ## Units
+
 - Public prices: INR rupees.
 - Internal storage: integer paise.
 - ETA: integer minutes (`ceil(haversine_km * 60 / 18) + max(prep_minutes)`).
