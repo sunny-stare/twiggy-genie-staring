@@ -93,14 +93,16 @@ def _dump_model(obj: Any) -> dict[str, Any]:
 def _parse_diet(diet: str | None) -> DietType | None:
     if diet is None:
         return None
-    norm = diet.strip().lower()
-    if norm not in {"veg", "eggetarian", "non_veg", "jain"}:
+    norm = diet.strip().lower().replace("-", "_").replace(" ", "_")
+    if norm == "non_veg":
+        norm = "nonveg"
+    if norm not in {"veg", "eggetarian", "nonveg", "jain"}:
         raise ToolError(
             json.dumps(
                 {
                     "code": "VALIDATION_ERROR",
                     "message": (
-                        f"Invalid diet '{diet}'. Expected veg, eggetarian, non_veg, or jain."
+                        f"Invalid diet '{diet}'. Expected veg, eggetarian, nonveg, or jain."
                     ),
                 }
             )
