@@ -96,7 +96,7 @@ Design principle: AI-native food-ordering platform where Genie is central (not a
 | Stage | Status | Work |
 |---|---|---|
 | E1.1 | Verified | Live audit (`1280×800` + `390×844`) and full component inventory in [E1_1_AUDIT.md](E1_1_AUDIT.md). Local baseline: `npm test` 5/5, `vite build` 189.21 kB JS (58.41 kB gzip). Caught 3 extra defects beyond initial list: empty assistant bubble (`content=""`), raw `INELIGIBLE_DIET`/`tree_nut` strings, and mobile composer clipping. |
-| E1.2 | Pending | User journeys, information architecture and feature accessibility |
+| E1.2 | Verified | AI-native layout (persistent constraint strip, docked/drawer Genie rail, contextual `Ask Genie` handoff, sticky mobile bottom nav), 6 end-to-end journeys, full REST/MCP accessibility matrix, truthful AI & `E2` slot contracts, and a11y rules in [E1_2_IA_AND_JOURNEYS.md](E1_2_IA_AND_JOURNEYS.md). |
 | E1.3 | Pending | Design system, branding, typography and responsive layout |
 | E1.4 | Pending | Landing, authentication and onboarding transformation |
 | E1.5 | Pending | Restaurant discovery, search, menus and food cards |
