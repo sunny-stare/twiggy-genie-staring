@@ -154,8 +154,8 @@
   --backdrop: rgba(8, 5, 18, 0.72);
   --code-bg: rgba(196, 181, 253, 0.16);
   --grad-brand: linear-gradient(145deg, #a78bfa 0%, #7c3aed 55%, #4c1d95 100%);
-  --grad-primary: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 60%, #5b21b6 100%);
-  --grad-primary-hover: linear-gradient(135deg, #a78bfa 0%, #7c3aed 60%, #6d28d9 100%);
+  --grad-primary: linear-gradient(135deg, #7c3aed 0%, #6d28d9 60%, #4c1d95 100%);
+  --grad-primary-hover: linear-gradient(135deg, #6d28d9 0%, #5b21b6 60%, #4c1d95 100%);
   --grad-user-msg: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%);
   --grad-soft: linear-gradient(135deg, rgba(139, 92, 246, 0.26) 0%, rgba(109, 40, 217, 0.2) 100%);
   --grad-hero:

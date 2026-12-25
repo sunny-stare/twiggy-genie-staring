@@ -1,0 +1,677 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { api, ApiError } from "../../lib/api";
+import type {
+  AgentSessionResponse,
+  CartResponse,
+  OrderResponse,
+  PreviewOrderResponse,
+  ProfileResponse,
+} from "../../types/api";
+import { CartDrawer } from "../CartDrawer";
+import { ChatPanel } from "../ChatPanel";
+import { OrdersPanel } from "../OrdersPanel";
+import { QuoteModal } from "../QuoteModal";
+import { ThemeToggle } from "../ThemeToggle";
+
+const BASE_PROFILE: ProfileResponse = {
+  user_id: "usr_1",
+  email: "eval@example.com",
+  display_name: "Eval User",
+  diet: "veg",
+  allergens: ["peanut"],
+  city: "Bengaluru",
+  budget: 500,
+  version: 1,
+};
+
+const BASE_ORDER: OrderResponse = {
+  id: "ord_123",
+  confirmation_id: "conf_123",
+  cart_id: "cart_1",
+  cart_version: 2,
+  profile_version: 1,
+  restaurant_id: "R085",
+  restaurant_name: "Sweet Corner 85",
+  address_summary: "Bengaluru",
+  effective_diet: "veg",
+  effective_allergens: ["peanut"],
+  subtotal: 2001,
+  total: 2001,
+  eta_minutes: 22,
+  is_eta_estimated: true,
+  status: "PLACED",
+  version: 1,
+  can_cancel: true,
+  next_transition_at: null,
+  cancelled_at: null,
+  delivered_at: null,
+  cancellation_reason: null,
+  high_value_approved: true,
+  placed_at: "2026-12-25T10:00:00Z",
+  items: [
+    {
+      id: "oi_1",
+      dish_id: "D1",
+      dish_name: "Masala Dosa",
+      veg_type: "veg",
+      jain_friendly: false,
+      spice_level: 2,
+      quantity: 1,
+      unit_price: 2001,
+      line_total: 2001,
+      prep_minutes: 15,
+    },
+  ],
+  events: [
+    {
+      id: "ev_1",
+      seq: 1,
+      event_type: "status",
+      status: "PLACED",
+      message: "Order placed",
+      created_at: "2026-12-25T10:00:00Z",
+    },
+  ],
+};
+
+function makePendingSession(overrides: {
+  total: number;
+  highValueRequired: boolean;
+  highValueApproved?: boolean;
+  firstApprovalGranted?: boolean;
+  state?: string;
+}): AgentSessionResponse {
+  return {
+    session_id: "ags_test",
+    state: overrides.state ?? (overrides.highValueRequired ? "HIGH_VALUE_PENDING" : "PREVIEW_PENDING"),
+    turn_count: 1,
+    pending_confirmation_id: "conf_hv1",
+    active_restrictions: { diet: "veg", allergens: ["peanut"], budget: 5000, city: "Bengaluru" },
+    referenced_ids: {
+      pending_preview: {
+        confirmation_id: "conf_hv1",
+        restaurant_name: "Sweet Corner 85",
+        total: overrides.total,
+        cart_version: 2,
+        profile_version: 1,
+        high_value_required: overrides.highValueRequired,
+        high_value_approved: overrides.highValueApproved ?? false,
+        first_approval_granted: overrides.firstApprovalGranted ?? false,
+      },
+    },
+    messages: [
+      { id: "m1", turn_index: 1, role: "user", content: "Preview my order" },
+      { id: "m2", turn_index: 1, role: "assistant", content: "Here is your **preview**." },
+    ],
+    tool_runs: [
+      {
+        id: "tr1",
+        turn_index: 1,
+        tool_name: "preview_order",
+        arguments: {},
+        status: "ok",
+        latency_ms: 120.5,
+      },
+    ],
+  };
+}
+
+function makePreview(overrides: Partial<PreviewOrderResponse> = {}): PreviewOrderResponse {
+  return {
+    confirmation_id: "conf_q1",
+    cart_id: "cart_1",
+    cart_version: 2,
+    profile_version: 1,
+    restaurant_id: "R085",
+    restaurant_name: "Sweet Corner 85",
+    address_summary: "Bengaluru",
+    effective_diet: "veg",
+    effective_allergens: ["peanut"],
+    items: [
+      {
+        dish_id: "D1",
+        name: "Medu Vada",
+        veg_type: "veg",
+        jain_friendly: false,
+        spice_level: 1,
+        quantity: 1,
+        unit_price: 2000,
+        line_total: 2000,
+        prep_minutes: 15,
+      },
+    ],
+    subtotal: 2000,
+    total: 2000,
+    eta_minutes: 22,
+    is_eta_estimated: true,
+    high_value_required: false,
+    high_value_approved: false,
+    approval_url: null,
+    status: "pending",
+    expires_at: "2026-12-25T10:05:00Z",
+    ...overrides,
+  };
+}
+
+function makeCart(overrides: Partial<CartResponse> = {}): CartResponse {
+  return {
+    id: "cart_1",
+    restaurant_id: "R085",
+    restaurant_name: "Sweet Corner 85",
+    status: "active",
+    version: 2,
+    items: [
+      {
+        id: "ci_1",
+        dish_id: "D1",
+        restaurant_id: "R085",
+        name: "Medu Vada",
+        veg_type: "veg",
+        jain_friendly: false,
+        spice_level: 1,
+        quantity: 1,
+        unit_price: 341,
+        line_total: 341,
+        prep_minutes: 15,
+        allergens: [],
+        allergens_known: true,
+        eligible: true,
+        metadata_warning: null,
+      },
+    ],
+    item_count: 1,
+    subtotal: 341,
+    eta_minutes: 22,
+    is_eta_estimated: true,
+    constraints: {
+      effective_diet: "veg",
+      effective_allergens: ["peanut"],
+      active_budget: 500,
+      active_budget_strict: false,
+      profile_budget: 500,
+    },
+    warnings: [],
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("ChatPanel — inline high-value gate (E1-G01)", () => {
+  it("renders single-step approval at exact ₹2,000 boundary (no hv-gate stepper)", async () => {
+    const user = userEvent.setup();
+    const session = makePendingSession({ total: 2000, highValueRequired: false });
+    const onOrderPlaced = vi.fn().mockResolvedValue(undefined);
+    const onSessionChange = vi.fn();
+    const onRefreshCart = vi.fn().mockResolvedValue(undefined);
+
+    vi.spyOn(api, "approveAgentPreview").mockResolvedValue({
+      session_id: "ags_test",
+      state: "ORDER_PLACED",
+      requires_second_approval: false,
+      order: { ...BASE_ORDER, total: 2000, subtotal: 2000 },
+      events: [],
+    });
+    vi.spyOn(api, "getAgentSession").mockResolvedValue({
+      ...session,
+      state: "ORDER_PLACED",
+      pending_confirmation_id: null,
+    });
+
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={session}
+        onSessionChange={onSessionChange}
+        onRefreshCart={onRefreshCart}
+        onOrderPlaced={onOrderPlaced}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText(/Approve high-value total/i)).not.toBeInTheDocument();
+    const btn = screen.getByRole("button", { name: "Approve & place order" });
+    await user.click(btn);
+
+    await waitFor(() => expect(api.approveAgentPreview).toHaveBeenCalledTimes(1));
+    expect(api.approveAgentPreview).toHaveBeenCalledWith("tok", "ags_test", {
+      confirmation_id: "conf_hv1",
+      cart_version: 2,
+      profile_version: 1,
+    });
+    expect(onOrderPlaced).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces two-step approval at ₹2,001 and blocks premature order placement on Step 1", async () => {
+    const user = userEvent.setup();
+    const step1Session = makePendingSession({
+      total: 2001,
+      highValueRequired: true,
+      firstApprovalGranted: false,
+    });
+    const step2Session = makePendingSession({
+      total: 2001,
+      highValueRequired: true,
+      firstApprovalGranted: true,
+    });
+
+    const onOrderPlaced = vi.fn().mockResolvedValue(undefined);
+    const onSessionChange = vi.fn();
+    const approveSpy = vi
+      .spyOn(api, "approveAgentPreview")
+      .mockResolvedValueOnce({
+        session_id: "ags_test",
+        state: "HIGH_VALUE_PENDING",
+        requires_second_approval: true,
+        confirmation_id: "conf_hv1",
+        events: [],
+      })
+      .mockResolvedValueOnce({
+        session_id: "ags_test",
+        state: "ORDER_PLACED",
+        requires_second_approval: false,
+        order: BASE_ORDER,
+        events: [],
+      });
+    vi.spyOn(api, "getAgentSession")
+      .mockResolvedValueOnce(step2Session)
+      .mockResolvedValueOnce({
+        ...step2Session,
+        state: "ORDER_PLACED",
+        pending_confirmation_id: null,
+      });
+
+    const { rerender } = render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={step1Session}
+        onSessionChange={onSessionChange}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={onOrderPlaced}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Approve high-value total/i)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Step 1: Approve high-value order (> ₹2,000)" }),
+    );
+
+    await waitFor(() => expect(approveSpy).toHaveBeenCalledTimes(1));
+    expect(onOrderPlaced).not.toHaveBeenCalled();
+
+    // Parent updates session prop after Step 1 refresh
+    rerender(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={step2Session}
+        onSessionChange={onSessionChange}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={onOrderPlaced}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Approve & place order" }));
+    await waitFor(() => expect(approveSpy).toHaveBeenCalledTimes(2));
+    expect(onOrderPlaced).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips Step 1 visually when preview already has high_value_approved=true", () => {
+    const session = makePendingSession({
+      total: 2500,
+      highValueRequired: true,
+      highValueApproved: true,
+      firstApprovalGranted: false,
+    });
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={session}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Approve & place order" })).toBeInTheDocument();
+  });
+
+  it("shows stale recovery message on CONFIRMATION_CONSUMED and never places order", async () => {
+    const user = userEvent.setup();
+    const session = makePendingSession({ total: 2000, highValueRequired: false });
+    const onOrderPlaced = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(api, "approveAgentPreview").mockRejectedValue(
+      new ApiError(409, "Already used", "CONFIRMATION_CONSUMED"),
+    );
+
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={session}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={onOrderPlaced}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Approve & place order" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/confirmation is stale/i);
+    expect(onOrderPlaced).not.toHaveBeenCalled();
+  });
+
+  it("shows optimistic user bubble immediately, clears stale trace on 0-tool turn, and resets on New chat", async () => {
+    const user = userEvent.setup();
+    const initial = makePendingSession({ total: 500, highValueRequired: false });
+    initial.pending_confirmation_id = null;
+
+    let resolveTurn!: (value: Awaited<ReturnType<typeof api.sendAgentMessage>>) => void;
+    vi.spyOn(api, "sendAgentMessage").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveTurn = resolve;
+        }),
+    );
+    vi.spyOn(api, "getAgentSession").mockResolvedValue({
+      ...initial,
+      messages: [
+        ...initial.messages,
+        { id: "m3", turn_index: 2, role: "user", content: "Hello Genie" },
+        { id: "m4", turn_index: 2, role: "assistant", content: "Hi! How can I help?" },
+      ],
+    });
+    const onNewSession = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={initial}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={onNewSession}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Recent session MCP trace/i)).toBeInTheDocument();
+    const input = screen.getByLabelText("Message Twiggy Genie");
+    await user.type(input, "Hello Genie");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+
+    expect(input).toHaveValue("");
+    expect(screen.getByText("Hello Genie")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for Genie")).toBeInTheDocument();
+
+    resolveTurn({
+      session_id: "ags_test",
+      turn_index: 2,
+      state: "BROWSING",
+      reply: "Hi! How can I help?",
+      pending_confirmation_id: null,
+      active_restrictions: {},
+      referenced_ids: {},
+      tool_runs: [],
+      events: [],
+      terminated_reason: "completed",
+      error: null,
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByText("Waiting for Genie")).not.toBeInTheDocument(),
+    );
+    // 0-tool turn must NOT fall back to old session.tool_runs
+    expect(screen.queryByText(/MCP trace/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("QuoteModal — boundary, stepper, stale recovery, and Escape", () => {
+  it("handles ₹2,001 two-step approval, prevents premature placeOrder, and closes on Escape", async () => {
+    const user = userEvent.setup();
+    const onPreviewUpdated = vi.fn();
+    const onOrderPlaced = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    const approveSpy = vi
+      .spyOn(api, "approveHighValue")
+      .mockResolvedValue(
+        makePreview({
+          total: 2001,
+          subtotal: 2001,
+          high_value_required: true,
+          high_value_approved: true,
+        }),
+      );
+    const placeSpy = vi.spyOn(api, "placeOrder").mockResolvedValue(BASE_ORDER);
+
+    const { rerender } = render(
+      <QuoteModal
+        token="tok"
+        preview={makePreview({
+          total: 2001,
+          subtotal: 2001,
+          high_value_required: true,
+          high_value_approved: false,
+        })}
+        onClose={onClose}
+        onRefreshQuote={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={onOrderPlaced}
+        onPreviewUpdated={onPreviewUpdated}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Step 1: Approve/i }));
+    await waitFor(() => expect(approveSpy).toHaveBeenCalledTimes(1));
+    expect(placeSpy).not.toHaveBeenCalled();
+
+    rerender(
+      <QuoteModal
+        token="tok"
+        preview={makePreview({
+          total: 2001,
+          subtotal: 2001,
+          high_value_required: true,
+          high_value_approved: true,
+        })}
+        onClose={onClose}
+        onRefreshQuote={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={onOrderPlaced}
+        onPreviewUpdated={onPreviewUpdated}
+      />,
+    );
+
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: /Confirm & place/i }));
+    await waitFor(() => expect(placeSpy).toHaveBeenCalledTimes(1));
+    expect(onOrderPlaced).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks confirm CTA on stale confirmation error and exposes refresh quote", async () => {
+    const user = userEvent.setup();
+    const onRefreshQuote = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(api, "placeOrder").mockRejectedValue(
+      new ApiError(409, "Consumed", "CONFIRMATION_CONSUMED"),
+    );
+
+    render(
+      <QuoteModal
+        token="tok"
+        preview={makePreview()}
+        onClose={vi.fn()}
+        onRefreshQuote={onRefreshQuote}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onPreviewUpdated={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Confirm & place/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Quote expired or cart changed/i);
+    await user.click(screen.getByRole("button", { name: "Refresh quote from latest cart" }));
+    expect(onRefreshQuote).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CartDrawer — error codes, over-budget, and swap filter", () => {
+  it("shows exact spending-limit 409 message instead of concurrent-tab conflict copy", async () => {
+    const user = userEvent.setup();
+    const onRefreshCart = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(api, "updateCartItem").mockRejectedValue(
+      new ApiError(
+        409,
+        "Projected cart total ₹682 exceeds authorized limit (<= ₹500)",
+        "SPENDING_LIMIT_EXCEEDED",
+      ),
+    );
+
+    render(
+      <CartDrawer
+        token="tok"
+        cart={makeCart()}
+        busy={false}
+        onRefreshCart={onRefreshCart}
+        onCartUpdated={vi.fn()}
+        onOpenPreview={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Increase quantity of Medu Vada" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/exceeds authorized limit/i);
+    expect(screen.queryByText(/another tab/i)).not.toBeInTheDocument();
+    expect(onRefreshCart).not.toHaveBeenCalled();
+  });
+
+  it("auto-syncs only on CART_VERSION_CONFLICT and blocks over-budget checkout", async () => {
+    const user = userEvent.setup();
+    const onRefreshCart = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(api, "updateCartItem").mockRejectedValue(
+      new ApiError(409, "Version mismatch", "CART_VERSION_CONFLICT"),
+    );
+
+    render(
+      <CartDrawer
+        token="tok"
+        cart={makeCart({ subtotal: 650 })}
+        busy={false}
+        onRefreshCart={onRefreshCart}
+        onCartUpdated={vi.fn()}
+        onOpenPreview={vi.fn().mockResolvedValue(undefined)}
+        onEditProfile={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /Remove ₹150 to checkout/i })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Increase quantity of Medu Vada" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/changed in another tab/i);
+    expect(onRefreshCart).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ThemeToggle — auto active state and switching", () => {
+  it("highlights resolved pill in auto mode and switches/returns to auto cleanly", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<ThemeToggle mode="auto" resolved="night" onChange={onChange} />);
+
+    const nightBtn = screen.getByRole("button", { name: /Night violet dark theme/i });
+    expect(nightBtn).toHaveAttribute("aria-pressed", "true");
+    expect(nightBtn).toHaveClass("active");
+
+    await user.click(screen.getByRole("button", { name: /Morning lavender theme/i }));
+    expect(onChange).toHaveBeenCalledWith("morning");
+  });
+
+  it("cycles cleanly in compact mobile mode", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<ThemeToggle mode="night" resolved="night" onChange={onChange} compact />);
+
+    await user.click(screen.getByRole("button", { name: /Theme: Night/i }));
+    expect(onChange).toHaveBeenCalledWith("auto");
+  });
+});
+
+describe("OrdersPanel — cancel ConfirmDialog & single banner", () => {
+  it("opens ConfirmDialog, cancels cleanly, and renders single cancel banner", async () => {
+    const user = userEvent.setup();
+    const onOrderUpdated = vi.fn();
+    vi.spyOn(api, "cancelOrder").mockResolvedValue({
+      ...BASE_ORDER,
+      status: "CANCELLED",
+      version: 2,
+      can_cancel: false,
+      cancellation_reason: "Cancelled by user",
+      events: [
+        ...BASE_ORDER.events,
+        {
+          id: "ev_2",
+          seq: 2,
+          event_type: "status",
+          status: "CANCELLED",
+          message: "Cancelled by user",
+          created_at: "2026-12-25T10:01:00Z",
+        },
+      ],
+    });
+
+    const deliveredOrder: OrderResponse = { ...BASE_ORDER, status: "DELIVERED", can_cancel: true };
+    render(
+      <OrdersPanel
+        token="tok"
+        orders={[deliveredOrder]}
+        selectedOrderId={deliveredOrder.id}
+        onSelectOrder={vi.fn()}
+        onOrderUpdated={onOrderUpdated}
+        onRefreshOrders={vi.fn().mockResolvedValue(undefined)}
+        onReorderDish={vi.fn().mockResolvedValue(undefined)}
+        onGoToGenie={vi.fn()}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Cancel order" }));
+    expect(screen.getByRole("dialog", { name: "Cancel this order?" })).toBeInTheDocument();
+
+    const confirmBtns = screen.getAllByRole("button", { name: "Cancel order" });
+    await user.click(confirmBtns[confirmBtns.length - 1]);
+    await waitFor(() => expect(api.cancelOrder).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText("Order cancelled.")).not.toBeInTheDocument();
+  });
+
+  it("renders Genie and Menu CTAs when orders list is empty", () => {
+    render(
+      <OrdersPanel
+        token="tok"
+        orders={[]}
+        selectedOrderId={null}
+        onSelectOrder={vi.fn()}
+        onOrderUpdated={vi.fn()}
+        onRefreshOrders={vi.fn().mockResolvedValue(undefined)}
+        onReorderDish={vi.fn().mockResolvedValue(undefined)}
+        onGoToGenie={vi.fn()}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Order with Genie" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Browse Menu" })).toBeInTheDocument();
+  });
+});

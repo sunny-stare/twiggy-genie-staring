@@ -43,6 +43,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - run: npm run test:components
+      - run: npm run test:contrast
 
   deployment-smoke:
     runs-on: ubuntu-latest

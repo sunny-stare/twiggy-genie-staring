@@ -85,7 +85,7 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 | Milestone | Title | Objective | Status |
 |---|---|---|---|
 | **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
-| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Verified (`10/10` gate closed; E2 handoff ready)** |
+| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Signed off (`10/10` gate + `E1.1` hardening closed; `P2`/`P3` carried forward)** |
 | **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | Pending |
 | **E3** | Release Certification & Submission | Validate final candidate, update docs, complete human interview rehearsals, and submit (strict feature freeze). | Pending |
 
@@ -117,7 +117,17 @@ Design principle: AI-native food-ordering platform where Genie is central (not a
 - [x] Responsive desktop and mobile layouts (`1280×800` + `390×844` verified live; mobile composer clears bottom nav; zero horizontal overflow)
 - [x] Loading and error states handled gracefully (skeletons, empty-state CTAs, `ConfirmDialog`, stale quote recovery, `409` cart/profile auto-sync)
 - [x] No fake AI progress or misleading safety indicators (real elapsed clock, authoritative `active_restrictions`, real backend `tool_runs` guardrail chips)
-- [x] Existing functionality passes regression tests (`npm test` `7/7`, `tsc -b && vite build` clean, `CI` `51787773732` 4/4 green)
+- [x] Existing functionality passes regression tests (`npm test` `8/8`, `test:components` `13/13`, `test:contrast` `57/57`, `tsc -b && vite build` clean, backend targeted `pytest` `10/10`, `CI` `51798821229` 4/4 green)
+
+### `E1.1` — Validation & Hardening Closure (`E1-G01`–`E1-G05`)
+
+| ID | Outstanding Item | Priority | Status | Evidence |
+|---|---|---|---|---|
+| `E1-G01` | Inline `ChatPanel` high-value gate (`₹2,000` vs `₹2,001`, premature execution block, stale `CONFIRMATION_CONSUMED`) | P0 | **Closed** | Audited against `backend/app/api/agent.py` & `consent.py`; fixed `CONFIRMATION_CONSUMED` in `lib/events.ts` and `high_value_approved` visual check in `ChatPanel.tsx`; verified deterministically in `critical.test.tsx` (`13/13`) + backend `test_checkout.py` & `test_agent_consent.py` (`10/10`). |
+| `E1-G02` | React/DOM component regression tests (`Vitest`, `jsdom`, RTL) | P1 | **Closed** | Added `devDependencies` only (zero runtime bloat); `vitest.config.ts` + `src/components/__tests__/critical.test.tsx` covering `ChatPanel`, `QuoteModal`, `ThemeToggle`, `CartDrawer`, `OrdersPanel`, `ConfirmDialog` (`13/13`); wired into `.github/workflows/ci.yml`. |
+| `E1-G03` | Human accessibility walkthrough (NVDA/VoiceOver + real monitor check) | P2 | Deferred → final submission QA | Automated checks cannot certify full WCAG compliance; carried cleanly to `E3`. |
+| `E1-G04` | Automated WCAG AA contrast validation across `morning`/`afternoon`/`night` | P1 | **Closed** | Added `frontend/scripts/check-contrast.mjs`; caught & fixed real Night-mode failure (`--grad-primary` `#8b5cf6` vs `#fff` = `4.23:1` → `#7c3aed`); now **`57/57`** checks pass and wired into CI. |
+| `E1-G05` | Logout/SSE `net::ERR_ABORTED` HUD console noise on sign-out transition | P3 | Documented / Deferred | `POST /api/auth/logout` returns HTTP `204` cleanly; active SSE stream aborts by design on unmount/sign-out. Revisit only if reproducible functional failure appears. |
 
 **Handoff to `E2`:** Polished product, reusable frontend components, feature extension points, deployed release, and UI regression evidence.
 

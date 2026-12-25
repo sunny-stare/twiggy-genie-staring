@@ -145,6 +145,7 @@ export function isStaleConfirmationCode(code: string | null | undefined): boolea
     "CONFIRMATION_INVALID",
     "CONFIRMATION_EXPIRED",
     "CONFIRMATION_USED",
+    "CONFIRMATION_CONSUMED",
     "CONFIRMATION_MISMATCH",
     "STALE_PREVIEW",
     "CART_VERSION_CONFLICT",
