@@ -1,0 +1,200 @@
+name: Deploy AWS Lightsail
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "deploy/**"
+      - "Dockerfile"
+      - ".github/workflows/deploy-aws.yml"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Optional existing ECR image tag to deploy/rollback (skips Docker build)"
+        required: false
+        default: ""
+        type: string
+      lifecycle_worker_enabled:
+        description: "Override LIFECYCLE_WORKER_ENABLED (leave blank to use repository variable)"
+        required: false
+        default: ""
+        type: choice
+        options:
+          - ""
+          - "true"
+          - "false"
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-aws-lightsail
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      LIGHTSAIL_SERVICE_NAME: ${{ vars.LIGHTSAIL_SERVICE_NAME }}
+      LIGHTSAIL_PUBLIC_URL: ${{ vars.LIGHTSAIL_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Resolve image tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+            BUILD="false"
+          else
+            TAG="${GITHUB_SHA::7}"
+            BUILD="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "image=${REGISTRY}/${ECR_REPOSITORY}:${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Deploying image tag: $TAG (build=$BUILD)"
+
+      - name: Verify rollback image exists in ECR
+        if: steps.meta.outputs.build == 'false'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          aws ecr describe-images \
+            --region "$AWS_REGION" \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=${TAG}" \
+            --query "imageDetails[0].imageDigest" \
+            --output text
+
+      - name: Build and push Docker image to ECR
+        if: steps.meta.outputs.build == 'true'
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Deploy container revision to Lightsail
+        id: deploy
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VAR_WORKER: ${{ vars.LIFECYCLE_WORKER_ENABLED }}
+          INPUT_WORKER: ${{ inputs.lifecycle_worker_enabled }}
+        run: |
+          WORKER="${INPUT_WORKER:-${VAR_WORKER:-false}}"
+          echo "lifecycle_worker_enabled=$WORKER"
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          containers = {
+              "twiggy-genie": {
+                  "image": os.environ["IMAGE"],
+                  "ports": {"8080": "HTTP"},
+                  "environment": {
+                      "APP_ENV": "production",
+                      "PORT": "8080",
+                      "ALLOWED_ORIGINS": os.environ["LIGHTSAIL_PUBLIC_URL"].rstrip("/"),
+                      "DATABASE_URL": os.environ["DATABASE_URL"],
+                      "SECRET_KEY": os.environ["SECRET_KEY"],
+                      "LLM_PROVIDER": "nvidia",
+                      "LLM_MODEL": "nvidia/nemotron-3.5-lightning-30b-a3b",
+                      "LLM_FALLBACK_PROVIDER": "gemini",
+                      "LLM_FALLBACK_MODEL": "gemini-3.5-flash-lite",
+                      "LLM_TIMEOUT_SECONDS": "20.0",
+                      "LLM_MAX_RETRIES": "0",
+                      "NVIDIA_API_KEY": os.environ["NVIDIA_API_KEY"],
+                      "GEMINI_API_KEY": os.environ["GEMINI_API_KEY"],
+                      "LIFECYCLE_WORKER_ENABLED": os.environ.get("INPUT_WORKER") or os.environ.get("VAR_WORKER") or "false",
+                  },
+              }
+          }
+          endpoint = {
+              "containerName": "twiggy-genie",
+              "containerPort": 8080,
+              "healthCheck": {
+                  "healthyThreshold": 2,
+                  "unhealthyThreshold": 5,
+                  "timeoutSeconds": 10,
+                  "intervalSeconds": 15,
+                  "path": "/health",
+                  "successCodes": "200",
+              },
+          }
+          (tmp / "containers.json").write_text(json.dumps(containers), encoding="utf-8")
+          (tmp / "public-endpoint.json").write_text(json.dumps(endpoint), encoding="utf-8")
+          PY
+
+          NEXT_VER="$(aws lightsail create-container-service-deployment \
+            --region "$AWS_REGION" \
+            --service-name "$LIGHTSAIL_SERVICE_NAME" \
+            --containers "file://${RUNNER_TEMP}/containers.json" \
+            --public-endpoint "file://${RUNNER_TEMP}/public-endpoint.json" \
+            --query "containerService.nextDeployment.version" \
+            --output text)"
+          rm -f "${RUNNER_TEMP}/containers.json" "${RUNNER_TEMP}/public-endpoint.json"
+          echo "version=$NEXT_VER" >> "$GITHUB_OUTPUT"
+          echo "Submitted Lightsail deployment version $NEXT_VER"
+
+      - name: Wait for Lightsail deployment to become active
+        env:
+          TARGET_VERSION: ${{ steps.deploy.outputs.version }}
+        run: |
+          for i in $(seq 1 40); do
+            STATUS_JSON="$(aws lightsail get-container-services \
+              --region "$AWS_REGION" \
+              --service-name "$LIGHTSAIL_SERVICE_NAME" \
+              --query "containerServices[0].{state:state,currentVersion:currentDeployment.version,currentState:currentDeployment.state,nextState:nextDeployment.state}" \
+              --output json)"
+            echo "Poll $i: $STATUS_JSON"
+            STATE="$(echo "$STATUS_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'] or '')")"
+            CUR_VER="$(echo "$STATUS_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['currentVersion'] or '')")"
+            NEXT_STATE="$(echo "$STATUS_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['nextState'] or '')")"
+            if [ "$CUR_VER" = "$TARGET_VERSION" ] && [ "$STATE" = "RUNNING" ]; then
+              echo "Deployment version $TARGET_VERSION is RUNNING."
+              exit 0
+            fi
+            if [ "$NEXT_STATE" = "FAILED" ]; then
+              echo "Deployment failed! Recent container logs:"
+              aws lightsail get-container-log \
+                --region "$AWS_REGION" \
+                --service-name "$LIGHTSAIL_SERVICE_NAME" \
+                --container-name "twiggy-genie" \
+                --query "logEvents[-40:].message" \
+                --output text || true
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "Timed out waiting for deployment version $TARGET_VERSION"
+          exit 1
+
+      - name: Run live deployment smoke checks
+        uses: astral-sh/setup-uv@v4
+
+      - name: Verify health, /mcp, and SSE streaming
+        run: |
+          uv run --directory backend --locked --no-dev python scripts/smoke_deployment.py "$LIGHTSAIL_PUBLIC_URL"
