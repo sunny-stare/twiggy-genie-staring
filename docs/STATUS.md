@@ -85,7 +85,7 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 | Milestone | Title | Objective | Status |
 |---|---|---|---|
 | **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
-| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **In progress (`E1.1`–`E1.9` verified locally; `E1.10` live deploy & check next)** |
+| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Verified (`10/10` gate closed; E2 handoff ready)** |
 | **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | Pending |
 | **E3** | Release Certification & Submission | Validate final candidate, update docs, complete human interview rehearsals, and submit (strict feature freeze). | Pending |
 
@@ -104,20 +104,20 @@ Design principle: AI-native food-ordering platform where Genie is central (not a
 | E1.7 | Verified | Cart & quote (`CartDrawer.tsx`, `QuoteModal.tsx`): clickable empty-state CTAs, over-budget delta + edit-budget shortcut, swap search/filter input, `Escape`/backdrop dismiss, friendly ETA text, and two-step high-value gate stepper. |
 | E1.8 | Verified | Orders & profile (`OrdersPanel.tsx`, `ProfileModal.tsx`): empty-state CTAs, live SSE status pill (`Live`/`Reconnecting…`/`Finalized`), in-app cancel confirmation dialog, `Escape`/backdrop dismiss, email truncation, and `aria-pressed` allergen chips. |
 | E1.9 | Verified | Loading skeletons, empty/error/recovery banners across Discovery, Chat, Cart, and Orders, plus markdown parser unit test (`npm test` `7/7`, `vite build` `219.28 kB` JS / `66.05 kB` gzip, zero new npm deps). |
-| E1.10 | In progress | Responsive testing, accessibility check, CI, and AWS Lightsail production deployment. |
+| E1.10 | Verified | `CI` `51787773732` (4/4 jobs green) and `Deploy AWS Lightsail` `51787773799` (`4m 2s`, smoke green) promoted `8d01259`. Live browser verification (`1280×800` + `390×844`) passed auth, constraint strip, empty states, 3-col menu + humanized badges (`Diet excluded`, `Tree Nut`, `Spice N/5`), `GenieDrawer` prefill + `Escape`, `QuoteModal` + `ProfileModal` + `Escape`, mobile bottom nav + composer clearance (zero clipping), `Cart` sheet, and sign-out (`0` console errors). Fixed minor double-`(est.)` wording in `QuoteModal.tsx`. Logged live backend observation for `E2`: `"Under ₹350 safe"` prompt hit `add_to_cart VALIDATION_ERROR` ×3 loop (transparently surfaced by `E1.6` guardrail trace chips). |
 
-### `E1` Completion Gate (`0/10`)
+### `E1` Completion Gate (`10/10`)
 
-- [ ] Consistent product branding and design system
-- [ ] Intuitive first-time user experience
-- [ ] Genie is prominently integrated into the product
-- [ ] All existing backend capabilities remain accessible
-- [ ] Clear dietary, allergy and budget communication
-- [ ] Transparent checkout and approval interactions
-- [ ] Responsive desktop and mobile layouts
-- [ ] Loading and error states handled gracefully
-- [ ] No fake AI progress or misleading safety indicators
-- [ ] Existing functionality passes regression tests
+- [x] Consistent product branding and design system (`Plus Jakarta Sans`/`Inter`/`JetBrains Mono`, AA tokens, custom SVG `BrandMark` & `Icons.tsx`, 0 new npm deps)
+- [x] Intuitive first-time user experience (split landing/auth, safety pillars, clean demo-session copy)
+- [x] Genie is prominently integrated into the product (default Genie home, contextual `Ask Genie` buttons + slide-over `GenieDrawer`, sticky mobile bottom nav)
+- [x] All existing backend capabilities remain accessible (full REST/MCP matrix preserved; zero contract edits)
+- [x] Clear dietary, allergy and budget communication (persistent `ConstraintStrip`, humanized diet/allergen/block badges, over-budget delta + edit shortcut)
+- [x] Transparent checkout and approval interactions (`QuoteModal` version badges, friendly ETA wording, two-step `> ₹2,000` stepper, inline Genie approval card)
+- [x] Responsive desktop and mobile layouts (`1280×800` + `390×844` verified live; mobile composer clears bottom nav; zero horizontal overflow)
+- [x] Loading and error states handled gracefully (skeletons, empty-state CTAs, `ConfirmDialog`, stale quote recovery, `409` cart/profile auto-sync)
+- [x] No fake AI progress or misleading safety indicators (real elapsed clock, authoritative `active_restrictions`, real backend `tool_runs` guardrail chips)
+- [x] Existing functionality passes regression tests (`npm test` `7/7`, `tsc -b && vite build` clean, `CI` `51787773732` 4/4 green)
 
 **Handoff to `E2`:** Polished product, reusable frontend components, feature extension points, deployed release, and UI regression evidence.
 
