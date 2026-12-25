@@ -1,5 +1,7 @@
 # Twiggy Genie | Production plan and engineering handoff
 
+> **Historical document notice (`2026-12-26`):** `M0`–`M5` are closed and verified. Active `E2`–`E3` execution, locked tech-stack decisions (custom CSS design system instead of Tailwind, React hooks instead of TanStack Query/React Router, Vitest + live browser checks instead of Playwright-in-CI, AWS Lightsail Micro instead of Render Free, `mcp 2.4.0`), and pending carry-forwards live in [Twiggy_Genie_Master_Enhancement_Production_Plan.md](Twiggy_Genie_Master_Enhancement_Production_Plan.md) (v2.0). This file is preserved intact for `M0`–`M5` history.
+
 **Build4Sun · India AI Open Round 2 · AI Engineer · v1.1 · 21 December 2026**
 
 **Starting state** — Planning complete. Implementation stages pending. First authorized build step is M0.1 when the project owner starts the Codex build. No repository, code, infrastructure or results are implied by this document.
