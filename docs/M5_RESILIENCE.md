@@ -99,4 +99,3 @@ This is a **calculated planning estimate**, not a measured live Render/Neon ceil
 
 - **Local host tooling:** `pg_dump`, `psql`, and `docker` are not installed on the local Windows machine; local backup/restore drill uses Python `sqlite3.Connection.backup()`. Cloud recovery is verified via Neon's isolated branch/PITR drill (`6h` Free-tier retention window, below the 7-day managed-backup target in Section 5).
 - **No automated load test against live Render/Neon:** capacity figures above are analytical estimates from M3.1 turn latency to avoid exhausting free-tier LLM and hosting quotas.
-- **Human interview rehearsal:** M0–M5 interview rehearsals remain `Pending`.

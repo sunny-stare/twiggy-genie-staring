@@ -30,8 +30,6 @@ Backend owns eligibility, pricing (internal integer paise, public INR rupees), a
 | E0 Production Migration | Verified (`10/10`) | Always-on AWS Lightsail Micro (`ap-southeast-1`), ECR + OIDC CI/CD, loopback MCP fix (`2be5923`), rollback drill |
 | E1 Product & UI Transformation | Verified (`10/10`) | AI-native UI shell, design system & SVG icons (0 new deps), persistent `ConstraintStrip`, `GenieDrawer`, safe React markdown renderer, real `tool_runs` guardrail chips, `ConfirmDialog`, mobile bottom nav, typed `E2` slots |
 
-Human interview rehearsal gates remain `Pending` in [docs/STATUS.md](docs/STATUS.md).
-
 ## Quick Start (Local)
 
 ### Prerequisites

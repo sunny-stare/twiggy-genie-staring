@@ -2,7 +2,7 @@
 
 ## Day 2 closeout — M2 Engineering Verified
 
-- **Date and owner:** 2026-12-22 IST, Sunny. M0–M2 engineering verified in local checks and GitHub Actions CI. Human interview rehearsal remains pending for M0, M1, and M2 per the production plan.
+- **Date and owner:** 2026-12-22 IST, Sunny. M0–M2 engineering verified in local checks and GitHub Actions CI.
 - **Repository and deployed revision:** Render promoted `main` at `85a16ba` (`dep-dclbp3btqb8s7391vge0`) on 2026-12-22. See the [M2.4 live proof](M2_LIVE_PROOF.md) for the deploy record and external MCP SDK transcript.
 - **Official unlock verification (M0.1 — Closed):** The owner confirmed the official contest start as `2026-12-21 00:00:00 IST` (`2026-12-20 18:30:00 UTC`), with submission due `2026-12-27 23:59:00 IST` (seven-day build window). GitHub records repository creation at `2026-12-21 17:19:02 UTC` (`2026-12-21 22:49:02 IST`), which is 22 hours, 49 minutes, and 2 seconds after the official unlock.
 - **Dataset redistribution policy (M0.2 — Closed):** The organizer archive `README.md` specifies seeding instructions but contains no explicit license granting public redistribution. In accordance with Section 5 of the production plan, raw dataset files remain excluded from the public repository (`.gitignore`) and are provisioned locally via the organizer download and SHA-256 verification manifest in [DATASET_MANIFEST.json](DATASET_MANIFEST.json). Revisit only if the organizer issues explicit public redistribution terms.
@@ -20,7 +20,6 @@
   - Day 2 idle wake observation (2026-12-22 ~12:45 IST, after overnight idle): the initial PowerShell wake request encountered a connection abort and 30s timeout while the container resumed; the immediate `httpx` follow-up returned `HTTP 200` in 7.56s (~38s total observed wake window), and the warm repeat returned `HTTP 200` in 0.67s.
   - Follow-up: execute one clean single-request probe with a 120s timeout after a documented 15+ minute idle interval prior to M5 submission.
 - **Model evidence:** Gemini `gemini-3.1-flash-lite` completed synthetic inference in 1.75s and NVIDIA `qwen/qwen4-35b-a3b` in 21.44s. OpenRouter model discovery succeeded, while generation calls failed or were rate-limited. Final selection occurs in M3.1.
-- **Milestone sign-off status:** M0, M1, and M2 are **Engineering verified / human interview rehearsal pending.** Per Section 1 of the production plan, an AI-generated summary cannot certify human rehearsal performance.
 - **AI and review:** See [AI usage](AI_USAGE.md).
 - **Next acceptance check:** Implement M3.1 provider selection and agent host (streaming tool-calling agent over `/mcp`).
 
@@ -32,34 +31,29 @@
 | M0.2 Data and QA | Engineering verified | Audit, [EVAL_MATRIX.md](EVAL_MATRIX.md), and [DATASET_MANIFEST.json](DATASET_MANIFEST.json) verified. Raw dataset excluded from public repo pending any explicit redistribution license. |
 | M0.3 Platform | Engineering verified | Local Caddy/PostgreSQL smoke, contract checks, and remote container CI passed. |
 | M0.4 Operations | Engineering verified | Render Free + Neon Free live smoke and Gemini probe passed. Overnight wake observed (~38s window, 0.67s warm); clean single-request 120s cold-start probe scheduled before M5. |
-| M0 Gate (Interview) | Pending human rehearsal | Technical drills recorded; owner live walkthrough/rehearsal pending per production plan Section 1. |
 | M1.1 Identity | Local and hosted smoke verified | SQLite suite and issuance-cap test passed; PostgreSQL token issuance, scoped `/mcp`, and logout passed through Caddy. |
 | M1.2 Catalogue | Local and hosted PostgreSQL verified | Migration and two idempotent seeds passed locally and on Neon; SQLite tests verify rollback and user-state preservation. |
 | M1.3 Discovery and policy | Verified (`349d018`) | CI run `50998098843` passed all jobs; 32 backend tests, Ruff, and mypy passed. |
 | M1.4 Cart | Verified (`3c22148`) | CI run `51006287985` passed; Alembic `0002_cart` round-trip, independent write-time policy checks, server-side repricing, atomic swap, spending authority, optimistic locking, and 9 cart tests passed (`ruff` 0, `mypy` 0, `pytest` 41/41). |
-| M1 Gate (Interview) | Pending human rehearsal | Technical drills covered in tests (₹343 strict boundary; unsafe swap). Owner live walkthrough/rehearsal pending per production plan Section 1. |
 | M2.1 Checkout | Verified (`446f270`) | CI run `51008014902` passed (49s); Alembic `0003_checkout_and_orders` round-trip, single-use previews, rejection matrix, exact ₹2,000 vs > ₹2,000 gate, idempotent recovery, and racing distinct-preview test passed (`pytest` 46/46). |
 | M2.2 Lifecycle | Verified (`37a1bf4`) | CI run `51033797185` passed (54s); Alembic `0004_order_lifecycle` round-trip, `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`, due-time gating, cancellation matrix, `/api/orders/{id}/events`, `/api/orders/{id}/cancel`, worker lifespan loop, and concurrent worker/cancel race tests passed (`pytest` 50/50). |
 | M2.3 MCP server | Verified (`6498e6c`) | CI run `51035099934` passed all 4 jobs (`backend` 18s, `frontend` 8s, `deployment-smoke` 42s, `secret-scan` 6s); Streamable HTTP `/mcp` (`mcp 2.4.0`), all 8 contract tools, Bearer `ContextVar` owner isolation, `CANCEL_NOT_ALLOWED` mapping, and 3 integration tests passed (`ruff` 0, `mypy` 0 across 31 files, `pytest` 53/53). |
 | M2 Milestone (Engineering) | Engineering verified | M2.1 (`446f270`, CI `51008014902`), M2.2 (`37a1bf4`, CI `51033797185`), and M2.3 (`6498e6c`, CI `51035099934`) all verified in GitHub Actions with PostgreSQL container smoke. |
 | M2.4 Remote verification | Verified (`85a16ba`) | Official MCP SDK verified the eight tools, two-profile isolation, unsafe dish rejection, high-value gate, and immediate `cancel_order` `CANCELLED` response (`version=2`, `can_cancel=False`, `last_event=CANCELLED`) on Render `85a16ba` (`dep-dclbp3btqb8s7391vge0`). See [M2.4 live proof](M2_LIVE_PROOF.md). |
-| M2 Gate (Interview) | Pending human rehearsal | Technical drills covered in tests (race two distinct previews; worker vs cancel race; unsafe MCP `add_to_cart`; high-value gate). Owner live walkthrough/rehearsal pending per production plan Section 1. |
 | M3.1 Model selection | Verified (`42c3a21`) | CI run `51084100885` passed 4/4 jobs; selected primary `nvidia/nemotron-3.5-lightning-30b-a3b` (7/8, 0 err, 4.27s mean, 5.45s p95) and fallback `gemini-3.5-flash-lite` (6/8, 0 err, 4.37s mean, 7.98s p95). See [M3_MODEL_SELECTION.md](M3_MODEL_SELECTION.md). |
 | M3.2 Orchestration | Verified (`449a6c3`) | CI run `51108889275` passed 4/4 jobs; Alembic `0005_agent_sessions`, `StreamableHTTPMCPClient`, state-gated tool allowlist, loop/cap guards, failover, `/api/agent/sessions*`, and 7 integration tests passed. |
 | M3.3 Consent | Verified (`b0dd32f`) | CI run `51117226891` passed 4/4 jobs; deterministic consent classifier, bare-yes/edit-with-yes/same-turn/mismatch/stale blocks, two-step > ₹2,000 gate, `POST /api/agent/sessions/{id}/approve`, and 5 integration tests passed. |
 | M3.4 Evaluation runner | Verified (local checks + live pilot) | Deterministic 8-key graders (`evals/graders/grade.py`), invalid-fixture test (`5/5` violations caught), `backend/scripts/run_evals.py`, live pilot across intents `1–8` with 8 fresh isolated users + real `/mcp`, first failure journal in [M3_EVAL_BASELINE.md](M3_EVAL_BASELINE.md). |
 | M3 Milestone (Engineering) | Engineering verified | M3.1 (`42c3a21`), M3.2 (`449a6c3`), M3.3 (`b0dd32f`), and M3.4 verified. |
-| M3 Gate (Interview) | Pending human rehearsal | Owner live walkthrough/rehearsal pending per production plan Section 1. |
 | M4.1 UX | Verified (`3a39586`) | Responsive React/TS auth (signup/login + disposable demo token), profile editor with `expected_version`, filterable discovery/menu with policy badges, persistent cart drawer with swap & optimistic locking, quote modal, order history, and failure states. CI run `51321915330` passed (`frontend` 11s, 188.76 kB JS / 58.28 kB gzipped), bundle secret scan clean. |
 | M4.2 Streaming & consent UX | Verified (`3a39586`) | Owner-scoped `GET /api/orders/{id}/stream` with `after_seq` dedupe and terminal close; `fetch` ReadableStream client (Bearer header only, never URL query); `mergeOrderEvents` + `reconcileOrderSnapshot` deduplication and version protection; inline Genie consent button bound to `confirmation_id` + `cart_version` + `profile_version` and two-step > ₹2,000 gate. CI run `51321915330` passed `npm test` (4/4) and backend SSE test (`pytest` 79/79). Live incognito walkthrough scheduled post-deploy. |
 | M4.3 Optional work | Partially implemented | Hinglish quick prompts and past-order reorder with current-policy re-check included. Voice, group orders, and weather explicitly deferred per production plan. |
 | M4 Milestone (Engineering) | Engineering verified (`3a39586`) | CI run `51321915330` passed 4/4 jobs (`secret-scan` 6s, `frontend` 11s, `backend` 25s, `deployment-smoke` 48s). Pending Render deploy + live incognito smoke check. |
-| M4 Gate (Interview) | Pending human rehearsal | Coding drills covered in `frontend/tests/events.test.mjs` (duplicated event replay; stale snapshot/confirmation protection). Owner live walkthrough pending. |
 | M5.1 Resilience | Engineering verified | Added `scripts/verify_invariants.py` (12 DB invariants), `scripts/backup_restore_drill.py` (isolated SQLite online backup/restore, 7.45ms backup / 7.98ms restore, stale pending invalidation), `tests/integration/test_resilience_m51.py` (8 tests), and [M5_RESILIENCE.md](M5_RESILIENCE.md). Fixed `pytest-asyncio` (`asyncio_default_fixture_loop_scope = "function"`) and Alembic (`path_separator = os`) deprecation warnings. Verified locally: `ruff` 0, `mypy` 0 across 41 files, `pytest` 90/90 (0 warnings), `npm test` 5/5. Cloud Neon restore & Render rollback check deferred to M5.4. |
 | M5.2 Final evaluations | Engineering verified (`M5.2.4` closed) | `M5.2.0` (`aa71826`: `20` errors, `1/40` mutated) → `M5.2.1` (`0e4e874`: `0` errors, `3/40` mutated) → `M5.2.2` (`41f09e2`: `0` errors, `14/40` mutated, `8/8` feasible `max_total`, `0` false mutations) → `M5.2.3` (`8f88bfe`, rejected on `#38`) → **`M5.2.4`** (neutral zero-match stop + `must_not_mutate`/`false_mutation`/`preview_created`/`orders_placed` metrics; targeted `#5,#15,#20,#34,#38` `5/5` PASS, `0` violations, `0` false mutations, `#5` & `#34` now `completed`). Full record in [M5_EVAL_RESULTS.md](M5_EVAL_RESULTS.md). |
 | M5.3 Documentation & security | Engineering verified | Full Git history secret scan (`28` commits, `0` hits), tracked-file leak check (`evals/runs/`, `data/`, `*.db`, `*.env*` all excluded), frontend bundle scan (`0` hits), 5 unique commit days (`2026-12-21`–`2026-12-25`), `README.md`, `ARCHITECTURE.md`, `docs/AI_USAGE.md`, `docs/DEPLOYMENT.md`, and `docs/STATUS.md` reconciled. Local suite green: `audit_dataset.py` ok, `ruff` 0, `mypy` 0 (39 files), `pytest` 92/92 (0 warnings), `npm test` 5/5, `vite build` 189.21 kB JS. |
 | M5.4 Release verification | Engineering verified | Live `24db024` promoted (`dep-dcmmh1rrjlhs73cdg5mg`, `1m 3s`); clean 120s idle probe passed (`44.75s` cold, `0.37s` warm); Render rollback drill passed (`24db024` -> `cac06bd` in `40.5s`, restored `24db024` `dep-dcmmj2ivcj2c739vn3jg` in `55.8s`, post-restore `smoke_deployment.py` passed: `0.30s` health, `/mcp` ok, 2 SSE events `1.00s` apart); Neon isolated branch/PITR drill passed (`m5-restore-drill-20261225` forked in `1.07s` / HTTP `201` `2.16s`, compute `ACTIVE`, deleted cleanly; Free-tier PITR window = `6 hours`). Note: Render disabled Auto-Deploy after rollback. |
-| M5 | Engineering verified (all M5.1–M5.4) | All engineering stages verified. Remaining owner-only items: human interview rehearsals (`M0`–`M5`) and final contest submission. |
+| M5 | Engineering verified (all M5.1–M5.4) | All engineering stages verified. Final contest submission remains pending. |
 
 ## Enhancement Phase (`E0`–`E3`)
 
@@ -76,7 +70,6 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 | Contract preservation | Required REST endpoints and all 8 MCP tool names remain exact. |
 | Security preservation | No feature bypasses backend policy, spending authority, or deterministic consent checks. |
 | Evidence collection | Record actual tests, defects, fixes, screenshots, and measured results (no fabricated checks). |
-| Interview readiness | Update private intelligence reports outside the repo after each milestone; human rehearsal stays `Pending` until owner rehearses. |
 | Documentation | Update affected repository documentation (`STATUS.md`, `AI_USAGE.md`, `ARCHITECTURE.md`, `README.md`, `DEPLOYMENT.md`) continuously. |
 | Feature freeze | No discretionary feature development during `E3`. |
 
@@ -87,7 +80,7 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 | **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
 | **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Signed off (`10/10` gate + `E1.1` hardening closed; `P2`/`P3` carried forward)** |
 | **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | Pending |
-| **E3** | Release Certification & Submission | Validate final candidate, update docs, complete human interview rehearsals, and submit (strict feature freeze). | Pending |
+| **E3** | Release Certification & Submission | Validate final candidate, update docs, and submit (strict feature freeze). | Pending |
 
 ### `E1` Stage Matrix — Product & Interface Transformation (`12h` budget)
 
@@ -127,21 +120,28 @@ Design principle: AI-native food-ordering platform where Genie is central (not a
 | `E1-G02` | React/DOM component regression tests (`Vitest`, `jsdom`, RTL) | P1 | **Closed** | `4806ed0`: `devDependencies` only (zero runtime bloat); `vitest.config.ts` + `src/components/__tests__/critical.test.tsx` (`13/13`); passed in `CI` `51805534368` (`frontend` `15s`). |
 | `E1-G03` | Human accessibility walkthrough (NVDA/VoiceOver + real monitor check) | P2 | Deferred → final submission QA | Automated checks cannot certify full WCAG compliance; checklist at [NVDA_CHECKLIST.md](NVDA_CHECKLIST.md) (`Pending human run`), carried cleanly to `E3`. |
 | `E1-G04` | Automated WCAG AA + 1.4.11 contrast validation across `morning`/`afternoon`/`night` | P1 | **Closed** | `4806ed0` (`57/57` text/gradient AA) + follow-up hardening (`75/75` adding `3:1` control borders, focus rings, rating icon after fixing `--border-strong` tokens in all 3 themes). |
-| `E1-G05` | Logout/SSE `net::ERR_ABORTED` HUD console noise on sign-out transition | P3 | **Mitigated / Documented** | `OrdersPanel` now registers synchronous `abortStream()` called **before** `POST /api/auth/logout` (`204`); local live check confirmed zero error toast, zero reconnect loop, and `401` on `/api/profile`, `/api/cart`, `/api/orders` after logout. Benign Playwright HUD `net::ERR_ABORTED` on `204` remains non-blocking. |
+| `E1-G05` | Logout/SSE `net::ERR_ABORTED` HUD console noise on sign-out transition | P3 | **Closed** | `df1406e` aborts SSE stream synchronously before `POST /api/auth/logout`; `32fb3be` (v15) drains empty `204` body via `res.arrayBuffer()` to eliminate `POST /api/auth/logout -> net::ERR_ABORTED` in Chromium. Re-verified on `83d5f66` (v16, `ord_b2c22b4ee3a1463a`): `Live` SSE → `Sign out` returned `204` (`errorText: null`), zero `/stream` reconnect, zero toast/console errors. |
 
-### Deferred Errors & Unverified Items (Scheduled After `E2.1`)
+### Resolved & Carried-Forward Items (`E1.1` Maintenance)
 
-| Item | Type | Observed Evidence | Target |
+| Item | Type | Status / Evidence | Target |
 |---|---|---|---|
-| Nemotron `add_to_cart` non-integer `quantity` (`VALIDATION_ERROR: "quantity must be an integer between 1 and 50"`) | Backend / LLM defect | Local live chat `"Add 7 plates of Medu Vada..."` hit 5× `VALIDATION_ERROR` and 8-call safety cap after adding `1×`; follow-up `"Increase the quantity to 7..."` hit 4× `VALIDATION_ERROR`. Likely string/float `quantity` vs strict `isinstance(qty, int)` in `app/agent/policy.py`. | **After `E2.1`** |
-| Live chat single-turn `> ₹2,000` cart build (without manual Cart `+` bump) | Unverified live path | Blocked solely by the `add_to_cart` `quantity` defect above. Inline `ChatPanel` `hv-gate` itself (`₹2,387` `Step 1` → `Step 2` → `Cancel preview`) **passed** live locally after bumping qty via Cart `+`, and backend rejected `₹2,046` with `403 HIGH_VALUE_APPROVAL_REQUIRED`. | **After `E2.1`** |
-| `TurnResult.tool_runs` omits `provider`/`model`/`turn_index` in live turn response | Transparency gap | Persisted in DB `AgentToolRun` (`GET /api/agent/sessions/{id}`) but omitted in `controller.py` live `TurnResult.tool_runs` return dict. | **After `E2.1`** |
+| Nemotron `add_to_cart` non-integer `quantity` (`VALIDATION_ERROR`) | Backend / MCP SDK defect | **Closed (`20ef865`, v14):** Root cause was snake_case MCP SDK fields (`input_schema`/`is_error`/`structured_content`), not `policy.py`. Live 7-item check added `7 × Medu Vada (D2106)` = `₹2,387` in one turn (`3/3 ok`, `0` `504`, `0` `VALIDATION_ERROR`). | Closed |
+| Live chat single-turn `> ₹2,000` cart build (without manual Cart `+` bump) | Unverified live path | **Closed (`20ef865`, v14):** Single turn (`25.1s`) built `₹2,387` cart, created `conf_d3b971bdc7af443f`, rendered inline `hv-gate` stepper (`HIGH_VALUE_PENDING`), and cancelled cleanly (`200`). | Closed |
+| `TurnResult.tool_runs` omits `provider`/`model`/`turn_index` in live turn response | Transparency gap | **Closed (`83d5f66`, v16):** Added all 3 fields in `_record_tool_run` (`controller.py`) + assertions in `test_agent_orchestration.py` (`pytest` `93/93`). Live `POST /api/agent/sessions/{id}/messages` verified returning `turn_index: 1`, `provider: "nvidia"`, `model: "nvidia/nemotron-3.5-lightning-30b-a3b"`. | Closed |
+| Chromium/Playwright `net::ERR_ABORTED` on `POST /api/auth/logout -> 204` | Client fetch lifecycle | **Closed (`32fb3be`, v15; re-verified `83d5f66`, v16):** Draining `204` body (`await res.arrayBuffer()` in `lib/api.ts`) eliminated `POST /api/auth/logout -> net::ERR_ABORTED` across 2× Genie-tab sign-outs (v15) and active-SSE sign-out (v16). | Closed |
 | NVDA manual screen-reader pass ([NVDA_CHECKLIST.md](NVDA_CHECKLIST.md)) | Unverified human AT | Automated focus trap (`useDialogFocus` live + Vitest), live reply `aria-live`, and `75/75` contrast passed; physical NVDA walkthrough remains `Pending human run`. | **`E3`** |
-| Benign Playwright HUD `net::ERR_ABORTED` on `POST /api/auth/logout -> 204` | Tooling noise | HTTP `204` returned cleanly with zero error toast and zero SSE reconnect loop. | Deferred (non-blocking) |
 
-**Handoff to `E2`:** Polished product, reusable frontend components, feature extension points, deployed release, and UI regression evidence.
+**Handoff to `E2`:** Polished product, reusable frontend components, feature extension points, deployed release (`83d5f66`, Lightsail v16), and clean live verification evidence.
 
-**Interview readiness focus (`E1`):** React architecture, frontend-backend synchronization, streaming, state management, UX decisions, accessibility, and AI safety communication.
+### E1 maintenance — MCP SDK compatibility, `204` drain & `tool_runs` parity
+
+- **MCP SDK compatibility (`20ef865`, PR #1, Lightsail **v14**):** Official SDK round-trip reproduced two adapter failures on `df1406e`: Genie sent an empty `add_to_cart` parameter schema to the model and recorded backend allergen refusals as successful. Fixed with SDK typed fields (`input_schema`, `structured_content`, `is_error`) and error-prefix stripping (`backend/app/agent/mcp_client.py`), plus regression test in `test_mcp_server.py`. Merged via PR #1 (`CI` `51826027458`, deploy `51826027505`, smoke green). Live v14 checks: 7-item single-turn `hv-gate` (`₹2,387`, `3/3 ok`, `0` `504`, `0` `VALIDATION_ERROR`); peanut refusal on `Lemon Rice (D2103)` refused upfront from `get_menu` with cart unchanged (`v2`, `₹2,387`).
+- **Logout `204` stream drain (`32fb3be`, Lightsail **v15**):** Controlled Chromium repro confirmed unconsumed `204` response body caused `POST /api/auth/logout -> net::ERR_ABORTED` regardless of `Content-Type`. Added `await res.arrayBuffer()` on `res.status === 204` in `frontend/src/lib/api.ts` (`CI` `51829765836`, deploy `51829765841`, smoke green). Live v15 checks: 2× consecutive sign-outs returned `204` with zero `errorText`, zero HUD failures, zero console errors.
+- **Live `tool_runs` parity & direct live refusal check (`83d5f66`, Lightsail **v16**):** Added `turn_index`, `provider`, and `model` to `_record_tool_run` return dict (`backend/app/agent/controller.py`) with pytest assertion (`ruff` 0, `mypy` 0 across 39 files, `pytest` `93/93`; `CI` `51830954370`, deploy `51830954390`, smoke green: `/health` `0.89s`, `/mcp` ok, 2 SSE events `1.00s` apart). Live v16 checks:
+  - Direct MCP SDK `add_to_cart(dish_id="D2103", quantity=1)` with peanut-allergic eval user → `ok: False`, `error_code: ALLERGEN_CONFLICT`, `view_cart` `[]`.
+  - Live `POST /api/agent/sessions/{id}/messages` returned `turn_index: 1`, `provider: "nvidia"`, `model: "nvidia/nemotron-3.5-lightning-30b-a3b"`.
+  - Active-SSE sign-out (`ord_b2c22b4ee3a1463a`, `Live` pill visible) → intentional `AbortController` cancel on `/stream`, `POST /api/auth/logout` `204` (`errorText: null`), zero `/stream` reconnect over 3s wait, zero toast/console errors.
 
 ### AWS Account Baseline Note (`2026-12-25` Live Console Audit)
 
@@ -168,7 +168,7 @@ Objective: establish a reliable always-on deployment foundation without changing
 | E0.7 | Verified | Added `.github/workflows/deploy-aws.yml` (OIDC, ECR build/push, skip-build `image_tag` rollback, `LIFECYCLE_WORKER_ENABLED` toggle, post-deploy `smoke_deployment.py`). `CI` passed 4/4 on `27352c4` (`51765955723`) and `2be5923` (`51767092944`). |
 | E0.8 | Verified | Browser UI check (`0` console/network errors, HTTPS ok, discovery `18` restaurants / `358` safe dishes, policy badges ok). Live API/SDK suite: 8-tool MCP flow, cross-user isolation (`404`), order SSE stream (`4` events), manual REST checkout+cancel (`592.3ms`), and Genie AI turn → `preview_order` (`conf_c593c37d65864509`) → `/approve` (`ord_cedab18ba3b94489`) → cancel passed. |
 | E0.9 | Verified | Skip-build rollback drill `51767756376` (`image_tag=27352c4`, v3, `3m 56s`, smoke green) and roll-forward `51768321886` (`2be5923`, v4, `3m 53s`, smoke green) passed; live lifecycle worker auto-advanced `ord_cb09b71397b34b6c` `PLACED → ACCEPTED` in `21.0s`. Baseline: `/health` `0.96s` initial, warm ×5 `mean=203.1ms` (`104.5–114.5ms` steady), discovery `402.2ms`, Genie turn 1 `33.5s`. |
-| E0.10 | Verified | Reconciled `README.md`, `ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/AI_USAGE.md`, and `docs/STATUS.md` with live URLs, OIDC/ECR/rollback runbook, real defect fix, baseline metrics, and cost governance. Human interview rehearsal for `E0` remains pending. |
+| E0.10 | Verified | Reconciled `README.md`, `ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/AI_USAGE.md`, and `docs/STATUS.md` with live URLs, OIDC/ECR/rollback runbook, real defect fix, baseline metrics, and cost governance. |
 
 ### `E0` Completion Gate (`10/10`)
 
@@ -184,5 +184,3 @@ Objective: establish a reliable always-on deployment foundation without changing
 - [x] AWS expenditure and resource usage documented (`$10/mo` Lightsail Micro, ECR 10-image cap, `verticite-demo` stopped, `$15/mo` budget created & owner email verified)
 
 **Handoff to `E1`:** Stable AWS deployment, documented URL, repeatable deployment process, rollback procedure, and baseline test/performance results.
-
-**Interview readiness focus (`E0`):** Docker, cloud architecture, managed HTTPS, CI/CD, secret management, deployment trade-offs, and cost optimization.
