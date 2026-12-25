@@ -10,9 +10,11 @@ import { pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const eventsEntry = join(here, "..", "src", "lib", "events.ts");
 const formatEntry = join(here, "..", "src", "lib", "format.ts");
+const markdownEntry = join(here, "..", "src", "lib", "markdown.ts");
 const outDir = mkdtempSync(join(tmpdir(), "twiggy-fe-test-"));
 const eventsOut = join(outDir, "events.mjs");
 const formatOut = join(outDir, "format.mjs");
+const markdownOut = join(outDir, "markdown.mjs");
 
 await Promise.all([
   build({
@@ -29,11 +31,19 @@ await Promise.all([
     platform: "node",
     outfile: formatOut,
   }),
+  build({
+    entryPoints: [markdownEntry],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: markdownOut,
+  }),
 ]);
 
-const [mod, fmt] = await Promise.all([
+const [mod, fmt, md] = await Promise.all([
   import(pathToFileURL(eventsOut).href),
   import(pathToFileURL(formatOut).href),
+  import(pathToFileURL(markdownOut).href),
 ]);
 const {
   formatAgentError,
@@ -53,6 +63,7 @@ const {
   humanizeBlockCode,
   humanizeDiet,
 } = fmt;
+const { parseInlineMarkdown, parseMarkdownBlocks } = md;
 
 test("mergeOrderEvents deduplicates replayed events by seq and keeps ascending order", () => {
   const e1 = { id: "a", seq: 1, event_type: "status", status: "PLACED", message: "Placed", created_at: "2026-12-23T00:00:00Z" };
@@ -148,6 +159,29 @@ test("format helpers humanize codes, allergens, counts, elapsed time, and constr
     buildConstraintSummary({ diet: "veg", allergens: ["peanut", "tree_nut"], budget: 500, city: "Bengaluru" }),
     "veg · no peanut · no tree nut · cap ₹500 · Bengaluru",
   );
+});
+
+test("markdown parser safely tokenizes bold, italic, code, and lists", () => {
+  const inline = parseInlineMarkdown("Try **Masala Dosa** (*spicy*) with `R085` — 2 * 3 ok");
+  assert.deepEqual(inline, [
+    { type: "text", value: "Try " },
+    { type: "bold", value: "Masala Dosa" },
+    { type: "text", value: " (" },
+    { type: "italic", value: "spicy" },
+    { type: "text", value: ") with " },
+    { type: "code", value: "R085" },
+    { type: "text", value: " — 2 * 3 ok" },
+  ]);
+
+  const blocks = parseMarkdownBlocks(
+    "Safe picks:\n- **Idli** (₹120)\n- **Dosa** (₹180)\n\n1. Add\n2. Confirm",
+  );
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].type, "paragraph");
+  assert.equal(blocks[1].type, "ul");
+  assert.equal(blocks[1].items.length, 2);
+  assert.equal(blocks[2].type, "ol");
+  assert.equal(blocks[2].items.length, 2);
 });
 
 test.after(() => {
