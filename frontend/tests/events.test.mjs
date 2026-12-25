@@ -11,10 +11,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const eventsEntry = join(here, "..", "src", "lib", "events.ts");
 const formatEntry = join(here, "..", "src", "lib", "format.ts");
 const markdownEntry = join(here, "..", "src", "lib", "markdown.ts");
+const themeEntry = join(here, "..", "src", "lib", "theme.ts");
 const outDir = mkdtempSync(join(tmpdir(), "twiggy-fe-test-"));
 const eventsOut = join(outDir, "events.mjs");
 const formatOut = join(outDir, "format.mjs");
 const markdownOut = join(outDir, "markdown.mjs");
+const themeOut = join(outDir, "theme.mjs");
 
 await Promise.all([
   build({
@@ -38,12 +40,20 @@ await Promise.all([
     platform: "node",
     outfile: markdownOut,
   }),
+  build({
+    entryPoints: [themeEntry],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: themeOut,
+  }),
 ]);
 
-const [mod, fmt, md] = await Promise.all([
+const [mod, fmt, md, th] = await Promise.all([
   import(pathToFileURL(eventsOut).href),
   import(pathToFileURL(formatOut).href),
   import(pathToFileURL(markdownOut).href),
+  import(pathToFileURL(themeOut).href),
 ]);
 const {
   formatAgentError,
@@ -64,6 +74,7 @@ const {
   humanizeDiet,
 } = fmt;
 const { parseInlineMarkdown, parseMarkdownBlocks } = md;
+const { getMealGreeting, getThemeLabel, nextThemeMode, resolveThemeByHour } = th;
 
 test("mergeOrderEvents deduplicates replayed events by seq and keeps ascending order", () => {
   const e1 = { id: "a", seq: 1, event_type: "status", status: "PLACED", message: "Placed", created_at: "2026-12-23T00:00:00Z" };
@@ -183,6 +194,22 @@ test("markdown parser safely tokenizes bold, italic, code, and lists", () => {
   assert.equal(blocks[1].items.length, 2);
   assert.equal(blocks[2].type, "ol");
   assert.equal(blocks[2].items.length, 2);
+});
+
+test("theme helpers map morning/afternoon/night hours, greetings, and cycle order", () => {
+  assert.equal(resolveThemeByHour(5), "morning");
+  assert.equal(resolveThemeByHour(11), "morning");
+  assert.equal(resolveThemeByHour(12), "afternoon");
+  assert.equal(resolveThemeByHour(17), "afternoon");
+  assert.equal(resolveThemeByHour(18), "night");
+  assert.equal(resolveThemeByHour(2), "night");
+  assert.equal(getThemeLabel("morning"), "Morning");
+  assert.equal(getMealGreeting("afternoon"), "Good afternoon");
+  assert.equal(getMealGreeting("night"), "Good evening");
+  assert.equal(nextThemeMode("auto"), "morning");
+  assert.equal(nextThemeMode("morning"), "afternoon");
+  assert.equal(nextThemeMode("afternoon"), "night");
+  assert.equal(nextThemeMode("night"), "auto");
 });
 
 test.after(() => {

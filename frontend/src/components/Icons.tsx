@@ -29,7 +29,7 @@ export function BrandMark({ size = 32, className = "" }: { size?: number; classN
       <svg width={Math.round(size * 0.68)} height={Math.round(size * 0.68)} viewBox="0 0 24 24" fill="none">
         <path
           d="M12 2.5L13.55 6.45L17.5 8L13.55 9.55L12 13.5L10.45 9.55L6.5 8L10.45 6.45L12 2.5Z"
-          fill="#FFECDE"
+          fill="#EDE9FE"
         />
         <path
           d="M4.5 14.5H19.5C19.5 18.642 16.142 21.5 12 21.5C7.858 21.5 4.5 18.642 4.5 14.5Z"
@@ -282,6 +282,33 @@ export function IconInfo({ size = 15, ...props }: IconProps) {
     <svg {...baseProps(size, props)}>
       <circle cx="12" cy="12" r="9" />
       <path d="M12 16v-4M12 8h.01" />
+    </svg>
+  );
+}
+
+export function IconSun({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2.5 12h2M19.5 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42" />
+    </svg>
+  );
+}
+
+export function IconCloudSun({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M12 3v1.5M5.6 5.6l1.1 1.1M18.4 5.6l-1.1 1.1" />
+      <path d="M8.5 11.5a3.5 3.5 0 0 1 6.7-1.4" />
+      <path d="M7.5 19h9a3.5 3.5 0 0 0 .3-7A5 5 0 0 0 7.1 13 3 3 0 0 0 7.5 19z" />
+    </svg>
+  );
+}
+
+export function IconMoon({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.6 6.6 0 0 0 11 11z" />
     </svg>
   );
 }

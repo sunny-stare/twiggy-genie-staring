@@ -10,12 +10,22 @@ import {
   IconSparkles,
   IconZap,
 } from "./Icons";
+import { ThemeToggle } from "./ThemeToggle";
+import { getMealGreeting, type ResolvedTheme, type ThemeMode } from "../lib/theme";
 
 interface AuthPanelProps {
   onAuthenticated: (token: string) => Promise<void>;
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  onThemeModeChange: (mode: ThemeMode) => void;
 }
 
-export function AuthPanel({ onAuthenticated }: AuthPanelProps) {
+export function AuthPanel({
+  onAuthenticated,
+  themeMode,
+  resolvedTheme,
+  onThemeModeChange,
+}: AuthPanelProps) {
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -80,6 +90,13 @@ export function AuthPanel({ onAuthenticated }: AuthPanelProps) {
 
   return (
     <div className="auth-page">
+      <div className="auth-theme-slot">
+        <ThemeToggle
+          mode={themeMode}
+          resolved={resolvedTheme}
+          onChange={onThemeModeChange}
+        />
+      </div>
       <div className="auth-shell">
         <section className="auth-hero" aria-label="About Twiggy Genie">
           <div className="auth-brand-row">
@@ -89,7 +106,7 @@ export function AuthPanel({ onAuthenticated }: AuthPanelProps) {
 
           <span className="auth-eyebrow">
             <IconSparkles size={14} />
-            <span>AI-native, policy-enforced ordering</span>
+            <span>{getMealGreeting(resolvedTheme)} · policy-enforced AI ordering</span>
           </span>
 
           <h1 className="auth-title">

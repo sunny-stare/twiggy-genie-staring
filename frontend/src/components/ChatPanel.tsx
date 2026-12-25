@@ -7,6 +7,7 @@ import {
   formatElapsedSeconds,
   humanizeDiet,
 } from "../lib/format";
+import { getMealGreeting, type ResolvedTheme } from "../lib/theme";
 import type {
   AgentSessionResponse,
   AgentToolRunItem,
@@ -42,6 +43,7 @@ interface ChatPanelProps {
   prefillPrompt?: PrefillPrompt | null;
   onPrefillConsumed?: () => void;
   compact?: boolean;
+  resolvedTheme?: ResolvedTheme;
   /** E2 extension slot: voice input trigger inside composer. */
   voiceControl?: ReactNode;
 }
@@ -63,6 +65,7 @@ export function ChatPanel({
   prefillPrompt,
   onPrefillConsumed,
   compact = false,
+  resolvedTheme = "morning",
   voiceControl,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
@@ -288,7 +291,8 @@ export function ChatPanel({
               <IconSparkles size={20} />
             </div>
             <h3>
-              Hi{profile.display_name ? ` ${profile.display_name}` : ""} — what sounds good today?
+              {getMealGreeting(resolvedTheme)}
+              {profile.display_name ? `, ${profile.display_name}` : ""} — what sounds good?
             </h3>
             <p className="muted">
               Ask in English or Hinglish. Genie queries real restaurant menus through MCP using your{" "}
