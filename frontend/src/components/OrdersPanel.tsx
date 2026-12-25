@@ -28,7 +28,7 @@ interface OrdersPanelProps {
   onReorderDish: (dishId: string, quantity: number) => Promise<void>;
   onGoToGenie: () => void;
   onGoToMenu: () => void;
-  onRegisterStreamAbort?: (abortFn: (() => void) | null) => void;
+  onRegisterStreamAbort?: (abortFn: ((graceful?: boolean) => void) | null) => void;
 }
 
 export function OrdersPanel({
@@ -70,13 +70,29 @@ export function OrdersPanel({
 
     const controller = new AbortController();
     let active = true;
+    let gracefulClosing = false;
     let reconnectTimer: number | undefined;
+    let safetyAbortTimer: number | undefined;
 
-    function abortStream() {
+    function abortStream(graceful = false) {
       active = false;
       if (reconnectTimer !== undefined) {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = undefined;
+      }
+      if (graceful) {
+        gracefulClosing = true;
+        if (safetyAbortTimer === undefined && !controller.signal.aborted) {
+          // Server closes stream on session revocation; safety abort only if network hangs.
+          safetyAbortTimer = window.setTimeout(() => {
+            if (!controller.signal.aborted) controller.abort();
+          }, 3000);
+        }
+        return;
+      }
+      if (safetyAbortTimer !== undefined) {
+        window.clearTimeout(safetyAbortTimer);
+        safetyAbortTimer = undefined;
       }
       if (!controller.signal.aborted) {
         controller.abort();
@@ -115,7 +131,7 @@ export function OrdersPanel({
             },
             onDone: (reason) => {
               if (!active) return;
-              if (reason === "terminal") {
+              if (reason === "terminal" || reason === "unauthorized") {
                 setStreamState("done");
               } else {
                 setStreamState("reconnecting");
@@ -125,7 +141,15 @@ export function OrdersPanel({
           },
           controller.signal,
         );
+        if (safetyAbortTimer !== undefined) {
+          window.clearTimeout(safetyAbortTimer);
+          safetyAbortTimer = undefined;
+        }
       } catch {
+        if (safetyAbortTimer !== undefined) {
+          window.clearTimeout(safetyAbortTimer);
+          safetyAbortTimer = undefined;
+        }
         if (!active || controller.signal.aborted) return;
         setStreamState("reconnecting");
         try {
@@ -148,7 +172,9 @@ export function OrdersPanel({
 
     return () => {
       onRegisterStreamAbort?.(null);
-      abortStream();
+      if (!gracefulClosing) {
+        abortStream(false);
+      }
     };
   }, [token, selectedOrder?.id, selectedOrder?.status, onOrderUpdated, onRegisterStreamAbort]);
 

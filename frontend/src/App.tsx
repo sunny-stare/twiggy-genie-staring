@@ -63,8 +63,8 @@ export default function App() {
   const [hydrating, setHydrating] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
-  const activeStreamAbortRef = useRef<(() => void) | null>(null);
-  const registerStreamAbort = useCallback((abortFn: (() => void) | null) => {
+  const activeStreamAbortRef = useRef<((graceful?: boolean) => void) | null>(null);
+  const registerStreamAbort = useCallback((abortFn: ((graceful?: boolean) => void) | null) => {
     activeStreamAbortRef.current = abortFn;
   }, []);
   const closeCartSheet = useCallback(() => setShowCartSheet(false), []);
@@ -163,8 +163,8 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(async () => {
-    // Abort active SSE stream + cancel reconnect timers BEFORE revoking session token.
-    activeStreamAbortRef.current?.();
+    // Stop reconnect timers and let the server close SSE cleanly on revocation (no ERR_ABORTED).
+    activeStreamAbortRef.current?.(true);
     activeStreamAbortRef.current = null;
     if (token) {
       try {
