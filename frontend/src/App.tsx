@@ -17,8 +17,16 @@ import {
 import { OrdersPanel } from "./components/OrdersPanel";
 import { ProfileModal } from "./components/ProfileModal";
 import { QuoteModal } from "./components/QuoteModal";
+import { ThemeToggle } from "./components/ThemeToggle";
 import { api, ApiError } from "./lib/api";
 import { reconcileOrderSnapshot } from "./lib/events";
+import {
+  applyResolvedTheme,
+  getInitialThemeMode,
+  resolveTheme,
+  saveThemeMode,
+  type ThemeMode,
+} from "./lib/theme";
 import type {
   AgentSessionResponse,
   CartResponse,
@@ -54,6 +62,21 @@ export default function App() {
   const [hydrating, setHydrating] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getInitialThemeMode());
+  const resolvedTheme = resolveTheme(themeMode);
+
+  useEffect(() => {
+    applyResolvedTheme(resolvedTheme);
+    saveThemeMode(themeMode);
+  }, [themeMode, resolvedTheme]);
+
+  useEffect(() => {
+    if (themeMode !== "auto") return;
+    const id = window.setInterval(() => {
+      applyResolvedTheme(resolveTheme("auto"));
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [themeMode]);
 
   const clearSession = useCallback(() => {
     try {
@@ -256,7 +279,14 @@ export default function App() {
   }, []);
 
   if (!token) {
-    return <AuthPanel onAuthenticated={handleAuthenticated} />;
+    return (
+      <AuthPanel
+        onAuthenticated={handleAuthenticated}
+        themeMode={themeMode}
+        resolvedTheme={resolvedTheme}
+        onThemeModeChange={setThemeMode}
+      />
+    );
   }
 
   if (hydrating || !profile) {
@@ -321,6 +351,21 @@ export default function App() {
           </nav>
 
           <div className="topbar-actions">
+            <span className="desktop-only">
+              <ThemeToggle
+                mode={themeMode}
+                resolved={resolvedTheme}
+                onChange={setThemeMode}
+              />
+            </span>
+            <span className="mobile-only">
+              <ThemeToggle
+                mode={themeMode}
+                resolved={resolvedTheme}
+                onChange={setThemeMode}
+                compact
+              />
+            </span>
             {tab !== "chat" && (
               <button
                 type="button"
@@ -388,6 +433,7 @@ export default function App() {
               onGoToMenu={() => setTab("menu")}
               prefillPrompt={prefillPrompt}
               onPrefillConsumed={clearPrefill}
+              resolvedTheme={resolvedTheme}
             />
           )}
 
@@ -550,6 +596,7 @@ export default function App() {
           onNewSession={handleNewSession}
           onGoToMenu={() => setTab("menu")}
           onClose={() => setShowGenieDrawer(false)}
+          resolvedTheme={resolvedTheme}
         />
       )}
 

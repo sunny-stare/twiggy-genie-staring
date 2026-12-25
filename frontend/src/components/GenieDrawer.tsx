@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { AgentSessionResponse, OrderResponse, ProfileResponse } from "../types/api";
+import type { ResolvedTheme } from "../lib/theme";
 import { ChatPanel, type PrefillPrompt } from "./ChatPanel";
 import { IconSparkles, IconX } from "./Icons";
 
@@ -15,6 +16,7 @@ interface GenieDrawerProps {
   onNewSession: () => Promise<void>;
   onGoToMenu: () => void;
   onClose: () => void;
+  resolvedTheme?: ResolvedTheme;
 }
 
 export function GenieDrawer({
@@ -29,6 +31,7 @@ export function GenieDrawer({
   onNewSession,
   onGoToMenu,
   onClose,
+  resolvedTheme,
 }: GenieDrawerProps) {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -81,6 +84,7 @@ export function GenieDrawer({
             }}
             prefillPrompt={prefillPrompt}
             onPrefillConsumed={onPrefillConsumed}
+            resolvedTheme={resolvedTheme}
             compact
           />
         </div>
