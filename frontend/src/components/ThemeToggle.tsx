@@ -37,10 +37,10 @@ export function ThemeToggle({ mode, resolved, onChange, compact = false }: Theme
     <div className="theme-switcher" role="group" aria-label="Time-of-day theme">
       <button
         type="button"
-        className={`theme-btn ${mode === "morning" ? "active" : ""}`}
-        aria-pressed={mode === "morning"}
-        aria-label="Morning lavender theme"
-        title="Morning (5am–12pm)"
+        className={`theme-btn ${resolved === "morning" ? "active" : ""}`}
+        aria-pressed={resolved === "morning"}
+        aria-label={`Morning lavender theme${mode === "auto" && resolved === "morning" ? " (auto)" : ""}`}
+        title={mode === "morning" ? "Click to return to Auto" : "Morning (5am–12pm)"}
         onClick={() => onChange(mode === "morning" ? "auto" : "morning")}
       >
         <IconSun size={14} />
@@ -48,10 +48,10 @@ export function ThemeToggle({ mode, resolved, onChange, compact = false }: Theme
       </button>
       <button
         type="button"
-        className={`theme-btn ${mode === "afternoon" ? "active" : ""}`}
-        aria-pressed={mode === "afternoon"}
-        aria-label="Afternoon purple theme"
-        title="Afternoon (12pm–6pm)"
+        className={`theme-btn ${resolved === "afternoon" ? "active" : ""}`}
+        aria-pressed={resolved === "afternoon"}
+        aria-label={`Afternoon purple theme${mode === "auto" && resolved === "afternoon" ? " (auto)" : ""}`}
+        title={mode === "afternoon" ? "Click to return to Auto" : "Afternoon (12pm–6pm)"}
         onClick={() => onChange(mode === "afternoon" ? "auto" : "afternoon")}
       >
         <IconCloudSun size={14} />
@@ -59,10 +59,10 @@ export function ThemeToggle({ mode, resolved, onChange, compact = false }: Theme
       </button>
       <button
         type="button"
-        className={`theme-btn ${mode === "night" ? "active" : ""}`}
-        aria-pressed={mode === "night"}
-        aria-label="Night violet dark theme"
-        title="Night (6pm–5am)"
+        className={`theme-btn ${resolved === "night" ? "active" : ""}`}
+        aria-pressed={resolved === "night"}
+        aria-label={`Night violet dark theme${mode === "auto" && resolved === "night" ? " (auto)" : ""}`}
+        title={mode === "night" ? "Click to return to Auto" : "Night (6pm–5am)"}
         onClick={() => onChange(mode === "night" ? "auto" : "night")}
       >
         <IconMoon size={14} />

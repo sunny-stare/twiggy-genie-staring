@@ -56,7 +56,10 @@ export function CartDrawer({
           : await api.updateCartItem(token, itemId, nextQty, cart.version);
       onCartUpdated(updated);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (
+        err instanceof ApiError &&
+        (err.code === "CART_VERSION_CONFLICT" || err.code === "VERSION_CONFLICT")
+      ) {
         setError("Cart changed in another tab. Synced latest state.");
         await onRefreshCart();
       } else {
@@ -98,7 +101,10 @@ export function CartDrawer({
       setSwapTarget(null);
       setSwapQuery("");
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (
+        err instanceof ApiError &&
+        (err.code === "CART_VERSION_CONFLICT" || err.code === "VERSION_CONFLICT")
+      ) {
         setError("Cart changed in another tab. Synced latest state.");
         await onRefreshCart();
       } else {

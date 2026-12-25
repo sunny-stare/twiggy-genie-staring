@@ -235,13 +235,14 @@ button:disabled {
   left: -9999px;
   top: 0;
   z-index: 100;
-  background: var(--ink);
-  color: #fff;
+  background: var(--grad-primary);
+  color: var(--accent-on);
   padding: 0.55rem 0.95rem;
   border-radius: 0 0 var(--radius-sm) 0;
   font-size: 0.85rem;
   font-weight: 600;
   text-decoration: none;
+  box-shadow: var(--btn-shadow);
 }
 
 .skip-link:focus {
