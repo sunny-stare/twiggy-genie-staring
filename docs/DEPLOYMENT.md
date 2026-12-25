@@ -17,7 +17,7 @@
   gh workflow run deploy-aws.yml --ref main -f image_tag=<PREVIOUS_7CHAR_SHA>
   ```
   Always verify schema compatibility before rolling back across an Alembic migration.
-- **Single-Active Worker Rule:** Only one host should poll Neon PostgreSQL with `LIFECYCLE_WORKER_ENABLED=true`. During dual-run validation AWS ran with `false`; after cutover, suspend the Render fallback service (or set `LIFECYCLE_WORKER_ENABLED=false` on Render) so waking Render does not run a competing worker alongside AWS. (Order transitions also use CAS row-level locking in `services/lifecycle.py`.)
+- **Single-Active Worker Rule:** Only one host should poll Neon PostgreSQL with `LIFECYCLE_WORKER_ENABLED=true`. During dual-run validation AWS ran with `false`; after cutover (`2026-12-25`), the Render fallback service (`twiggy-genie-staring`, `srv-dckmrtutlv9c73cnpsn0`) was **suspended** (reversible via *Resume Web Service*, Auto-Deploy `Off`) so AWS Lightsail Micro is the sole active worker. (Order transitions also use CAS row-level locking in `services/lifecycle.py`.)
 - **Verified `E0` Evidence & Baseline:**
   - `27352c4` (v1): `CI` `51765955723` (4/4), `Deploy AWS Lightsail` `51765955778` (`3m 59s`), smoke passed (`0.96s` health, `/mcp` ok, 2 SSE events `1.00s` apart). Browser check passed (`0` console errors, `0` failed requests).
   - Real defect caught & fixed: `27352c4` Genie turn returned `MCP_DISCOVERY_ERROR` because Caddy forwards the public `Host` header without `--proxy-headers`, causing `request.base_url` to emit `http://...` → `301` redirect to HTTPS (refused by MCP SDK). Fixed in `2be5923` via `MCP_INTERNAL_URL=http://127.0.0.1:8000/mcp` + `--proxy-headers --forwarded-allow-ips=127.0.0.1`.
