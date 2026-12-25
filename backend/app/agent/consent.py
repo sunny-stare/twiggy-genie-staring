@@ -41,6 +41,17 @@ _DECLINE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# Conditional / instruction phrases where words like "confirm" or "approve" describe
+# FUTURE user intent (e.g. "confirm karne se pehle total batana", "before confirming"),
+# NOT an approval of a pending preview!
+_CONDITIONAL_NON_APPROVAL_RE = re.compile(
+    r"\b(se\s+pehle|ke\s+pehle|pehle|before\s+confirm\w*|before\s+plac\w*|before\s+order\w*|"
+    r"without\s+confirm\w*|confirm\s+karne\s+se|total\s+batana|price\s+batana|"
+    r"batana|dikhao|dikhana|batao|preview\s+first|then\s+confirm|karna\s+hai|chahiye|"
+    r"suggest|compare|recommend|don'?t\s+add|mat\s+daal\w*|mat\s+add)\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True)
 class ConsentClassification:
@@ -75,9 +86,15 @@ def classify_user_consent(text: str) -> ConsentClassification:
     has_yes = bool(_YES_PATTERNS.search(cleaned))
     has_edit = bool(_EDIT_PATTERNS.search(cleaned))
     has_decline = bool(_DECLINE_PATTERNS.search(cleaned))
+    is_conditional = bool(_CONDITIONAL_NON_APPROVAL_RE.search(cleaned))
 
     if has_yes and has_edit:
+        # Even if future/conditional phrasing appears ("chahiye", "batana"), an explicit edit
+        # combined with yes MUST invalidate any pending preview and block place_order.
         return ConsentClassification(kind="edit_with_yes", raw_text=cleaned)
+    if has_yes and is_conditional:
+        # e.g. "confirm karne se pehle total batana" or "tell me total before confirming"
+        return ConsentClassification(kind="neutral", raw_text=cleaned)
     if has_decline and not has_yes:
         return ConsentClassification(kind="decline", raw_text=cleaned)
     if has_yes and not has_decline:

@@ -764,7 +764,13 @@ describe("ChatPanel — cancel preview & live reply announcements", () => {
 
     await user.click(screen.getByRole("button", { name: "Cancel preview" }));
     await waitFor(() =>
-      expect(sendSpy).toHaveBeenCalledWith("tok", "ags_test", "cancel", expect.any(Object)),
+      expect(sendSpy).toHaveBeenCalledWith(
+        "tok",
+        "ags_test",
+        "cancel",
+        expect.any(Object),
+        expect.any(AbortSignal),
+      ),
     );
     expect(approveSpy).not.toHaveBeenCalled();
     expect(onOrderPlaced).not.toHaveBeenCalled();
