@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../lib/api";
-import { formatAgentError, formatINR, isStaleConfirmationCode, QUICK_PROMPTS } from "../lib/events";
+import {
+  formatAgentError,
+  formatINR,
+  isStaleConfirmationCode,
+  ORDER_STEPS,
+  QUICK_PROMPTS,
+  statusLabel,
+  TERMINAL_ORDER_STATUSES,
+} from "../lib/events";
+import type { OrderStreamState } from "../hooks/useOrderEventStream";
 import {
   buildConstraintSummary,
   formatCallCount,
@@ -19,6 +28,7 @@ import {
   IconClock,
   IconCompass,
   IconPlus,
+  IconReceipt,
   IconSend,
   IconShield,
   IconSparkles,
@@ -44,6 +54,10 @@ interface ChatPanelProps {
   onPrefillConsumed?: () => void;
   compact?: boolean;
   resolvedTheme?: ResolvedTheme;
+  /** G3: active / session-linked orders pushed live into the conversation via SSE. */
+  trackedOrders?: OrderResponse[];
+  orderStreamState?: OrderStreamState;
+  onViewOrder?: (orderId: string) => void;
   /** E2 extension slot: voice input trigger inside composer. */
   voiceControl?: ReactNode;
 }
@@ -66,6 +80,9 @@ export function ChatPanel({
   onPrefillConsumed,
   compact = false,
   resolvedTheme = "morning",
+  trackedOrders = [],
+  orderStreamState = "idle",
+  onViewOrder,
   voiceControl,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
@@ -82,6 +99,9 @@ export function ChatPanel({
   const lastAnnouncedBucketRef = useRef<number>(-1);
   const lastAnnouncedAssistantIdRef = useRef<string | null>(null);
   const hasHydratedMessagesRef = useRef(false);
+  const lastAnnouncedOrderKeyRef = useRef<Map<string, string>>(new Map());
+  const hasHydratedOrdersRef = useRef(false);
+  const [orderAnnouncement, setOrderAnnouncement] = useState("");
 
   useEffect(() => {
     if (!busy) {
@@ -140,9 +160,41 @@ export function ChatPanel({
     ? lastTurnToolRuns
     : session?.tool_runs ?? [];
 
+  // Announce ONLY genuinely new order status transitions (never hydrated history on load).
+  useEffect(() => {
+    if (!hasHydratedOrdersRef.current) {
+      hasHydratedOrdersRef.current = true;
+      for (const ord of trackedOrders) {
+        lastAnnouncedOrderKeyRef.current.set(ord.id, `${ord.status}:${ord.events.length}`);
+      }
+      return;
+    }
+    for (const ord of trackedOrders) {
+      const prev = lastAnnouncedOrderKeyRef.current.get(ord.id);
+      const nextKey = `${ord.status}:${ord.events.length}`;
+      if (prev !== nextKey) {
+        lastAnnouncedOrderKeyRef.current.set(ord.id, nextKey);
+        if (prev && !prev.startsWith(`${ord.status}:`)) {
+          setOrderAnnouncement(
+            `Order update for ${ord.restaurant_name}: ${statusLabel(ord.status)}.`,
+          );
+        }
+      }
+    }
+  }, [trackedOrders]);
+
+  const trackedEventsCount = trackedOrders.reduce((sum, o) => sum + o.events.length, 0);
+
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [visibleMessages.length, busy, pendingUserText, session?.pending_confirmation_id]);
+  }, [
+    visibleMessages.length,
+    busy,
+    pendingUserText,
+    session?.pending_confirmation_id,
+    trackedOrders.length,
+    trackedEventsCount,
+  ]);
 
   async function sendText(text: string, fromComposer = false) {
     const trimmed = text.trim();
@@ -309,6 +361,9 @@ export function ChatPanel({
       </span>
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {replyAnnouncement}
+      </span>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {orderAnnouncement}
       </span>
 
       <div className="chat-messages">
@@ -506,6 +561,80 @@ export function ChatPanel({
             </details>
           </div>
         )}
+
+        {trackedOrders.map((ord) => {
+          const isTerminal = TERMINAL_ORDER_STATUSES.has(ord.status);
+          const pillState = isTerminal ? "done" : orderStreamState;
+          const pillLabel = isTerminal
+            ? statusLabel(ord.status)
+            : orderStreamState === "live"
+              ? "Live"
+              : orderStreamState === "reconnecting"
+                ? "Reconnecting…"
+                : statusLabel(ord.status);
+          const stepIndex = ORDER_STEPS.indexOf(ord.status);
+          const recentEvents = ord.events.slice(-3);
+
+          return (
+            <div
+              key={ord.id}
+              className={`chat-order-card${ord.status === "CANCELLED" ? " cancelled" : ""}`}
+              role="region"
+              aria-label={`Live order update for ${ord.restaurant_name}`}
+            >
+              <div className="between">
+                <div className="row" style={{ gap: "0.4rem", minWidth: 0 }}>
+                  <IconReceipt size={15} className="text-accent" />
+                  <strong className="chat-order-title">{ord.restaurant_name}</strong>
+                  <span className="muted mono chat-order-id">{ord.id}</span>
+                </div>
+                <span className={`stream-pill ${pillState}`}>
+                  <span className="stream-dot" aria-hidden="true" />
+                  {pillLabel}
+                </span>
+              </div>
+
+              {ord.status !== "CANCELLED" && (
+                <div className="chat-order-steps" aria-label={`Status: ${statusLabel(ord.status)}`}>
+                  {ORDER_STEPS.map((step, idx) => (
+                    <span
+                      key={step}
+                      className={`chat-order-step${idx < stepIndex ? " done" : idx === stepIndex ? " active" : ""}`}
+                    >
+                      {statusLabel(step)}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {recentEvents.length > 0 && (
+                <ul className="chat-order-events" aria-label="Order event updates">
+                  {recentEvents.map((ev) => (
+                    <li key={`${ord.id}-${ev.seq}`} className="chat-order-event">
+                      <span className="badge badge-neutral">{statusLabel(ev.status)}</span>
+                      <span className="chat-order-event-msg">{ev.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="between">
+                <span className="tabular muted chat-order-meta">
+                  {formatINR(ord.total)} · ETA ~{ord.eta_minutes} min
+                </span>
+                {onViewOrder && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onViewOrder(ord.id)}
+                  >
+                    View details
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
 
         {error && (
           <div className="banner banner-error" role="alert">

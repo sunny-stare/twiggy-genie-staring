@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { api, ApiError, streamOrderEvents } from "../lib/api";
+import { useState } from "react";
+import { useOrderEventStream, type OrderStreamState } from "../hooks/useOrderEventStream";
+import { api, ApiError } from "../lib/api";
 import {
   formatINR,
-  mergeOrderEvents,
   ORDER_STEPS,
   reconcileOrderSnapshot,
   statusLabel,
-  TERMINAL_ORDER_STATUSES,
 } from "../lib/events";
 import type { OrderResponse } from "../types/api";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -28,6 +27,7 @@ interface OrdersPanelProps {
   onReorderDish: (dishId: string, quantity: number) => Promise<void>;
   onGoToGenie: () => void;
   onGoToMenu: () => void;
+  streamState?: OrderStreamState;
   onRegisterStreamAbort?: (abortFn: ((graceful?: boolean) => void) | null) => void;
 }
 
@@ -41,142 +41,26 @@ export function OrdersPanel({
   onReorderDish,
   onGoToGenie,
   onGoToMenu,
+  streamState: externalStreamState,
   onRegisterStreamAbort,
 }: OrdersPanelProps) {
-  const [streamState, setStreamState] = useState<"idle" | "live" | "reconnecting" | "done">("idle");
   const [cancelling, setCancelling] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const selectedRef = useRef<OrderResponse | null>(null);
 
   const selectedOrder =
     orders.find((o) => o.id === selectedOrderId) ?? orders[0] ?? null;
 
-  useEffect(() => {
-    selectedRef.current = selectedOrder;
-  }, [selectedOrder]);
-
-  useEffect(() => {
-    if (!selectedOrder) {
-      setStreamState("idle");
-      return;
-    }
-    if (TERMINAL_ORDER_STATUSES.has(selectedOrder.status)) {
-      setStreamState("done");
-      return;
-    }
-
-    const controller = new AbortController();
-    let active = true;
-    let gracefulClosing = false;
-    let reconnectTimer: number | undefined;
-    let safetyAbortTimer: number | undefined;
-
-    function abortStream(graceful = false) {
-      active = false;
-      if (reconnectTimer !== undefined) {
-        window.clearTimeout(reconnectTimer);
-        reconnectTimer = undefined;
-      }
-      if (graceful) {
-        gracefulClosing = true;
-        if (safetyAbortTimer === undefined && !controller.signal.aborted) {
-          // Server closes stream on session revocation; safety abort only if network hangs.
-          safetyAbortTimer = window.setTimeout(() => {
-            if (!controller.signal.aborted) controller.abort();
-          }, 3000);
-        }
-        return;
-      }
-      if (safetyAbortTimer !== undefined) {
-        window.clearTimeout(safetyAbortTimer);
-        safetyAbortTimer = undefined;
-      }
-      if (!controller.signal.aborted) {
-        controller.abort();
-      }
-    }
-
-    onRegisterStreamAbort?.(abortStream);
-
-    async function connectLoop() {
-      const current = selectedRef.current;
-      if (!active || !current) return;
-      const lastSeq = current.events.reduce((max, ev) => Math.max(max, ev.seq), 0);
-
-      try {
-        setStreamState("live");
-        await streamOrderEvents(
-          token,
-          current.id,
-          lastSeq,
-          {
-            onSnapshot: (snapshot) => {
-              if (!active) return;
-              const merged = reconcileOrderSnapshot(selectedRef.current, snapshot);
-              selectedRef.current = merged;
-              onOrderUpdated(merged);
-            },
-            onEvent: (ev) => {
-              if (!active || !selectedRef.current) return;
-              const nextEvents = mergeOrderEvents(selectedRef.current.events, [ev]);
-              const next: OrderResponse = {
-                ...selectedRef.current,
-                events: nextEvents,
-              };
-              selectedRef.current = next;
-              onOrderUpdated(next);
-            },
-            onDone: (reason) => {
-              if (!active) return;
-              if (reason === "terminal" || reason === "unauthorized") {
-                setStreamState("done");
-              } else {
-                setStreamState("reconnecting");
-                reconnectTimer = window.setTimeout(() => void connectLoop(), 1200);
-              }
-            },
-          },
-          controller.signal,
-        );
-        if (safetyAbortTimer !== undefined) {
-          window.clearTimeout(safetyAbortTimer);
-          safetyAbortTimer = undefined;
-        }
-      } catch {
-        if (safetyAbortTimer !== undefined) {
-          window.clearTimeout(safetyAbortTimer);
-          safetyAbortTimer = undefined;
-        }
-        if (!active || controller.signal.aborted) return;
-        setStreamState("reconnecting");
-        try {
-          const fresh = await api.getOrder(token, current.id);
-          if (active) {
-            const merged = reconcileOrderSnapshot(selectedRef.current, fresh);
-            selectedRef.current = merged;
-            onOrderUpdated(merged);
-          }
-        } catch {
-          // retry loop below
-        }
-        if (active && selectedRef.current && !TERMINAL_ORDER_STATUSES.has(selectedRef.current.status)) {
-          reconnectTimer = window.setTimeout(() => void connectLoop(), 2500);
-        }
-      }
-    }
-
-    void connectLoop();
-
-    return () => {
-      onRegisterStreamAbort?.(null);
-      if (!gracefulClosing) {
-        abortStream(false);
-      }
-    };
-  }, [token, selectedOrder?.id, selectedOrder?.status, onOrderUpdated, onRegisterStreamAbort]);
+  const localStreamState = useOrderEventStream({
+    token,
+    order: selectedOrder,
+    onOrderUpdated,
+    onRegisterStreamAbort,
+    enabled: externalStreamState === undefined,
+  });
+  const streamState = externalStreamState ?? localStreamState;
 
   async function handleCancelConfirm() {
     if (!selectedOrder) return;
