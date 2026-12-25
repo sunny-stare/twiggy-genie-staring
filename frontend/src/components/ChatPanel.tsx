@@ -1,12 +1,34 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../lib/api";
 import { formatAgentError, formatINR, isStaleConfirmationCode, QUICK_PROMPTS } from "../lib/events";
+import {
+  buildConstraintSummary,
+  formatCallCount,
+  formatElapsedSeconds,
+  humanizeDiet,
+} from "../lib/format";
 import type {
   AgentSessionResponse,
   AgentToolRunItem,
   OrderResponse,
   ProfileResponse,
 } from "../types/api";
+import {
+  IconCheck,
+  IconClock,
+  IconCompass,
+  IconPlus,
+  IconSend,
+  IconShield,
+  IconSparkles,
+  IconX,
+} from "./Icons";
+import { MarkdownMessage } from "./MarkdownMessage";
+
+export interface PrefillPrompt {
+  id: number;
+  text: string;
+}
 
 interface ChatPanelProps {
   token: string;
@@ -17,6 +39,11 @@ interface ChatPanelProps {
   onOrderPlaced: (order: OrderResponse) => Promise<void>;
   onNewSession: () => Promise<void>;
   onGoToMenu: () => void;
+  prefillPrompt?: PrefillPrompt | null;
+  onPrefillConsumed?: () => void;
+  compact?: boolean;
+  /** E2 extension slot: voice input trigger inside composer. */
+  voiceControl?: ReactNode;
 }
 
 export function ChatPanel({
@@ -28,12 +55,48 @@ export function ChatPanel({
   onOrderPlaced,
   onNewSession,
   onGoToMenu,
+  prefillPrompt,
+  onPrefillConsumed,
+  compact = false,
+  voiceControl,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [approving, setApproving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastToolRuns, setLastToolRuns] = useState<AgentToolRunItem[]>([]);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!busy) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
+
+  useEffect(() => {
+    if (prefillPrompt) {
+      setInput(prefillPrompt.text);
+      onPrefillConsumed?.();
+      window.setTimeout(() => inputRef.current?.focus(), 40);
+    }
+  }, [prefillPrompt, onPrefillConsumed]);
+
+  const visibleMessages = (session?.messages ?? []).filter(
+    (m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0,
+  );
+  const displayToolRuns = lastToolRuns.length > 0 ? lastToolRuns : session?.tool_runs ?? [];
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [visibleMessages.length, busy, session?.pending_confirmation_id]);
 
   async function sendText(text: string) {
     const trimmed = text.trim();
@@ -60,7 +123,7 @@ export function ChatPanel({
       setError(
         err instanceof ApiError
           ? err.message
-          : "Genie is temporarily unavailable. You can still order manually via Browse Menu.",
+          : "Genie is temporarily unavailable. You can still order manually via Menu.",
       );
     } finally {
       setBusy(false);
@@ -84,7 +147,11 @@ export function ChatPanel({
           first_approval_granted?: boolean;
         }
       | undefined;
-    if (!snap || typeof snap.cart_version !== "number" || typeof snap.profile_version !== "number") {
+    if (
+      !snap ||
+      typeof snap.cart_version !== "number" ||
+      typeof snap.profile_version !== "number"
+    ) {
       setError("Missing version snapshot on preview. Ask Genie to preview again or use Cart.");
       return;
     }
@@ -126,33 +193,69 @@ export function ChatPanel({
       }
     | undefined;
 
-  const visibleMessages = (session?.messages ?? []).filter(
-    (m) => m.role === "user" || m.role === "assistant",
-  );
-  const displayToolRuns = lastToolRuns.length > 0 ? lastToolRuns : session?.tool_runs ?? [];
+  const constraintSummary = buildConstraintSummary({
+    diet: profile.diet,
+    allergens: profile.allergens,
+    budget: profile.budget,
+    city: profile.city,
+  });
+
+  const activeStateLabel = busy ? "Sending turn…" : session?.state ?? "READY";
 
   return (
-    <section className="card chat-card" aria-label="Twiggy Genie chat">
+    <section
+      className={`card chat-card ${compact ? "chat-card-compact" : ""}`}
+      aria-label="Twiggy Genie chat"
+    >
       <div className="chat-header">
-        <div>
-          <h2 style={{ margin: 0, fontSize: "1.08rem" }}>Genie Assistant</h2>
-          <div className="row" style={{ marginTop: "0.2rem" }}>
-            <span className="badge badge-neutral">State: {session?.state ?? "IDLE"}</span>
-            <span className="badge badge-ok">{profile.diet}</span>
-            <span className="muted">{profile.city}</span>
+        <div className="chat-header-info">
+          <div className="row" style={{ gap: "0.45rem" }}>
+            <IconSparkles size={17} className="text-accent" />
+            <h2 className="chat-title">{compact ? "Ask Genie" : "Genie Assistant"}</h2>
+            <span className={`badge ${busy ? "badge-accent" : "badge-neutral"}`}>
+              {busy ? "Working" : activeStateLabel}
+            </span>
           </div>
+          {!compact && (
+            <p className="muted chat-subtitle">
+              Real MCP tools · {humanizeDiet(profile.diet)} policy active · explicit approval required
+            </p>
+          )}
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => onNewSession()} disabled={busy}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => {
+            setLastToolRuns([]);
+            void onNewSession();
+          }}
+          disabled={busy}
+        >
+          <IconPlus size={14} />
           New chat
         </button>
       </div>
 
       <div className="chat-messages">
         {visibleMessages.length === 0 && (
-          <div className="msg msg-assistant">
-            Hi{profile.display_name ? ` ${profile.display_name}` : ""}! Tell me what you are craving
-            (English or Hinglish). I search through MCP using your dietary profile and never place
-            an order without your explicit approval.
+          <div className="chat-welcome">
+            <div className="chat-welcome-icon">
+              <IconSparkles size={20} />
+            </div>
+            <h3>
+              Hi{profile.display_name ? ` ${profile.display_name}` : ""} — what sounds good today?
+            </h3>
+            <p className="muted">
+              Ask in English or Hinglish. Genie queries real restaurant menus through MCP using your{" "}
+              <strong>{constraintSummary}</strong> policy and never places an order without your
+              approval.
+            </p>
+            <div className="row" style={{ justifyContent: "center" }}>
+              <button type="button" className="btn btn-sm" onClick={onGoToMenu}>
+                <IconCompass size={14} />
+                Browse safe menu
+              </button>
+            </div>
           </div>
         )}
 
@@ -161,25 +264,62 @@ export function ChatPanel({
             key={m.id}
             className={`msg ${m.role === "user" ? "msg-user" : "msg-assistant"}`}
           >
-            {m.content}
+            {m.role === "assistant" ? (
+              <MarkdownMessage text={m.content} />
+            ) : (
+              m.content
+            )}
           </div>
         ))}
 
+        {busy && (
+          <div className="chat-busy-bubble" role="status" aria-live="polite">
+            <div className="chat-busy-top">
+              <span className="busy-dot" aria-hidden="true" />
+              <strong>Waiting for Genie</strong>
+              <span className="busy-timer tabular">
+                <IconClock size={13} />
+                {formatElapsedSeconds(elapsedSec)}
+              </span>
+            </div>
+            <div className="chat-busy-policy">
+              <IconShield size={13} />
+              <span>Active policy: {constraintSummary}</span>
+            </div>
+          </div>
+        )}
+
         {session?.pending_confirmation_id && pendingSnap && (
-          <div className="banner banner-warn" style={{ flexDirection: "column", alignItems: "stretch" }}>
+          <div className="approval-card" role="region" aria-label="Pending checkout approval">
             <div className="between">
-              <strong>
-                Pending checkout confirmation
-                {pendingSnap.restaurant_name ? ` — ${pendingSnap.restaurant_name}` : ""}
-              </strong>
+              <div className="row" style={{ gap: "0.4rem" }}>
+                <IconShield size={16} className="text-warn" />
+                <strong>
+                  Pending approval
+                  {pendingSnap.restaurant_name ? ` · ${pendingSnap.restaurant_name}` : ""}
+                </strong>
+              </div>
               {typeof pendingSnap.total === "number" && (
-                <strong>{formatINR(pendingSnap.total)}</strong>
+                <strong className="tabular approval-total">
+                  {formatINR(pendingSnap.total)}
+                </strong>
               )}
             </div>
-            <span className="muted mono">
-              {session.pending_confirmation_id} · cart v{pendingSnap.cart_version ?? "?"} · profile v
-              {pendingSnap.profile_version ?? "?"}
-            </span>
+            <div className="row" style={{ gap: "0.35rem" }}>
+              <span className="badge badge-neutral mono">
+                Cart v{pendingSnap.cart_version ?? "?"}
+              </span>
+              <span className="badge badge-neutral mono">
+                Profile v{pendingSnap.profile_version ?? "?"}
+              </span>
+              <span className="muted mono">{session.pending_confirmation_id}</span>
+            </div>
+            {pendingSnap.high_value_required && !pendingSnap.first_approval_granted && (
+              <p className="muted" style={{ margin: 0 }}>
+                Total exceeds ₹2,000. Two-step explicit approval is required before placing this
+                order.
+              </p>
+            )}
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -196,21 +336,48 @@ export function ChatPanel({
         )}
 
         {displayToolRuns.length > 0 && (
-          <details className="tool-trace">
-            <summary>Sanitized MCP tool trace ({displayToolRuns.length} calls)</summary>
-            {displayToolRuns.slice(-8).map((r, idx) => (
-              <div key={r.id ?? `${r.tool_name}-${idx}`} className="tool-trace-item">
-                <div>
+          <div className="guardrail-strip" aria-label="Real backend MCP tool activity">
+            <div className="guardrail-strip-head">
+              <span className="guardrail-label">
+                <IconShield size={13} />
+                Backend MCP trace · {formatCallCount(displayToolRuns.length)}
+              </span>
+            </div>
+            <div className="guardrail-chips">
+              {displayToolRuns.slice(-8).map((r, idx) => {
+                const ok = r.status === "ok";
+                return (
+                  <span
+                    key={r.id ?? `${r.tool_name}-${idx}`}
+                    className={`guardrail-chip ${ok ? "ok" : "error"}`}
+                    title={r.error_code ?? undefined}
+                  >
+                    {ok ? <IconCheck size={12} /> : <IconX size={12} />}
+                    <span className="mono">{r.tool_name}</span>
+                    {r.error_code ? <span className="guardrail-code">{r.error_code}</span> : null}
+                    {typeof r.latency_ms === "number" ? (
+                      <span className="guardrail-latency tabular">
+                        {Math.round(r.latency_ms)}ms
+                      </span>
+                    ) : null}
+                  </span>
+                );
+              })}
+            </div>
+            <details className="tool-trace">
+              <summary>Inspect raw call summary ({formatCallCount(displayToolRuns.length)})</summary>
+              {displayToolRuns.slice(-10).map((r, idx) => (
+                <div key={r.id ?? `${r.tool_name}-detail-${idx}`} className="tool-trace-item">
                   <strong>{r.tool_name}</strong> ·{" "}
                   <span style={{ color: r.status === "ok" ? "var(--ok)" : "var(--danger)" }}>
                     {r.status}
                   </span>
                   {r.error_code ? ` (${r.error_code})` : ""}
-                  {typeof r.latency_ms === "number" ? ` · ${r.latency_ms}ms` : ""}
+                  {typeof r.latency_ms === "number" ? ` · ${r.latency_ms.toFixed(1)}ms` : ""}
                 </div>
-              </div>
-            ))}
-          </details>
+              ))}
+            </details>
+          </div>
         )}
 
         {error && (
@@ -221,6 +388,8 @@ export function ChatPanel({
             </button>
           </div>
         )}
+
+        <div ref={scrollEndRef} />
       </div>
 
       <div className="chat-prompts">
@@ -238,7 +407,9 @@ export function ChatPanel({
       </div>
 
       <form className="chat-composer" onSubmit={handleSubmit}>
+        {voiceControl}
         <input
+          ref={inputRef}
           className="input"
           value={input}
           onChange={(e) => setInput(e.target.value)}
@@ -246,8 +417,16 @@ export function ChatPanel({
           disabled={busy}
           aria-label="Message Twiggy Genie"
         />
-        <button type="submit" className="btn btn-primary" disabled={busy || !input.trim()}>
-          {busy ? "Thinking…" : "Send"}
+        <button
+          type="submit"
+          className="btn btn-primary composer-send-btn"
+          disabled={busy || !input.trim()}
+          aria-label={busy ? "Waiting for Genie" : "Send message"}
+        >
+          <IconSend size={15} />
+          <span className="composer-send-label">
+            {busy ? formatElapsedSeconds(elapsedSec) : "Send"}
+          </span>
         </button>
       </form>
     </section>
