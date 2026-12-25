@@ -75,6 +75,25 @@ function getToolRunMessage(run: AgentToolRunItem): string | null {
   return typeof msg === "string" && msg.trim() ? msg.trim() : null;
 }
 
+const LIVE_TOOL_LABELS: Record<string, { running: string; done: string }> = {
+  search_restaurants: { running: "Searching safe menus…", done: "Menus checked" },
+  get_menu: { running: "Opening restaurant menu…", done: "Menu loaded" },
+  view_cart: { running: "Checking your cart…", done: "Cart checked" },
+  add_to_cart: { running: "Adding safe dish…", done: "Cart updated" },
+  preview_order: { running: "Building live quote…", done: "Quote ready" },
+  place_order: { running: "Placing order…", done: "Order placed" },
+  track_order: { running: "Checking order status…", done: "Status checked" },
+  cancel_order: { running: "Cancelling order…", done: "Cancelled" },
+};
+
+function getLiveToolLabel(toolName: string, status: "running" | "ok" | "error"): string {
+  const entry = LIVE_TOOL_LABELS[toolName];
+  if (!entry) return toolName;
+  if (status === "running") return entry.running;
+  if (status === "error") return `${toolName} blocked`;
+  return entry.done;
+}
+
 export function ChatPanel({
   token,
   profile,
@@ -119,6 +138,8 @@ export function ChatPanel({
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesBoxRef = useRef<HTMLDivElement | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const lastAnnouncedBucketRef = useRef<number>(-1);
   const lastAnnouncedAssistantIdRef = useRef<string | null>(null);
@@ -213,6 +234,13 @@ export function ChatPanel({
   const trackedEventsCount = trackedOrders.reduce((sum, o) => sum + o.events.length, 0);
 
   useEffect(() => {
+    const box = messagesBoxRef.current;
+    if (box) {
+      const distFromBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
+      if (distFromBottom > 140 && visibleMessages.length > 1) {
+        return;
+      }
+    }
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [
     visibleMessages.length,
@@ -225,9 +253,17 @@ export function ChatPanel({
     liveToolActivity.length,
   ]);
 
+  function handleStopTurn() {
+    if (streamAbortRef.current && !streamAbortRef.current.signal.aborted) {
+      streamAbortRef.current.abort();
+    }
+  }
+
   async function sendText(text: string, fromComposer = false) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
+    const abortCtrl = new AbortController();
+    streamAbortRef.current = abortCtrl;
     setError(null);
     setBusy(true);
     setPendingUserText(trimmed);
@@ -245,49 +281,58 @@ export function ChatPanel({
       }
       let turn;
       try {
-        turn = await api.streamAgentMessage(token, activeSession.session_id, trimmed, {
-          onToolCallStarted: ({ tool_name }) => {
-            setLiveToolActivity((prev) => [
-              ...prev,
-              { key: `${tool_name}-${prev.length}-${Date.now()}`, tool_name, status: "running" },
-            ]);
+        turn = await api.streamAgentMessage(
+          token,
+          activeSession.session_id,
+          trimmed,
+          {
+            onToolCallStarted: ({ tool_name }) => {
+              setLiveToolActivity((prev) => [
+                ...prev,
+                { key: `${tool_name}-${prev.length}-${Date.now()}`, tool_name, status: "running" },
+              ]);
+            },
+            onToolCallCompleted: (run) => {
+              setLiveToolActivity((prev) => {
+                const idx = prev.findIndex(
+                  (item) => item.status === "running" && item.tool_name === run.tool_name,
+                );
+                const nextStatus: "ok" | "error" = run.status === "ok" ? "ok" : "error";
+                if (idx === -1) {
+                  return [
+                    ...prev,
+                    {
+                      key: run.id ?? `${run.tool_name}-${prev.length}`,
+                      tool_name: run.tool_name,
+                      status: nextStatus,
+                      error_code: run.error_code,
+                      latency_ms: run.latency_ms,
+                    },
+                  ];
+                }
+                const copy = [...prev];
+                copy[idx] = {
+                  ...copy[idx],
+                  status: nextStatus,
+                  error_code: run.error_code,
+                  latency_ms: run.latency_ms,
+                };
+                return copy;
+              });
+            },
+            onReplyDelta: (delta) => {
+              setStreamingReply((prev) => prev + delta);
+            },
+            onReplyReset: () => {
+              setStreamingReply("");
+            },
           },
-          onToolCallCompleted: (run) => {
-            setLiveToolActivity((prev) => {
-              const idx = prev.findIndex(
-                (item) => item.status === "running" && item.tool_name === run.tool_name,
-              );
-              const nextStatus: "ok" | "error" = run.status === "ok" ? "ok" : "error";
-              if (idx === -1) {
-                return [
-                  ...prev,
-                  {
-                    key: run.id ?? `${run.tool_name}-${prev.length}`,
-                    tool_name: run.tool_name,
-                    status: nextStatus,
-                    error_code: run.error_code,
-                    latency_ms: run.latency_ms,
-                  },
-                ];
-              }
-              const copy = [...prev];
-              copy[idx] = {
-                ...copy[idx],
-                status: nextStatus,
-                error_code: run.error_code,
-                latency_ms: run.latency_ms,
-              };
-              return copy;
-            });
-          },
-          onReplyDelta: (delta) => {
-            setStreamingReply((prev) => prev + delta);
-          },
-          onReplyReset: () => {
-            setStreamingReply("");
-          },
-        });
+          abortCtrl.signal,
+        );
       } catch (streamErr) {
+        if (abortCtrl.signal.aborted) {
+          throw streamErr;
+        }
         if (
           streamErr instanceof ApiError &&
           (streamErr.status === 404 || streamErr.status === 405)
@@ -308,6 +353,10 @@ export function ChatPanel({
         setError(formattedError);
       }
     } catch (err) {
+      if (abortCtrl.signal.aborted) {
+        setInput(trimmed);
+        return;
+      }
       if (fromComposer) {
         setInput(trimmed);
       }
@@ -317,6 +366,7 @@ export function ChatPanel({
           : "Genie is temporarily unavailable. You can still order manually via Menu.",
       );
     } finally {
+      streamAbortRef.current = null;
       setPendingUserText(null);
       setStreamingReply("");
       setLiveToolActivity([]);
@@ -458,7 +508,7 @@ export function ChatPanel({
         {orderAnnouncement}
       </span>
 
-      <div className="chat-messages">
+      <div ref={messagesBoxRef} className="chat-messages">
         {visibleMessages.length === 0 && !pendingUserText && (
           <div className="chat-welcome">
             <div className="chat-welcome-icon">
@@ -533,7 +583,10 @@ export function ChatPanel({
                     ) : (
                       <IconX size={12} />
                     )}
-                    <span className="mono">{item.tool_name}</span>
+                    <span title={item.tool_name}>
+                      {getLiveToolLabel(item.tool_name, item.status)}
+                    </span>
+                    <span className="mono guardrail-raw">{item.tool_name}</span>
                     {item.error_code ? (
                       <span className="guardrail-code">{item.error_code}</span>
                     ) : null}
@@ -865,15 +918,14 @@ export function ChatPanel({
           aria-label="Message Twiggy Genie"
         />
         <button
-          type="submit"
-          className="btn btn-primary composer-send-btn"
-          disabled={busy || !input.trim()}
-          aria-label={busy ? "Waiting for Genie" : "Send message"}
+          type={busy ? "button" : "submit"}
+          className={`btn ${busy ? "btn-stop" : "btn-primary"} composer-send-btn`}
+          disabled={!busy && !input.trim()}
+          onClick={busy ? handleStopTurn : undefined}
+          aria-label={busy ? "Stop response" : "Send message"}
         >
-          <IconSend size={15} />
-          <span className="composer-send-label">
-            {busy ? formatElapsedSeconds(elapsedSec) : "Send"}
-          </span>
+          {busy ? <IconX size={15} /> : <IconSend size={15} />}
+          <span className="composer-send-label">{busy ? "Stop" : "Send"}</span>
         </button>
       </form>
     </section>

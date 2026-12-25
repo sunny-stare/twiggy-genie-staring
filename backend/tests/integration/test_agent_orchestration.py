@@ -543,10 +543,10 @@ def test_compact_search_restaurants_caps_payload_for_llm() -> None:
         ],
     }
     compacted = _compact_tool_result_for_llm("search_restaurants", big)
-    assert len(compacted["restaurants"]) == 8
-    assert compacted["truncated_restaurants"] == 10
-    assert len(compacted["restaurants"][0]["matching_dishes"]) == 5
-    assert compacted["restaurants"][0]["truncated_dishes"] == 15
+    assert len(compacted["restaurants"]) == 5
+    assert compacted["truncated_restaurants"] == 13
+    assert len(compacted["restaurants"][0]["matching_dishes"]) == 3
+    assert compacted["restaurants"][0]["truncated_dishes"] == 17
     assert "metadata_warning" not in compacted["restaurants"][0]["matching_dishes"][0]
 
 

@@ -2883,3 +2883,19 @@ button:disabled {
     display: none;
   }
 }
+
+/* Smooth chat polish: raw tool micro-label + Stop turn button */
+.guardrail-raw {
+  opacity: 0.7;
+  font-size: 0.65rem;
+}
+
+.btn-stop {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.btn-stop:hover:not(:disabled) {
+  opacity: 0.9;
+}

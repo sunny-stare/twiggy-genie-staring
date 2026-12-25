@@ -274,3 +274,93 @@ async def test_failover_to_gemini_flattens_unsigned_tool_calls() -> None:
     assert any(
         "search_restaurants" in str(m.get("content", "")) for m in captured_fallback_messages
     )
+
+
+def test_build_body_disables_hidden_thinking_for_supported_models() -> None:
+    from app.agent.providers import _build_body
+
+    nv_body = _build_body(
+        _make_config(provider="nvidia", model="nvidia/nemotron-3.5-lightning-30b-a3b"),
+        [{"role": "user", "content": "hi"}],
+        None,
+        None,
+        0.15,
+        1024,
+    )
+    assert nv_body["chat_template_kwargs"] == {"enable_thinking": False}
+
+    gm_body = _build_body(
+        _make_config(provider="gemini", model="gemini-3.5-flash-lite"),
+        [{"role": "user", "content": "hi"}],
+        None,
+        None,
+        0.15,
+        1024,
+    )
+    assert gm_body["reasoning_effort"] == "none"
+
+    disabled_opt = _build_body(
+        ProviderConfig(
+            provider="nvidia",
+            model="nvidia/nemotron-3.5-lightning-30b-a3b",
+            api_key="k",
+            disable_thinking=False,
+        ),
+        [{"role": "user", "content": "hi"}],
+        None,
+        None,
+        0.15,
+        1024,
+    )
+    assert "chat_template_kwargs" not in disabled_opt
+
+
+@pytest.mark.asyncio
+async def test_primary_gemini_flattens_unsigned_tool_history() -> None:
+    captured_primary: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_primary.extend(body["messages"])
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "Preview ready."},
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
+            },
+        )
+
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "veg dosa"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_nv",
+                    "type": "function",
+                    "function": {"name": "search_restaurants", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_nv", "content": '{"restaurants":[]}'},
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_http:
+        resp = await chat_completion_with_fallback(
+            _make_config(provider="gemini", model="gemini-3.5-flash-lite"),
+            _make_config(provider="nvidia", model="nvidia/nemotron-3.5-lightning-30b-a3b"),
+            messages,
+            client=mock_http,
+        )
+
+    assert resp.provider == "gemini"
+    assert all("tool_calls" not in m for m in captured_primary)
+    assert all(m.get("role") != "tool" for m in captured_primary)
+
+

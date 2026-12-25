@@ -123,6 +123,7 @@ class ProviderConfig:
     max_retries: int = 0
     endpoint: str | None = None
     allow_paid_openrouter: bool = False
+    disable_thinking: bool = True
 
     def resolved_endpoint(self) -> str:
         if self.endpoint:
@@ -338,6 +339,13 @@ def _build_body(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if config.disable_thinking:
+        # Disable hidden reasoning chains on fast interactive chat models so turns return
+        # in ~1-3s instead of burning completion budget on reasoning_content.
+        if config.provider == "nvidia" and "nemotron" in config.model.lower():
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        elif config.provider == "gemini" and config.model.startswith("gemini-3"):
+            body["reasoning_effort"] = "none"
     if tools:
         body["tools"] = tools
         if tool_choice is not None:
@@ -514,10 +522,15 @@ async def chat_completion_with_fallback(
     client: httpx.AsyncClient | None = None,
 ) -> LLMResponse:
     """Call primary provider, failing over once to fallback on timeout/429/5xx."""
+    primary_messages = (
+        _flatten_unsigned_tool_history(messages)
+        if primary.provider == "gemini"
+        else messages
+    )
     try:
         return await chat_completion(
             primary,
-            messages,
+            primary_messages,
             tools=tools,
             tool_choice=tool_choice,
             temperature=temperature,
@@ -718,10 +731,15 @@ async def chat_completion_stream_with_fallback(
         if on_delta is not None:
             await on_delta(piece)
 
+    primary_messages = (
+        _flatten_unsigned_tool_history(messages)
+        if primary.provider == "gemini"
+        else messages
+    )
     try:
         return await chat_completion_stream(
             primary,
-            messages,
+            primary_messages,
             tools=tools,
             tool_choice=tool_choice,
             temperature=temperature,
