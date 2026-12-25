@@ -13,6 +13,7 @@ import { CartDrawer } from "../CartDrawer";
 import { ChatPanel } from "../ChatPanel";
 import { OrdersPanel } from "../OrdersPanel";
 import { QuoteModal } from "../QuoteModal";
+import { RecommendationsCard } from "../RecommendationsCard";
 import { ThemeToggle } from "../ThemeToggle";
 
 const BASE_PROFILE: ProfileResponse = {
@@ -1100,5 +1101,88 @@ describe("G1 streaming replies and live tool-call trace", () => {
         }),
       );
     });
+  });
+});
+
+describe("G2 preference memory and time-of-day RecommendationsCard", () => {
+  it("renders usual orders with opt-out toggle and time-of-day picks without auto-adding", async () => {
+    const user = userEvent.setup();
+    const onToggleMemory = vi.fn();
+    const onAddDish = vi.fn().mockResolvedValue(undefined);
+    const onAskGenie = vi.fn();
+    const data = {
+      has_order_history: true,
+      total_past_orders: 2,
+      filtered_out_count: 1,
+      usual_orders: [
+        {
+          dish_id: "D901",
+          dish_name: "Masala Dosa",
+          restaurant_id: "R901",
+          restaurant_name: "Meghana Demo",
+          cuisine: "South Indian",
+          order_count: 2,
+          last_ordered_at: "2026-12-25T10:00:00Z",
+          current_price: 180,
+          eta_minutes: 25,
+          veg_type: "veg",
+          jain_friendly: false,
+          spice_level: 2,
+          allergens: [],
+          prompt_hint: "Your usual from Meghana Demo?",
+        },
+      ],
+      time_bucket: "morning" as const,
+      time_label: "Morning picks (IST)",
+      time_of_day_picks: [
+        {
+          dish_id: "D905",
+          dish_name: "Idli Vada",
+          restaurant_id: "R902",
+          restaurant_name: "Tiffin House",
+          cuisine: "South Indian",
+          current_price: 110,
+          eta_minutes: 20,
+          rating: 4.6,
+          veg_type: "veg",
+          jain_friendly: true,
+          spice_level: 1,
+          allergens: [],
+          time_bucket: "morning" as const,
+          reason: "Morning IST match (idli)",
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <RecommendationsCard
+        data={data}
+        memoryHidden={false}
+        onToggleMemory={onToggleMemory}
+        onAskGenie={onAskGenie}
+        onAddDish={onAddDish}
+      />,
+    );
+
+    expect(screen.getByText("Your usual from Meghana Demo?")).toBeInTheDocument();
+    expect(screen.getByText(/1 past item hidden/i)).toBeInTheDocument();
+    expect(screen.getByText("Morning picks (IST)")).toBeInTheDocument();
+    expect(onAddDish).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /Hide memory/i }));
+    expect(onToggleMemory).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <RecommendationsCard
+        data={data}
+        memoryHidden
+        onToggleMemory={onToggleMemory}
+        onAskGenie={onAskGenie}
+        onAddDish={onAddDish}
+      />,
+    );
+    expect(screen.queryByText("Your usual from Meghana Demo?")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show memory" })).toBeInTheDocument();
+    expect(screen.getByText("Morning picks (IST)")).toBeInTheDocument();
   });
 });

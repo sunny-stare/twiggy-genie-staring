@@ -30,12 +30,14 @@ _YES_PATTERNS = re.compile(
 _EDIT_PATTERNS = re.compile(
     r"\b(but|except|instead|make it|change|add|remove|swap|replace|"
     r"less spicy|more spicy|mild|quantity|qty|another|different|extra|"
-    r"double|triple|two|three|2|3|only|reduce|increase)\b",
+    r"double|triple|two|three|2|3|only|reduce|increase|"
+    r"lekin|magar|badal|badlo|alag|kam|zyada|teen|do plate|do qty|do piece)\b",
     re.IGNORECASE,
 )
 
 _DECLINE_PATTERNS = re.compile(
-    r"\b(no|nope|cancel|stop|wait|don't|dont|do not|nahi|abort|nevermind|never mind|hold on)\b",
+    r"\b(no|nope|cancel|stop|wait|don't|dont|do not|nahi|nahin|mat|ruk|rehne do|"
+    r"abort|nevermind|never mind|hold on)\b",
     re.IGNORECASE,
 )
 
