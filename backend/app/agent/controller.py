@@ -305,12 +305,15 @@ class AgentController:
         db.add(run)
         return {
             "id": run.id,
+            "turn_index": turn_index,
             "tool_name": tool_name,
             "arguments": arguments,
             "status": status,
             "result": result,
             "error_code": error_code,
             "latency_ms": run.latency_ms,
+            "provider": provider,
+            "model": model,
         }
 
     async def run_turn(

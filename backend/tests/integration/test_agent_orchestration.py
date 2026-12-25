@@ -356,8 +356,14 @@ async def test_state_allowlist_blocks_place_order_and_allergen_error_recovers(
     assert res.terminated_reason == "completed"
     assert res.tool_runs[0]["status"] == "blocked"
     assert res.tool_runs[0]["error_code"] == "TOOL_NOT_ALLOWED_IN_STATE"
+    assert res.tool_runs[0]["turn_index"] == res.turn_index
+    assert res.tool_runs[0]["provider"] == "nvidia"
+    assert res.tool_runs[0]["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert res.tool_runs[1]["status"] == "error"
     assert res.tool_runs[1]["error_code"] == "ALLERGEN_CONFLICT"
+    assert res.tool_runs[1]["turn_index"] == res.turn_index
+    assert res.tool_runs[1]["provider"] == "nvidia"
+    assert res.tool_runs[1]["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert db_session.query(Order).filter(Order.user_id == uid).count() == 0
     cart = client.get("/api/cart", headers={"Authorization": f"Bearer {tok}"}).json()
     assert cart["items"] == []
