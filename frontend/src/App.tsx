@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDialogFocus } from "./hooks/useDialogFocus";
+import { useOrderEventStream } from "./hooks/useOrderEventStream";
 import { AuthPanel } from "./components/AuthPanel";
 import { CartDrawer } from "./components/CartDrawer";
 import { ChatPanel, type PrefillPrompt } from "./components/ChatPanel";
@@ -20,7 +21,7 @@ import { ProfileModal } from "./components/ProfileModal";
 import { QuoteModal } from "./components/QuoteModal";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { api, ApiError } from "./lib/api";
-import { reconcileOrderSnapshot } from "./lib/events";
+import { reconcileOrderSnapshot, TERMINAL_ORDER_STATUSES } from "./lib/events";
 import {
   applyResolvedTheme,
   getInitialThemeMode,
@@ -52,6 +53,7 @@ export default function App() {
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
   const [cart, setCart] = useState<CartResponse | null>(null);
   const [orders, setOrders] = useState<OrderResponse[]>([]);
+  const [recentOrderIds, setRecentOrderIds] = useState<string[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [agentSession, setAgentSession] = useState<AgentSessionResponse | null>(null);
   const [preview, setPreview] = useState<PreviewOrderResponse | null>(null);
@@ -99,6 +101,7 @@ export default function App() {
     setProfile(null);
     setCart(null);
     setOrders([]);
+    setRecentOrderIds([]);
     setSelectedOrderId(null);
     setAgentSession(null);
     setPreview(null);
@@ -199,17 +202,72 @@ export default function App() {
   }, []);
 
   const handleOrderPlaced = useCallback(
-    async (order: OrderResponse) => {
+    async (order: OrderResponse, stayInChat = false) => {
       setPreview(null);
       setShowCartSheet(false);
       setShowGenieDrawer(false);
       handleOrderUpdated(order);
+      setRecentOrderIds((prev) => (prev.includes(order.id) ? prev : [order.id, ...prev].slice(0, 4)));
       setSelectedOrderId(order.id);
-      setTab("orders");
+      if (!stayInChat) {
+        setTab("orders");
+      }
       await refreshCart();
     },
     [handleOrderUpdated, refreshCart],
   );
+
+  const handleChatOrderPlaced = useCallback(
+    async (order: OrderResponse) => {
+      await handleOrderPlaced(order, true);
+    },
+    [handleOrderPlaced],
+  );
+
+  const handleViewOrder = useCallback((orderId: string) => {
+    setSelectedOrderId(orderId);
+    setTab("orders");
+  }, []);
+
+  // G3: keep a single owner-scoped SSE order stream alive across ALL tabs (chat, menu, orders).
+  const activeStreamOrder = useMemo(() => {
+    if (orders.length === 0) return null;
+    const selected = orders.find((o) => o.id === selectedOrderId) ?? null;
+    if (selected && !TERMINAL_ORDER_STATUSES.has(selected.status)) {
+      return selected;
+    }
+    return orders.find((o) => !TERMINAL_ORDER_STATUSES.has(o.status)) ?? selected ?? orders[0];
+  }, [orders, selectedOrderId]);
+
+  const orderStreamState = useOrderEventStream({
+    token: token ?? "",
+    order: activeStreamOrder,
+    onOrderUpdated: handleOrderUpdated,
+    onRegisterStreamAbort: registerStreamAbort,
+    enabled: Boolean(token && activeStreamOrder),
+  });
+
+  const trackedChatOrders = useMemo(() => {
+    const lastSessionOrderId =
+      typeof agentSession?.referenced_ids?.last_order_id === "string"
+        ? agentSession.referenced_ids.last_order_id
+        : null;
+    const active = orders.filter((o) => !TERMINAL_ORDER_STATUSES.has(o.status));
+    const recent = orders.filter(
+      (o) =>
+        TERMINAL_ORDER_STATUSES.has(o.status) &&
+        (recentOrderIds.includes(o.id) || o.id === lastSessionOrderId),
+    );
+    const seen = new Set<string>();
+    const combined: OrderResponse[] = [];
+    for (const ord of [...active, ...recent]) {
+      if (seen.has(ord.id)) continue;
+      seen.add(ord.id);
+      combined.push(ord);
+      if (combined.length >= 2) break;
+    }
+    return combined;
+  }, [orders, recentOrderIds, agentSession?.referenced_ids]);
 
   const handleAddDish = useCallback(
     async (dishId: string, replaceRestaurant = false) => {
@@ -432,12 +490,15 @@ export default function App() {
               session={agentSession}
               onSessionChange={handleSessionChange}
               onRefreshCart={refreshCart}
-              onOrderPlaced={handleOrderPlaced}
+              onOrderPlaced={handleChatOrderPlaced}
               onNewSession={handleNewSession}
               onGoToMenu={() => setTab("menu")}
               prefillPrompt={prefillPrompt}
               onPrefillConsumed={clearPrefill}
               resolvedTheme={resolvedTheme}
+              trackedOrders={trackedChatOrders}
+              orderStreamState={orderStreamState}
+              onViewOrder={handleViewOrder}
             />
           )}
 
@@ -462,7 +523,7 @@ export default function App() {
               onReorderDish={handleReorderDish}
               onGoToGenie={() => setTab("chat")}
               onGoToMenu={() => setTab("menu")}
-              onRegisterStreamAbort={registerStreamAbort}
+              streamState={orderStreamState}
             />
           )}
         </div>
@@ -597,11 +658,14 @@ export default function App() {
           onPrefillConsumed={clearPrefill}
           onSessionChange={handleSessionChange}
           onRefreshCart={refreshCart}
-          onOrderPlaced={handleOrderPlaced}
+          onOrderPlaced={handleChatOrderPlaced}
           onNewSession={handleNewSession}
           onGoToMenu={() => setTab("menu")}
           onClose={() => setShowGenieDrawer(false)}
           resolvedTheme={resolvedTheme}
+          trackedOrders={trackedChatOrders}
+          orderStreamState={orderStreamState}
+          onViewOrder={handleViewOrder}
         />
       )}
 

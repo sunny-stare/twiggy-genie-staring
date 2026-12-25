@@ -2336,3 +2336,85 @@ button:disabled {
     display: none;
   }
 }
+
+/* G3: Live order tracking card pushed directly into Genie chat timeline */
+.chat-order-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.chat-order-card.cancelled {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+
+.chat-order-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+}
+
+.chat-order-id {
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.chat-order-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.chat-order-step {
+  font-size: 0.69rem;
+  font-weight: 600;
+  padding: 0.16rem 0.48rem;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+}
+
+.chat-order-step.done {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.chat-order-step.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.chat-order-events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.chat-order-event {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+.chat-order-event-msg {
+  min-width: 0;
+}
+
+.chat-order-meta {
+  font-size: 0.78rem;
+}

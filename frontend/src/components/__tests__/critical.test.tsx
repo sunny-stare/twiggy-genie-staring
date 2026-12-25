@@ -840,3 +840,144 @@ describe("Modal focus management", () => {
     trigger.remove();
   });
 });
+
+describe("G3 live order tracking inside ChatPanel", () => {
+  it("renders live order card, pushes status transition announcement, and opens order details", async () => {
+    const user = userEvent.setup();
+    const onViewOrder = vi.fn();
+    const emptySession: AgentSessionResponse = {
+      session_id: "ags_g3",
+      state: "ORDER_PLACED",
+      turn_count: 1,
+      pending_confirmation_id: null,
+      active_restrictions: {},
+      referenced_ids: { last_order_id: BASE_ORDER.id },
+      messages: [],
+      tool_runs: [],
+    };
+
+    const { rerender } = render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={emptySession}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+        trackedOrders={[BASE_ORDER]}
+        orderStreamState="live"
+        onViewOrder={onViewOrder}
+      />,
+    );
+
+    expect(
+      screen.getByRole("region", { name: "Live order update for Sweet Corner 85" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Live")).toBeInTheDocument();
+    expect(screen.getByText("Order placed")).toBeInTheDocument();
+
+    const acceptedOrder: OrderResponse = {
+      ...BASE_ORDER,
+      status: "ACCEPTED",
+      version: 2,
+      events: [
+        ...BASE_ORDER.events,
+        {
+          id: "ev_2",
+          seq: 2,
+          event_type: "status",
+          status: "ACCEPTED",
+          message: "Restaurant accepted your order",
+          created_at: "2026-12-25T10:00:20Z",
+        },
+      ],
+    };
+
+    rerender(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={emptySession}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+        trackedOrders={[acceptedOrder]}
+        orderStreamState="live"
+        onViewOrder={onViewOrder}
+      />,
+    );
+
+    expect(screen.getByText("Restaurant accepted your order")).toBeInTheDocument();
+    await waitFor(() => {
+      const text = screen.getAllByRole("status").map((el) => el.textContent).join(" ");
+      expect(text).toContain("Order update for Sweet Corner 85: Accepted.");
+    });
+
+    await user.click(screen.getByRole("button", { name: "View details" }));
+    expect(onViewOrder).toHaveBeenCalledWith(BASE_ORDER.id);
+  });
+
+  it("shows terminal Cancelled state cleanly without step pills", () => {
+    const cancelledOrder: OrderResponse = {
+      ...BASE_ORDER,
+      status: "CANCELLED",
+      version: 2,
+      can_cancel: false,
+      events: [
+        ...BASE_ORDER.events,
+        {
+          id: "ev_2",
+          seq: 2,
+          event_type: "status",
+          status: "CANCELLED",
+          message: "Cancelled by user",
+          created_at: "2026-12-25T10:00:10Z",
+        },
+      ],
+    };
+
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={null}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+        trackedOrders={[cancelledOrder]}
+        orderStreamState="live"
+      />,
+    );
+
+    expect(screen.getAllByText("Cancelled").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Cancelled by user")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Status:/)).not.toBeInTheDocument();
+  });
+
+  it("skips duplicate SSE subscription inside OrdersPanel when streamState is controlled by parent", () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    render(
+      <OrdersPanel
+        token="tok"
+        orders={[BASE_ORDER]}
+        selectedOrderId={BASE_ORDER.id}
+        onSelectOrder={vi.fn()}
+        onOrderUpdated={vi.fn()}
+        onRefreshOrders={vi.fn().mockResolvedValue(undefined)}
+        onReorderDish={vi.fn().mockResolvedValue(undefined)}
+        onGoToGenie={vi.fn()}
+        onGoToMenu={vi.fn()}
+        streamState="live"
+      />,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.getByText("Live")).toBeInTheDocument();
+    fetchSpy.mockRestore();
+  });
+});

@@ -1,3 +1,4 @@
+import type { OrderStreamState } from "../hooks/useOrderEventStream";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import type { AgentSessionResponse, OrderResponse, ProfileResponse } from "../types/api";
 import type { ResolvedTheme } from "../lib/theme";
@@ -17,6 +18,9 @@ interface GenieDrawerProps {
   onGoToMenu: () => void;
   onClose: () => void;
   resolvedTheme?: ResolvedTheme;
+  trackedOrders?: OrderResponse[];
+  orderStreamState?: OrderStreamState;
+  onViewOrder?: (orderId: string) => void;
 }
 
 export function GenieDrawer({
@@ -32,6 +36,9 @@ export function GenieDrawer({
   onGoToMenu,
   onClose,
   resolvedTheme,
+  trackedOrders,
+  orderStreamState,
+  onViewOrder,
 }: GenieDrawerProps) {
   const drawerRef = useDialogFocus<HTMLDivElement>({
     onEscape: onClose,
@@ -81,6 +88,16 @@ export function GenieDrawer({
             prefillPrompt={prefillPrompt}
             onPrefillConsumed={onPrefillConsumed}
             resolvedTheme={resolvedTheme}
+            trackedOrders={trackedOrders}
+            orderStreamState={orderStreamState}
+            onViewOrder={
+              onViewOrder
+                ? (orderId) => {
+                    onClose();
+                    onViewOrder(orderId);
+                  }
+                : undefined
+            }
             compact
           />
         </div>
