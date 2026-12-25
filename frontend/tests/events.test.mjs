@@ -8,19 +8,33 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const entry = join(here, "..", "src", "lib", "events.ts");
+const eventsEntry = join(here, "..", "src", "lib", "events.ts");
+const formatEntry = join(here, "..", "src", "lib", "format.ts");
 const outDir = mkdtempSync(join(tmpdir(), "twiggy-fe-test-"));
-const outFile = join(outDir, "events.mjs");
+const eventsOut = join(outDir, "events.mjs");
+const formatOut = join(outDir, "format.mjs");
 
-await build({
-  entryPoints: [entry],
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  outfile: outFile,
-});
+await Promise.all([
+  build({
+    entryPoints: [eventsEntry],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: eventsOut,
+  }),
+  build({
+    entryPoints: [formatEntry],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    outfile: formatOut,
+  }),
+]);
 
-const mod = await import(pathToFileURL(outFile).href);
+const [mod, fmt] = await Promise.all([
+  import(pathToFileURL(eventsOut).href),
+  import(pathToFileURL(formatOut).href),
+]);
 const {
   formatAgentError,
   formatINR,
@@ -29,6 +43,16 @@ const {
   parseSseChunk,
   reconcileOrderSnapshot,
 } = mod;
+const {
+  buildConstraintSummary,
+  formatCallCount,
+  formatElapsedSeconds,
+  formatEtaLabel,
+  formatSpice,
+  humanizeAllergen,
+  humanizeBlockCode,
+  humanizeDiet,
+} = fmt;
 
 test("mergeOrderEvents deduplicates replayed events by seq and keeps ascending order", () => {
   const e1 = { id: "a", seq: 1, event_type: "status", status: "PLACED", message: "Placed", created_at: "2026-12-23T00:00:00Z" };
@@ -102,6 +126,27 @@ test("formatAgentError safely formats structured provider error objects", () => 
   assert.equal(
     formatAgentError({ error_kind: "rate_limit" }),
     "Assistant unavailable (rate_limit).",
+  );
+});
+
+test("format helpers humanize codes, allergens, counts, elapsed time, and constraints", () => {
+  assert.equal(humanizeDiet("veg"), "Vegetarian");
+  assert.equal(humanizeDiet("jain"), "Jain");
+  assert.equal(humanizeAllergen("tree_nut"), "Tree Nut");
+  assert.equal(humanizeAllergen("peanut"), "Peanut");
+  assert.equal(humanizeBlockCode("INELIGIBLE_DIET"), "Diet excluded");
+  assert.equal(humanizeBlockCode("ALLERGEN_UNKNOWN"), "Allergen unverified");
+  assert.equal(humanizeBlockCode(null), "Blocked");
+  assert.equal(formatSpice(2), "Spice 2/5");
+  assert.equal(formatCallCount(1), "1 call");
+  assert.equal(formatCallCount(3), "3 calls");
+  assert.equal(formatEtaLabel(22, true), "~22 min (est.)");
+  assert.equal(formatEtaLabel(null), "ETA unavailable");
+  assert.equal(formatElapsedSeconds(0), "0s");
+  assert.equal(formatElapsedSeconds(65), "1m 05s");
+  assert.equal(
+    buildConstraintSummary({ diet: "veg", allergens: ["peanut", "tree_nut"], budget: 500, city: "Bengaluru" }),
+    "veg · no peanut · no tree nut · cap ₹500 · Bengaluru",
   );
 });
 

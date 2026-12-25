@@ -2,7 +2,17 @@ import { useCallback, useEffect, useState } from "react";
 import { AuthPanel } from "./components/AuthPanel";
 import { CartDrawer } from "./components/CartDrawer";
 import { ChatPanel } from "./components/ChatPanel";
+import { ConstraintStrip } from "./components/ConstraintStrip";
 import { DiscoveryPanel } from "./components/DiscoveryPanel";
+import {
+  BrandMark,
+  IconBag,
+  IconCompass,
+  IconLogOut,
+  IconReceipt,
+  IconSparkles,
+  IconX,
+} from "./components/Icons";
 import { OrdersPanel } from "./components/OrdersPanel";
 import { ProfileModal } from "./components/ProfileModal";
 import { QuoteModal } from "./components/QuoteModal";
@@ -37,6 +47,7 @@ export default function App() {
   const [preview, setPreview] = useState<PreviewOrderResponse | null>(null);
   const [tab, setTab] = useState<Tab>("chat");
   const [showProfile, setShowProfile] = useState(false);
+  const [showCartSheet, setShowCartSheet] = useState(false);
   const [hydrating, setHydrating] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -55,6 +66,7 @@ export default function App() {
     setSelectedOrderId(null);
     setAgentSession(null);
     setPreview(null);
+    setShowCartSheet(false);
   }, []);
 
   const hydrateAll = useCallback(
@@ -103,6 +115,15 @@ export default function App() {
     }
   }, [token, hydrateAll]);
 
+  useEffect(() => {
+    if (!showCartSheet) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setShowCartSheet(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showCartSheet]);
+
   const handleAuthenticated = useCallback(async (newToken: string) => {
     try {
       localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
@@ -148,6 +169,7 @@ export default function App() {
   const handleOrderPlaced = useCallback(
     async (order: OrderResponse) => {
       setPreview(null);
+      setShowCartSheet(false);
       handleOrderUpdated(order);
       setSelectedOrderId(order.id);
       setTab("orders");
@@ -192,6 +214,7 @@ export default function App() {
       const freshCart = await api.getCart(token);
       setCart(freshCart);
       const quote = await api.previewOrder(token, freshCart.version);
+      setShowCartSheet(false);
       setPreview(quote);
     } catch (err) {
       setGlobalError(err instanceof ApiError ? err.message : "Could not create checkout quote.");
@@ -223,24 +246,30 @@ export default function App() {
   if (hydrating || !profile) {
     return (
       <div className="auth-page">
-        <div className="auth-card" style={{ textAlign: "center" }}>
-          <h2 style={{ margin: 0 }}>Loading Twiggy Genie…</h2>
+        <div className="loading-card" role="status" aria-live="polite">
+          <BrandMark size={44} className="brand-mark-pulse" />
+          <h2 style={{ margin: 0, fontSize: "1.18rem" }}>Loading Twiggy Genie…</h2>
           <p className="muted" style={{ margin: 0 }}>
-            Syncing your authoritative profile, cart, and order history.
+            Syncing your dietary profile, cart, and order history.
           </p>
         </div>
       </div>
     );
   }
 
-  const showCartSidebar = tab !== "orders";
+  const cartCount = cart?.item_count ?? 0;
+  const showDesktopCartRail = tab !== "orders";
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
+
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <span className="brand-mark">T</span>
+            <BrandMark size={30} />
             <span>Twiggy Genie</span>
           </div>
 
@@ -248,47 +277,65 @@ export default function App() {
             <button
               type="button"
               className={`nav-tab ${tab === "chat" ? "active" : ""}`}
+              aria-current={tab === "chat" ? "page" : undefined}
               onClick={() => setTab("chat")}
             >
-              Genie Chat
+              <IconSparkles size={16} />
+              <span>Genie</span>
             </button>
             <button
               type="button"
               className={`nav-tab ${tab === "menu" ? "active" : ""}`}
+              aria-current={tab === "menu" ? "page" : undefined}
               onClick={() => setTab("menu")}
             >
-              Browse Menu
+              <IconCompass size={16} />
+              <span>Menu</span>
             </button>
             <button
               type="button"
               className={`nav-tab ${tab === "orders" ? "active" : ""}`}
+              aria-current={tab === "orders" ? "page" : undefined}
               onClick={() => setTab("orders")}
             >
-              Orders{orders.length > 0 ? ` (${orders.length})` : ""}
+              <IconReceipt size={16} />
+              <span>Orders</span>
+              {orders.length > 0 && <span className="nav-count">{orders.length}</span>}
             </button>
           </nav>
 
           <div className="topbar-actions">
+            {tab === "orders" && (
+              <button
+                type="button"
+                className="icon-btn icon-btn-cart desktop-only"
+                onClick={() => setShowCartSheet(true)}
+                aria-label={`Open cart (${cartCount} items)`}
+              >
+                <IconBag size={16} />
+                <span className="tabular">Cart{cartCount > 0 ? ` (${cartCount})` : ""}</span>
+              </button>
+            )}
             <button
               type="button"
-              className="btn btn-sm"
-              onClick={() => setShowProfile(true)}
-            >
-              {profile.diet} · {profile.city}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
+              className="icon-btn icon-btn-ghost"
               onClick={handleLogout}
+              aria-label="Sign out"
             >
-              Sign out
+              <IconLogOut size={16} />
+              <span className="desktop-only">Sign out</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className={`workspace ${showCartSidebar ? "" : "no-cart"}`}>
-        <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+      <ConstraintStrip profile={profile} onEdit={() => setShowProfile(true)} />
+
+      <main
+        id="main-content"
+        className={`workspace ${showDesktopCartRail ? "" : "no-cart"}`}
+      >
+        <div className="workspace-main">
           {globalError && (
             <div className="banner banner-error" role="alert">
               <span>{globalError}</span>
@@ -337,17 +384,105 @@ export default function App() {
           )}
         </div>
 
-        {showCartSidebar && (
-          <CartDrawer
-            token={token}
-            cart={cart}
-            busy={previewBusy}
-            onRefreshCart={refreshCart}
-            onCartUpdated={setCart}
-            onOpenPreview={handleOpenPreview}
-          />
+        {showDesktopCartRail && (
+          <div className="cart-panel-desktop">
+            <CartDrawer
+              token={token}
+              cart={cart}
+              busy={previewBusy}
+              onRefreshCart={refreshCart}
+              onCartUpdated={setCart}
+              onOpenPreview={handleOpenPreview}
+            />
+          </div>
         )}
       </main>
+
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === "chat" && !showCartSheet ? "active" : ""}`}
+          aria-current={tab === "chat" && !showCartSheet ? "page" : undefined}
+          onClick={() => {
+            setShowCartSheet(false);
+            setTab("chat");
+          }}
+        >
+          <IconSparkles size={20} />
+          <span>Genie</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === "menu" && !showCartSheet ? "active" : ""}`}
+          aria-current={tab === "menu" && !showCartSheet ? "page" : undefined}
+          onClick={() => {
+            setShowCartSheet(false);
+            setTab("menu");
+          }}
+        >
+          <IconCompass size={20} />
+          <span>Menu</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === "orders" && !showCartSheet ? "active" : ""}`}
+          aria-current={tab === "orders" && !showCartSheet ? "page" : undefined}
+          onClick={() => {
+            setShowCartSheet(false);
+            setTab("orders");
+          }}
+        >
+          <IconReceipt size={20} />
+          <span>Orders</span>
+          {orders.length > 0 && <span className="mobile-nav-badge">{orders.length}</span>}
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${showCartSheet ? "active" : ""}`}
+          onClick={() => setShowCartSheet(true)}
+          aria-label={`Open cart (${cartCount} items)`}
+        >
+          <IconBag size={20} />
+          <span>Cart</span>
+          {cartCount > 0 && <span className="mobile-nav-badge">{cartCount}</span>}
+        </button>
+      </nav>
+
+      {showCartSheet && (
+        <div
+          className="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Your cart"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowCartSheet(false);
+          }}
+        >
+          <div className="drawer-sheet">
+            <div className="drawer-header">
+              <h2>Your cart</h2>
+              <button
+                type="button"
+                className="icon-btn icon-btn-ghost"
+                onClick={() => setShowCartSheet(false)}
+                aria-label="Close cart"
+              >
+                <IconX size={18} />
+              </button>
+            </div>
+            <div className="drawer-body">
+              <CartDrawer
+                token={token}
+                cart={cart}
+                busy={previewBusy}
+                onRefreshCart={refreshCart}
+                onCartUpdated={setCart}
+                onOpenPreview={handleOpenPreview}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {showProfile && (
         <ProfileModal
