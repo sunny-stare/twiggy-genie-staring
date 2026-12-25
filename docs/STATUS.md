@@ -79,35 +79,29 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 |---|---|---|---|
 | **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
 | **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Signed off (`10/10` gate + `E1.1` hardening closed; `P2`/`P3` carried forward)** |
-| **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | **In progress (`E2.1` + `E2.2` complete)** |
-| **E3** | Release Certification & Submission | Validate final candidate, update docs, and submit (strict feature freeze). | Pending |
+| **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | **Core `E2` Verified (`v19` `d42069a`; `G1`–`G3` + `E2.4` + `E2.6a` live)** |
+| **E3** | Release Certification & Submission | Validate final candidate, update docs, and submit (strict feature freeze). | Ready to start (after optional `E2.6b` Voice decision + full 40-case `E3.3`) |
 
 ### `E2` Stage Matrix — AI Intelligence & Bonus Features
 
 | Stage | Status | Work / Evidence |
 |---|---|---|
-| E2.1 | Verified (updated with `G1`–`G3` audit) | Recovered exact `G1`–`G3` wording + 4 official bonuses in [E2_1_SCOPE_AND_RUBRIC.md](E2_1_SCOPE_AND_RUBRIC.md). Code audit corrected `G1` and `G3` from assumed-complete to **PARTIAL**: `POST /api/agent/sessions/{id}/messages` is blocking JSON (zero streaming in `providers.py`/`api/agent.py`), and `GET /api/orders/{id}/stream` only mounts inside `OrdersPanel` (unmounted on Genie tab). Master plan updated to **v2.0** (`Twiggy_Genie_Master_Enhancement_Production_Plan.md`), removing obsolete pre-`E1` drafts and locking actual installed tech stack. |
-| E2.2 | Verified | Frozen `v17` baseline in [E2_2_BASELINE_EVAL.md](E2_2_BASELINE_EVAL.md) (no agent/policy edits). Local 40-case (`full_20261225T192057Z_6e6288`, `22ee27f`, SQLite, cap=6): `39/40` PASS, `1` false mutation (`#4` `"something nice"`), `15` mutated (`14` valid), `8` previews, `0` orders, `loop_detected: 3`, `max_tool_calls_exceeded: 1`, `mean_mcp_calls: 2.25`, `mean_latency: 25.5s`. Live `v17` multi-turn (`e2_2_live_mt_20261225T192044Z`, `57785e5`, Neon PG, cap=8): `6/6` policy checks passed (caught live `nvidia`→`gemini` failover + `D0251`→`D0461` mismatch in `mt_05`, allergen-relax copy defect in `mt_06`, turn-vs-profile budget clarity in `mt_04`). |
-| E2.3a | Pending (next) | **`G3` — Live order tracking pushed into chat.** Lift `GET /api/orders/{id}/stream` above tab mount in `App.tsx`, keep logout abort hook, render deduplicated status cards in `ChatPanel`. |
-| E2.3b | Pending | **`G1` — Streaming replies + live tool-call trace.** Probe NVIDIA/Gemini `stream: true` tool deltas; add `POST /api/agent/sessions/{id}/messages/stream` SSE alongside untouched `POST /messages`. |
-| E2.4 | Pending | **`E2-A` + `E2-B`:** Fix `B-01` (`#4`), `B-02` (normalized zero-match stop), `B-03` (`D0251`), `B-04` (no allergen-relax copy), `B-05` (turn vs profile budget), read-only `zeroMatchAlternativesSlot`, align `config.py` tool-call cap → `6`. |
-| E2.5 | Pending | **`G2` — Past-order preference memory** (`"Your usual?"`, current-policy recheck, opt-out/reset, clean empty state for fresh eval users). |
-| E2.6a | Pending | **Hinglish validation/polish + Time-of-day suggestions** (reuse `lib/theme.ts` bucket, read-only, zero external API). |
-| E2.6b | Conditional | **Voice IN+OUT** (`SpeechRecognition` + opt-in `speechSynthesis`), only if `E2.3a`–`E2.6a` green with ≥3h buffer & real mic test. Weather (`P2`) & shared-link Group (`P3`) deferred. |
-| E2.7–E2.9 | Pending | Regressions, gated Lightsail deploy + rollback check, compare vs `v17` baseline, freeze candidate → `E3`. |
+| E2.1 | Verified (`a9be51c`) | Exact `G1`–`G3` wording + 4 official bonuses reconciled in [E2_1_SCOPE_AND_RUBRIC.md](E2_1_SCOPE_AND_RUBRIC.md); master plan streamlined to active **v2.0**. |
+| E2.2 | Verified (`a9be51c`) | Frozen `v17` baseline in [E2_2_BASELINE_EVAL.md](E2_2_BASELINE_EVAL.md): local 40-case `39/40` PASS (`#4` false mutation), live MT `6/6` policy checks (`B-01`–`B-05`). |
+| E2.3a (`G3`) | **Verified (`f22c5aa`, `v18`–`v19`)** | Lifted `GET /api/orders/{id}/stream` into `useOrderEventStream` inside `App.tsx` (single stream across all tabs, preserves logout abort); live status cards pushed directly into `ChatPanel` & `GenieDrawer` (`20/20` Vitest + live `v19` SSE `['snapshot', 'order_event']`). |
+| E2.3b (`G1`) | **Verified (`0c6f4b0`, `v18`–`v19`)** | Added `chat_completion_stream_with_fallback`, `controller.run_turn(..., on_event=...)`, `POST /api/agent/sessions/{id}/messages/stream` (keeping blocking `POST /messages` intact), and live tool chips + streaming reply UI. Live `v18` (`CI` `51849049281`, deploy `51849049139`) verified `turn_started → tool_call_started → tool_call_completed → 7 reply_delta → turn_completed`; live `v19` streamed `11 reply_delta` chunks on `B-01`. |
+| E2.4 (`E2-A`/`E2-B`) | **Verified (`87e5198`, `v19`)** | Fixed `B-01` (deterministic read-only gating on ambiguous requests), `B-02` (normalized zero-match repeat/3-search exhaustion stop), `B-03` (explicit dish-ID prompt hint), `B-04` (never suggest relaxing diet/allergens), `B-05` (turn vs profile budget clarity), read-only `safe_alternatives` + `DiscoveryPanel` cards, unified `config.py` cap `8 → 6`. Targeted live eval `#4,#5,#6,#15,#20,#29,#34,#38`: **`8/8` PASS, `8/8` `completed`, `0` loops/cap hits/violations/false mutations, calls `26 → 8` (`-69%`)**. |
+| E2.5 (`G2`) | **Verified (`d42069a`, `v19`)** | Owner-scoped `GET /api/recommendations` (`services/preferences.py`, `api/preferences.py`), `RecommendationsCard.tsx` (`"Your usual from <Restaurant>?"` + opt-out toggle), read-only `AgentController` memory context, current-policy recheck. `CI` `51850162639` + deploy `51850162543` (`3m 57s`). Live `v19`: fresh empty, post-order `D2114` `"Your usual from Sweet Corner 85?"`, User B isolation `0`, allergy-change recheck tested (`110/110` pytest). |
+| E2.6a (Hinglish + IST) | **Verified (`d42069a`, `v19`)** | Fixed Hinglish `consent.py` edit/decline patterns (`lekin`/`badal`/`do plate`/`ruk`/`mat`/`rehne do`) + unit tests (`test_hinglish_e2_6.py`). IST `morning`/`afternoon`/`night` safe picks live (`bucket=night`, `3` picks). |
+| E2.6b (Voice IN+OUT) | Conditional / Deferred unless requested | `voiceControl` slot ready in `ChatPanel.tsx`; requires owner real mic/speaker test before claiming support. Weather (`P2`) & shared-link Group (`P3`) deferred. |
 
-### Pending Carry-Forward Register (All Known Lacks Pinned to Fix Milestone)
+### Pending Carry-Forward Register (Remaining Items → `E3`)
 
 | Item | Severity | Pinned Milestone |
 |---|---|---|
-| `G3` in-chat SSE order tracking (`OrdersPanel`-only today) | High (`G3`) | `E2.3a` |
-| `G1` streaming replies + live tool-call trace (blocking JSON today) | High (`G1`) | `E2.3b` |
-| `B-01` (`#4` premature `add_to_cart`), `B-02` (reworded zero-match loops), `B-03` (`D0251`), `B-04` (allergen-relax copy), `B-05` (turn vs profile budget), cap `8 → 6` | High (`M4`/`M5`/`M6`) | `E2.4` |
-| `G2` past-order preference memory | Medium (`G2`) | `E2.5` |
-| Hinglish end-to-end tests + time-of-day suggestions | Low (bonus) | `E2.6a` |
-| Voice IN+OUT (conditional) | Optional | `E2.6b` |
+| Decide optional `E2.6b` Voice IN+OUT (only if real mic test available) | Optional | Decision before `E3` freeze |
 | Live organizer portal brief, `+30` split, form fields & cutoff timezone | Submission | `E3.1` |
-| Final 40-case eval + external MCP SDK proof + incognito walkthrough | Release | `E3.3`–`E3.6` |
+| Final full 40-case eval on `v19+` frozen candidate + external MCP SDK proof + incognito UI walkthrough | Release | `E3.3`–`E3.6` |
 | Physical NVDA screen-reader pass ([NVDA_CHECKLIST.md](NVDA_CHECKLIST.md), `Pending human run`) | A11y (human) | `E3.6` |
 | Independent clean-clone README reproduction & full Git history secret scan | Compliance | `E3.7`–`E3.8` |
 | Milestone owner interview rehearsals | Human sign-off | `E3.10` |
