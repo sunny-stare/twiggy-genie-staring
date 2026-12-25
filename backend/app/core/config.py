@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     dataset_dir: str = "./data/raw/twiggy_genie_v1"
 
     mcp_path: str = "/mcp"
+    mcp_internal_url: str = ""
     mcp_max_tool_calls_per_turn: int = 8
 
     # M3.1 LLM provider settings (primary + optional fallback)
