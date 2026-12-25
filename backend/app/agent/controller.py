@@ -51,6 +51,7 @@ from app.models.identity import User
 from app.services import cart as cart_svc
 from app.services import checkout as checkout_svc
 from app.services import identity as identity_svc
+from app.services import preferences as pref_svc
 
 SYSTEM_PROMPT = """You are Twiggy Genie, a food ordering assistant for 6 Indian cities.
 You can ONLY inspect and modify commerce state via the provided MCP tools.
@@ -274,6 +275,7 @@ class AgentController:
         *,
         explicit_dish_ids: list[str] | None = None,
         ambiguous_turn: bool = False,
+        memory_summary: list[dict[str, str | int]] | None = None,
     ) -> list[dict[str, Any]]:
         restrictions = _safe_json_loads(session.active_restrictions_json)
         refs = _safe_json_loads(session.referenced_ids_json)
@@ -283,6 +285,11 @@ class AgentController:
             f"Referenced IDs: {json.dumps(refs)}. "
             f"Pending confirmation: {session.pending_confirmation_id or 'none'}."
         )
+        if memory_summary:
+            context_note += (
+                f" Past-order memory (read-only soft preference; never auto-add): "
+                f"{json.dumps(memory_summary)}."
+            )
         if explicit_dish_ids:
             context_note += (
                 f" Explicit dish ID(s) named by user: {', '.join(explicit_dish_ids)}. "
@@ -654,6 +661,12 @@ class AgentController:
             user_text, has_cart_items=has_cart_items
         )
         explicit_dish_ids = extract_explicit_dish_ids(user_text)
+        memory_summary: list[dict[str, str | int]] = []
+        if owner_user is not None:
+            try:
+                memory_summary = pref_svc.get_prompt_memory_summary(db, owner_user, limit=2)
+            except Exception:
+                memory_summary = []
 
         while True:
             if ambiguous_turn:
@@ -671,6 +684,7 @@ class AgentController:
                 session,
                 explicit_dish_ids=explicit_dish_ids,
                 ambiguous_turn=ambiguous_turn,
+                memory_summary=memory_summary,
             )
             streamed_this_step = False
 

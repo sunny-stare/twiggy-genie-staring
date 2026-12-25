@@ -19,6 +19,7 @@ import {
 import { OrdersPanel } from "./components/OrdersPanel";
 import { ProfileModal } from "./components/ProfileModal";
 import { QuoteModal } from "./components/QuoteModal";
+import { RecommendationsCard } from "./components/RecommendationsCard";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { api, ApiError } from "./lib/api";
 import { reconcileOrderSnapshot, TERMINAL_ORDER_STATUSES } from "./lib/events";
@@ -35,10 +36,12 @@ import type {
   OrderResponse,
   PreviewOrderResponse,
   ProfileResponse,
+  RecommendationsResponse,
 } from "./types/api";
 
 const TOKEN_STORAGE_KEY = "twiggy_genie_token";
 const SESSION_STORAGE_KEY = "twiggy_genie_agent_session";
+const MEMORY_HIDDEN_KEY = "twiggy_genie_memory_hidden";
 
 type Tab = "chat" | "menu" | "orders";
 
@@ -53,6 +56,14 @@ export default function App() {
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
   const [cart, setCart] = useState<CartResponse | null>(null);
   const [orders, setOrders] = useState<OrderResponse[]>([]);
+  const [recommendations, setRecommendations] = useState<RecommendationsResponse | null>(null);
+  const [memoryHidden, setMemoryHidden] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(MEMORY_HIDDEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [recentOrderIds, setRecentOrderIds] = useState<string[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [agentSession, setAgentSession] = useState<AgentSessionResponse | null>(null);
@@ -94,6 +105,7 @@ export default function App() {
     try {
       localStorage.removeItem(TOKEN_STORAGE_KEY);
       localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem(MEMORY_HIDDEN_KEY);
     } catch {
       // ignore storage failure
     }
@@ -101,6 +113,8 @@ export default function App() {
     setProfile(null);
     setCart(null);
     setOrders([]);
+    setRecommendations(null);
+    setMemoryHidden(false);
     setRecentOrderIds([]);
     setSelectedOrderId(null);
     setAgentSession(null);
@@ -115,14 +129,16 @@ export default function App() {
       setHydrating(true);
       setGlobalError(null);
       try {
-        const [prof, cartData, orderList] = await Promise.all([
+        const [prof, cartData, orderList, recs] = await Promise.all([
           api.getProfile(activeToken),
           api.getCart(activeToken),
           api.listOrders(activeToken),
+          api.getRecommendations(activeToken).catch(() => null),
         ]);
         setProfile(prof);
         setCart(cartData);
         setOrders(orderList);
+        setRecommendations(recs);
         if (orderList.length > 0) {
           setSelectedOrderId((prev) => prev ?? orderList[0].id);
         }
@@ -201,6 +217,28 @@ export default function App() {
     });
   }, []);
 
+  const refreshRecommendations = useCallback(async () => {
+    if (!token) return;
+    try {
+      const next = await api.getRecommendations(token);
+      setRecommendations(next);
+    } catch {
+      // non-blocking
+    }
+  }, [token]);
+
+  const handleToggleMemory = useCallback(() => {
+    setMemoryHidden((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(MEMORY_HIDDEN_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
   const handleOrderPlaced = useCallback(
     async (order: OrderResponse, stayInChat = false) => {
       setPreview(null);
@@ -212,9 +250,9 @@ export default function App() {
       if (!stayInChat) {
         setTab("orders");
       }
-      await refreshCart();
+      await Promise.all([refreshCart(), refreshRecommendations()]);
     },
-    [handleOrderUpdated, refreshCart],
+    [handleOrderUpdated, refreshCart, refreshRecommendations],
   );
 
   const handleChatOrderPlaced = useCallback(
@@ -509,6 +547,15 @@ export default function App() {
               cart={cart}
               onAddDish={handleAddDish}
               onAskGenie={handleAskGenie}
+              recommendationsSlot={
+                <RecommendationsCard
+                  data={recommendations}
+                  memoryHidden={memoryHidden}
+                  onToggleMemory={handleToggleMemory}
+                  onAskGenie={handleAskGenie}
+                  onAddDish={handleAddDish}
+                />
+              }
             />
           )}
 
@@ -676,7 +723,7 @@ export default function App() {
           onClose={() => setShowProfile(false)}
           onSaved={async (updated) => {
             setProfile(updated);
-            await refreshCart();
+            await Promise.all([refreshCart(), refreshRecommendations()]);
           }}
         />
       )}

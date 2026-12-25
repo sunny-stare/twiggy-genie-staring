@@ -13,6 +13,7 @@ import type {
   PreviewOrderResponse,
   ProfileResponse,
   ProfileUpdateRequest,
+  RecommendationsResponse,
   SearchRestaurantsResponse,
   SignupRequest,
 } from "../types/api";
@@ -223,6 +224,9 @@ export const api = {
         idempotency_key: idempotencyKey,
       }),
     });
+  },
+  getRecommendations(token: string, limit = 3): Promise<RecommendationsResponse> {
+    return request<RecommendationsResponse>(`/api/recommendations?limit=${limit}`, token);
   },
   listOrders(token: string): Promise<OrderResponse[]> {
     return request<OrderResponse[]>("/api/orders", token);

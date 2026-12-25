@@ -106,6 +106,52 @@ export interface SearchRestaurantsResponse {
   relaxed_filters?: string[];
 }
 
+export type TimeBucket = "morning" | "afternoon" | "night";
+
+export interface UsualOrderSuggestion {
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  order_count: number;
+  last_ordered_at: string;
+  current_price: number;
+  eta_minutes: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  prompt_hint: string;
+}
+
+export interface TimeOfDaySuggestion {
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  current_price: number;
+  eta_minutes: number;
+  rating: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  time_bucket: TimeBucket;
+  reason: string;
+}
+
+export interface RecommendationsResponse {
+  has_order_history: boolean;
+  total_past_orders: number;
+  filtered_out_count: number;
+  usual_orders: UsualOrderSuggestion[];
+  time_bucket: TimeBucket;
+  time_label: string;
+  time_of_day_picks: TimeOfDaySuggestion[];
+}
+
 export interface RestaurantInfo {
   id: string;
   name: string;
