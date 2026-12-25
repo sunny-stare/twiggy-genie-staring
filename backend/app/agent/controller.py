@@ -730,6 +730,13 @@ class AgentController:
             else:
                 turn_allowed = allowed_tools_for_state(session.state)
                 filtered_schemas = filter_tool_schemas_for_state(all_schemas, session.state)
+            if not turn_consent_granted:
+                filtered_schemas = [
+                    s
+                    for s in filtered_schemas
+                    if isinstance(s.get("function"), dict)
+                    and s["function"].get("name") != "place_order"
+                ]
             messages = self._build_llm_messages(
                 session,
                 explicit_dish_ids=explicit_dish_ids,

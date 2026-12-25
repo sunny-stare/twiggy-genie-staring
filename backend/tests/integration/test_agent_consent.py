@@ -391,3 +391,60 @@ async def test_stale_preview_rejected_on_approve_endpoint_after_external_edit(
     assert stale.status_code == 409
     assert stale.json()["detail"]["code"] == "STALE_PREVIEW"
     assert db_session.query(Order).filter(Order.user_id == uid).count() == 0
+
+
+async def test_place_order_schema_hidden_until_turn_consent_granted(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_consent_fixture(db_session)
+    tok, uid = _signup(client, email="schemagate@example.com")
+    user = db_session.get(User, uid)
+    assert user is not None
+
+    assert (
+        client.post(
+            "/api/cart/items",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"dish_id": "D0251", "quantity": 1},
+        ).status_code
+        == 200
+    )
+    session = create_session(db_session, user)
+    mcp = _TestClientMCPAdapter(client, tok)
+
+    seen_t1_tools: list[list[str]] = []
+    p_step = 0
+
+    async def preview_llm(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        nonlocal p_step
+        p_step += 1
+        names = [t["function"]["name"] for t in (tools or [])]
+        seen_t1_tools.append(names)
+        if p_step == 1:
+            return _llm_msg(
+                tool_calls=[
+                    ToolCall(id="v", name="view_cart", raw_arguments="{}", arguments={}),
+                    ToolCall(id="p", name="preview_order", raw_arguments="{}", arguments={}),
+                ]
+            )
+        return _llm_msg(content="Preview ready.")
+
+    t1 = await AgentController(llm_fn=preview_llm).run_turn(db_session, session, mcp, "Preview")
+    assert t1.state == "PREVIEW_PENDING"
+    assert len(seen_t1_tools) == 2
+    assert "place_order" not in seen_t1_tools[0]
+    assert "place_order" not in seen_t1_tools[1]
+
+    seen_t2_tools: list[str] = []
+
+    async def approve_llm(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        seen_t2_tools.extend(t["function"]["name"] for t in (tools or []))
+        return _llm_msg(content="Ready to place.")
+
+    await AgentController(llm_fn=approve_llm).run_turn(db_session, session, mcp, "Yes")
+    assert "place_order" in seen_t2_tools
+
