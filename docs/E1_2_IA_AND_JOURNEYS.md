@@ -14,7 +14,7 @@ Replaces the current tab-siloed shell (`App.tsx`) where `Browse Menu` and `Order
 
 | Viewport | Top Bar | Persistent Constraint Strip | Primary Workspace | Genie Access | Cart Access | Mobile Bottom Nav |
 |---|---|---|---|---|---|---|
-| **Desktop (`>= 1200px`)** | Single row `56px`: Brand mark + `Genie` / `Menu` / `Orders` nav + Profile/Sign-out | Slim `36px` bar: `Diet · Excluded allergens · Cap ₹X · City` (click opens `ProfileModal`) | On `Genie`: chat stream + docked `340px` Cart rail. On `Menu` / `Orders`: full view + docked toggleable `360px` Genie mini-rail | Always visible on `Genie`; one-click docked rail or contextual `Ask Genie` on `Menu` / `Orders` | Docked `340px` rail on `Genie`/`Menu`; header pill badge opens slide-over on `Orders` | Hidden |
+| **Desktop (`>= 1200px`)** | Single row `56px`: Brand mark + `Genie` / `Menu` / `Orders` nav + Profile/Sign-out | Slim `36px` bar: `Diet · Excluded allergens · Cap ₹X · City` (click opens `ProfileModal`) | On `Genie`: chat stream + docked `340px` Cart rail. On `Menu` / `Orders`: full-width primary pane (keeps 3-col dish grid unobstructed) + slide-over `440px` `GenieDrawer` | Always visible on `Genie`; one-click `Ask Genie` button or contextual dish/restaurant `Ask Genie` opens `GenieDrawer` | Docked `340px` rail on `Genie`/`Menu`; header pill badge opens slide-over on `Orders` | Hidden |
 | **Compact Desktop / Tablet (`768–1199px`)** | Single row `56px`: Brand + nav + Cart badge + Profile | Slim `36px` scrollable strip | Single focused primary pane | Slide-over Genie drawer via top button or `Ask Genie` CTA | Slide-over Cart drawer via top Cart badge | Hidden |
 | **Mobile (`< 768px`, tested `390×844`)** | Single row `52px`: Brand mark + Profile pill + Sign out icon | Slim horizontally scrollable strip (`32px`) | `calc(100dvh - 52px - 32px - 60px)` safe height — prevents composer clipping | Bottom nav tab `Genie` + contextual `Ask Genie` jumps straight to prefilled chat | Bottom nav tab `Cart (N)` opens full-height Cart sheet | Sticky bottom bar (`56px + env(safe-area-inset-bottom)`): `Genie` · `Menu` · `Orders` · `Cart` |
 
@@ -105,7 +105,7 @@ Zero REST endpoints removed; zero MCP tool names modified.
 | Checkout preview & high-value approve & place | `POST /api/orders/preview`, `/confirmations/{id}/approve`, `POST /api/orders` | `QuoteModal` & Genie inline approval card |
 | Order list / detail / cancel / SSE stream | `GET /api/orders*`, `POST /api/orders/{id}/cancel`, `GET /api/orders/{id}/stream` | `OrdersPanel` |
 | Agent session create / load / turn / approve | `POST/GET /api/agent/sessions*`, `/messages`, `/approve` | `ChatPanel` (primary view + contextual drawer/rail) |
-| All 8 MCP tools | `search_restaurants`, `get_menu`, `add_to_cart`, `update_cart_item`, `remove_cart_item`, `swap_cart_item`, `preview_order`, `cancel_order` | Invoked by backend Genie, surfaced live via real `tool_runs` chips |
+| All 8 MCP tools | `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order` | Invoked by backend Genie, surfaced live via real `tool_runs` chips (cart update/remove/swap remain REST `/api/cart/items*` routes) |
 
 ---
 
