@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { IconAlert, IconX } from "./Icons";
 
 interface ConfirmDialogProps {
@@ -23,17 +24,11 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    cancelBtnRef.current?.focus();
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) {
-        onCancel();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, onCancel]);
+  const dialogRef = useDialogFocus<HTMLDivElement>({
+    disabled: busy,
+    onEscape: onCancel,
+    initialFocusRef: cancelBtnRef,
+  });
 
   return (
     <div
@@ -46,7 +41,7 @@ export function ConfirmDialog({
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
     >
-      <div className="modal modal-compact">
+      <div ref={dialogRef} className="modal modal-compact">
         <div className="modal-header">
           <div className="row" style={{ gap: "0.5rem" }}>
             <span className={`dialog-icon ${danger ? "dialog-icon-danger" : ""}`}>

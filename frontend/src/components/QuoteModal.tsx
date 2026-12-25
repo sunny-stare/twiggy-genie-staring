@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { api, ApiError } from "../lib/api";
 import { formatINR, isStaleConfirmationCode } from "../lib/events";
 import { formatEtaLabel, humanizeAllergen, humanizeDiet } from "../lib/format";
@@ -25,14 +26,10 @@ export function QuoteModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isStale, setIsStale] = useState(false);
-
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, onClose]);
+  const dialogRef = useDialogFocus<HTMLDivElement>({
+    disabled: busy,
+    onEscape: onClose,
+  });
 
   async function handleApproveHighValue() {
     setBusy(true);
@@ -95,7 +92,7 @@ export function QuoteModal({
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
-      <div className="modal">
+      <div ref={dialogRef} className="modal">
         <div className="modal-header">
           <div className="row" style={{ gap: "0.45rem" }}>
             <IconShield size={18} className="text-accent" />

@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { api, ApiError } from "../lib/api";
 import { ALLERGEN_OPTIONS, CITY_OPTIONS, DIET_OPTIONS } from "../lib/events";
 import type { DietType, ProfileResponse } from "../types/api";
@@ -19,14 +20,10 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
   const [budget, setBudget] = useState(profile.budget !== null ? String(profile.budget) : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, onClose]);
+  const dialogRef = useDialogFocus<HTMLDivElement>({
+    disabled: busy,
+    onEscape: onClose,
+  });
 
   function toggleAllergen(value: string) {
     setAllergens((prev) =>
@@ -81,7 +78,7 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
-      <div className="modal">
+      <div ref={dialogRef} className="modal">
         <div className="modal-header">
           <div className="row" style={{ gap: "0.45rem" }}>
             <IconShield size={18} className="text-accent" />

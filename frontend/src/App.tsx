@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useDialogFocus } from "./hooks/useDialogFocus";
 import { AuthPanel } from "./components/AuthPanel";
 import { CartDrawer } from "./components/CartDrawer";
 import { ChatPanel, type PrefillPrompt } from "./components/ChatPanel";
@@ -62,6 +63,15 @@ export default function App() {
   const [hydrating, setHydrating] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const activeStreamAbortRef = useRef<(() => void) | null>(null);
+  const registerStreamAbort = useCallback((abortFn: (() => void) | null) => {
+    activeStreamAbortRef.current = abortFn;
+  }, []);
+  const closeCartSheet = useCallback(() => setShowCartSheet(false), []);
+  const cartSheetRef = useDialogFocus<HTMLDivElement>({
+    active: showCartSheet,
+    onEscape: closeCartSheet,
+  });
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getInitialThemeMode());
   const resolvedTheme = resolveTheme(themeMode);
 
@@ -143,15 +153,6 @@ export default function App() {
     }
   }, [token, hydrateAll]);
 
-  useEffect(() => {
-    if (!showCartSheet) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setShowCartSheet(false);
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showCartSheet]);
-
   const handleAuthenticated = useCallback(async (newToken: string) => {
     try {
       localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
@@ -162,6 +163,9 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(async () => {
+    // Abort active SSE stream + cancel reconnect timers BEFORE revoking session token.
+    activeStreamAbortRef.current?.();
+    activeStreamAbortRef.current = null;
     if (token) {
       try {
         await api.logout(token);
@@ -458,6 +462,7 @@ export default function App() {
               onReorderDish={handleReorderDish}
               onGoToGenie={() => setTab("chat")}
               onGoToMenu={() => setTab("menu")}
+              onRegisterStreamAbort={registerStreamAbort}
             />
           )}
         </div>
@@ -545,7 +550,7 @@ export default function App() {
             if (e.target === e.currentTarget) setShowCartSheet(false);
           }}
         >
-          <div className="drawer-sheet">
+          <div ref={cartSheetRef} className="drawer-sheet">
             <div className="drawer-header">
               <h2>Your cart</h2>
               <button

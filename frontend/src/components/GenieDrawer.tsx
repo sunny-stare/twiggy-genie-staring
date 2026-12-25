@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import type { AgentSessionResponse, OrderResponse, ProfileResponse } from "../types/api";
 import type { ResolvedTheme } from "../lib/theme";
 import { ChatPanel, type PrefillPrompt } from "./ChatPanel";
@@ -33,13 +33,9 @@ export function GenieDrawer({
   onClose,
   resolvedTheme,
 }: GenieDrawerProps) {
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const drawerRef = useDialogFocus<HTMLDivElement>({
+    onEscape: onClose,
+  });
 
   return (
     <div
@@ -51,7 +47,7 @@ export function GenieDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="drawer-sheet drawer-sheet-genie">
+      <div ref={drawerRef} className="drawer-sheet drawer-sheet-genie">
         <div className="drawer-header">
           <div className="row" style={{ gap: "0.45rem" }}>
             <IconSparkles size={17} className="text-accent" />
