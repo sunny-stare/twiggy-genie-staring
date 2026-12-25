@@ -46,6 +46,11 @@ interface ChatPanelProps {
   voiceControl?: ReactNode;
 }
 
+function getToolRunMessage(run: AgentToolRunItem): string | null {
+  const msg = run.result?.message;
+  return typeof msg === "string" && msg.trim() ? msg.trim() : null;
+}
+
 export function ChatPanel({
   token,
   profile,
@@ -62,21 +67,35 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pendingUserText, setPendingUserText] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const [approving, setApproving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lastToolRuns, setLastToolRuns] = useState<AgentToolRunItem[]>([]);
+  const [lastTurnToolRuns, setLastTurnToolRuns] = useState<AgentToolRunItem[] | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const lastAnnouncedBucketRef = useRef<number>(-1);
 
   useEffect(() => {
     if (!busy) {
       setElapsedSec(0);
+      setLiveAnnouncement("");
+      lastAnnouncedBucketRef.current = -1;
       return;
     }
     const startedAt = Date.now();
+    setLiveAnnouncement("Waiting for Genie response.");
+    lastAnnouncedBucketRef.current = 0;
+
     const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+      const nextElapsed = Math.floor((Date.now() - startedAt) / 1000);
+      setElapsedSec(nextElapsed);
+      const bucket = Math.floor(nextElapsed / 15);
+      if (bucket > lastAnnouncedBucketRef.current) {
+        lastAnnouncedBucketRef.current = bucket;
+        setLiveAnnouncement(`Still waiting for Genie, ${nextElapsed} seconds elapsed.`);
+      }
     }, 1000);
     return () => window.clearInterval(timer);
   }, [busy]);
@@ -92,17 +111,27 @@ export function ChatPanel({
   const visibleMessages = (session?.messages ?? []).filter(
     (m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0,
   );
-  const displayToolRuns = lastToolRuns.length > 0 ? lastToolRuns : session?.tool_runs ?? [];
+
+  // Never fall back to old session tool runs after a turn explicitly ran 0 tools.
+  const isCurrentTurnTrace = lastTurnToolRuns !== null;
+  const displayToolRuns = isCurrentTurnTrace
+    ? lastTurnToolRuns
+    : session?.tool_runs ?? [];
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [visibleMessages.length, busy, session?.pending_confirmation_id]);
+  }, [visibleMessages.length, busy, pendingUserText, session?.pending_confirmation_id]);
 
-  async function sendText(text: string) {
+  async function sendText(text: string, fromComposer = false) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
     setError(null);
     setBusy(true);
+    setPendingUserText(trimmed);
+    setLastTurnToolRuns(null);
+    if (fromComposer) {
+      setInput("");
+    }
     try {
       let activeSession = session;
       if (!activeSession) {
@@ -110,29 +139,40 @@ export function ChatPanel({
         onSessionChange(activeSession);
       }
       const turn = await api.sendAgentMessage(token, activeSession.session_id, trimmed);
-      setLastToolRuns(turn.tool_runs ?? []);
+      setLastTurnToolRuns(turn.tool_runs ?? []);
       const refreshed = await api.getAgentSession(token, activeSession.session_id);
       onSessionChange(refreshed);
-      setInput("");
       await onRefreshCart();
       const formattedError = formatAgentError(turn.error);
       if (formattedError) {
         setError(formattedError);
       }
     } catch (err) {
+      if (fromComposer) {
+        setInput(trimmed);
+      }
       setError(
         err instanceof ApiError
           ? err.message
           : "Genie is temporarily unavailable. You can still order manually via Menu.",
       );
     } finally {
+      setPendingUserText(null);
       setBusy(false);
     }
   }
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    void sendText(input);
+    void sendText(input, true);
+  }
+
+  async function handleNewChat() {
+    setError(null);
+    setInput("");
+    setPendingUserText(null);
+    setLastTurnToolRuns(null);
+    await onNewSession();
   }
 
   async function handleApprovePending() {
@@ -201,6 +241,9 @@ export function ChatPanel({
   });
 
   const activeStateLabel = busy ? "Sending turn…" : session?.state ?? "READY";
+  const needsHighValueStep1 = Boolean(
+    pendingSnap?.high_value_required && !pendingSnap?.first_approval_granted,
+  );
 
   return (
     <section
@@ -225,10 +268,7 @@ export function ChatPanel({
         <button
           type="button"
           className="btn btn-sm"
-          onClick={() => {
-            setLastToolRuns([]);
-            void onNewSession();
-          }}
+          onClick={() => void handleNewChat()}
           disabled={busy}
         >
           <IconPlus size={14} />
@@ -236,8 +276,13 @@ export function ChatPanel({
         </button>
       </div>
 
+      {/* Throttled screen-reader announcement (start + every 15s, never every second) */}
+      <span className="sr-only" role="status" aria-live="polite">
+        {liveAnnouncement}
+      </span>
+
       <div className="chat-messages">
-        {visibleMessages.length === 0 && (
+        {visibleMessages.length === 0 && !pendingUserText && (
           <div className="chat-welcome">
             <div className="chat-welcome-icon">
               <IconSparkles size={20} />
@@ -272,12 +317,16 @@ export function ChatPanel({
           </div>
         ))}
 
+        {pendingUserText && (
+          <div className="msg msg-user msg-pending">{pendingUserText}</div>
+        )}
+
         {busy && (
-          <div className="chat-busy-bubble" role="status" aria-live="polite">
+          <div className="chat-busy-bubble">
             <div className="chat-busy-top">
               <span className="busy-dot" aria-hidden="true" />
               <strong>Waiting for Genie</strong>
-              <span className="busy-timer tabular">
+              <span className="busy-timer tabular" aria-hidden="true">
                 <IconClock size={13} />
                 {formatElapsedSeconds(elapsedSec)}
               </span>
@@ -289,7 +338,7 @@ export function ChatPanel({
           </div>
         )}
 
-        {session?.pending_confirmation_id && pendingSnap && (
+        {!busy && session?.pending_confirmation_id && pendingSnap && (
           <div className="approval-card" role="region" aria-label="Pending checkout approval">
             <div className="between">
               <div className="row" style={{ gap: "0.4rem" }}>
@@ -314,11 +363,19 @@ export function ChatPanel({
               </span>
               <span className="muted mono">{session.pending_confirmation_id}</span>
             </div>
-            {pendingSnap.high_value_required && !pendingSnap.first_approval_granted && (
-              <p className="muted" style={{ margin: 0 }}>
-                Total exceeds ₹2,000. Two-step explicit approval is required before placing this
-                order.
-              </p>
+            {pendingSnap.high_value_required && (
+              <div className="hv-gate">
+                <div className={`hv-step ${pendingSnap.first_approval_granted ? "done" : "active"}`}>
+                  <span className="hv-step-num">
+                    {pendingSnap.first_approval_granted ? <IconCheck size={12} /> : "1"}
+                  </span>
+                  <span>Approve high-value total (&gt; ₹2,000)</span>
+                </div>
+                <div className={`hv-step ${pendingSnap.first_approval_granted ? "active" : ""}`}>
+                  <span className="hv-step-num">2</span>
+                  <span>Confirm &amp; place order</span>
+                </div>
+              </div>
             )}
             <button
               type="button"
@@ -328,29 +385,31 @@ export function ChatPanel({
             >
               {approving
                 ? "Processing approval…"
-                : pendingSnap.high_value_required && !pendingSnap.first_approval_granted
+                : needsHighValueStep1
                   ? "Step 1: Approve high-value order (> ₹2,000)"
                   : "Approve & place order"}
             </button>
           </div>
         )}
 
-        {displayToolRuns.length > 0 && (
+        {!busy && displayToolRuns.length > 0 && (
           <div className="guardrail-strip" aria-label="Real backend MCP tool activity">
             <div className="guardrail-strip-head">
               <span className="guardrail-label">
                 <IconShield size={13} />
-                Backend MCP trace · {formatCallCount(displayToolRuns.length)}
+                {isCurrentTurnTrace ? "Backend MCP trace · this turn" : "Recent session MCP trace"}{" "}
+                · {formatCallCount(displayToolRuns.length)}
               </span>
             </div>
             <div className="guardrail-chips">
               {displayToolRuns.slice(-8).map((r, idx) => {
                 const ok = r.status === "ok";
+                const msg = getToolRunMessage(r);
                 return (
                   <span
                     key={r.id ?? `${r.tool_name}-${idx}`}
                     className={`guardrail-chip ${ok ? "ok" : "error"}`}
-                    title={r.error_code ?? undefined}
+                    title={msg ?? r.error_code ?? undefined}
                   >
                     {ok ? <IconCheck size={12} /> : <IconX size={12} />}
                     <span className="mono">{r.tool_name}</span>
@@ -366,16 +425,27 @@ export function ChatPanel({
             </div>
             <details className="tool-trace">
               <summary>Inspect raw call summary ({formatCallCount(displayToolRuns.length)})</summary>
-              {displayToolRuns.slice(-10).map((r, idx) => (
-                <div key={r.id ?? `${r.tool_name}-detail-${idx}`} className="tool-trace-item">
-                  <strong>{r.tool_name}</strong> ·{" "}
-                  <span style={{ color: r.status === "ok" ? "var(--ok)" : "var(--danger)" }}>
-                    {r.status}
-                  </span>
-                  {r.error_code ? ` (${r.error_code})` : ""}
-                  {typeof r.latency_ms === "number" ? ` · ${r.latency_ms.toFixed(1)}ms` : ""}
-                </div>
-              ))}
+              {displayToolRuns.slice(-10).map((r, idx) => {
+                const msg = getToolRunMessage(r);
+                const modelMeta = [r.provider, r.model].filter(Boolean).join(" / ");
+                return (
+                  <div key={r.id ?? `${r.tool_name}-detail-${idx}`} className="tool-trace-item">
+                    <div>
+                      <strong>{r.tool_name}</strong> ·{" "}
+                      <span style={{ color: r.status === "ok" ? "var(--ok)" : "var(--danger)" }}>
+                        {r.status}
+                      </span>
+                      {r.error_code ? ` (${r.error_code})` : ""}
+                      {typeof r.latency_ms === "number" ? ` · ${r.latency_ms.toFixed(1)}ms` : ""}
+                      {typeof r.turn_index === "number" ? ` · turn ${r.turn_index}` : ""}
+                    </div>
+                    {modelMeta && <div className="muted tool-trace-meta">{modelMeta}</div>}
+                    {msg && r.status !== "ok" && (
+                      <div className="tool-trace-msg">{msg}</div>
+                    )}
+                  </div>
+                );
+              })}
             </details>
           </div>
         )}
@@ -399,7 +469,7 @@ export function ChatPanel({
             type="button"
             className="chip"
             disabled={busy}
-            onClick={() => sendText(p.text)}
+            onClick={() => void sendText(p.text, false)}
           >
             {p.label}
           </button>
