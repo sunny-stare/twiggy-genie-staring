@@ -1186,3 +1186,185 @@ describe("G2 preference memory and time-of-day RecommendationsCard", () => {
     expect(screen.getByText("Morning picks (IST)")).toBeInTheDocument();
   });
 });
+
+describe("E2-D Voice IN + OUT controls inside ChatPanel", () => {
+  it("disables mic gracefully when SpeechRecognition is unsupported while typed chat works", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const origSR = win.SpeechRecognition;
+    const origWSR = win.webkitSpeechRecognition;
+    delete win.SpeechRecognition;
+    delete win.webkitSpeechRecognition;
+    try {
+      render(
+        <ChatPanel
+          token="tok"
+          profile={BASE_PROFILE}
+          session={null}
+          onSessionChange={vi.fn()}
+          onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+          onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+          onNewSession={vi.fn().mockResolvedValue(undefined)}
+          onGoToMenu={vi.fn()}
+        />,
+      );
+      expect(
+        screen.getByRole("button", { name: "Voice input unavailable in this browser" }),
+      ).toBeDisabled();
+      expect(screen.getByLabelText("Message Twiggy Genie")).not.toBeDisabled();
+    } finally {
+      win.SpeechRecognition = origSR;
+      win.webkitSpeechRecognition = origWSR;
+    }
+  });
+
+  it("populates editable transcript without auto-sending spoken yes and surfaces denied error", async () => {
+    const user = userEvent.setup();
+    const win = window as unknown as Record<string, unknown>;
+    const origSR = win.SpeechRecognition;
+    const instanceHolder: {
+      current: {
+        lang: string;
+        onresult: ((ev: unknown) => void) | null;
+        onerror: ((ev: unknown) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      } | null;
+    } = { current: null };
+    const streamSpy = vi.spyOn(api, "streamAgentMessage");
+    const approveSpy = vi.spyOn(api, "approveAgentPreview");
+
+    class FakeSpeechRecognition {
+      lang = "en-IN";
+      interimResults = true;
+      continuous = false;
+      onresult: ((ev: unknown) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      constructor() {
+        instanceHolder.current = this;
+      }
+      start = vi.fn();
+      stop = vi.fn();
+      abort = vi.fn();
+    }
+    win.SpeechRecognition = FakeSpeechRecognition;
+
+    try {
+      render(
+        <ChatPanel
+          token="tok"
+          profile={BASE_PROFILE}
+          session={makePendingSession({ total: 500, highValueRequired: false })}
+          onSessionChange={vi.fn()}
+          onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+          onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+          onNewSession={vi.fn().mockResolvedValue(undefined)}
+          onGoToMenu={vi.fn()}
+        />,
+      );
+
+      // Switch EN -> HI
+      await user.click(screen.getByRole("button", { name: /Voice language: English/i }));
+      await user.click(screen.getByRole("button", { name: "Start voice input" }));
+      expect(instanceHolder.current?.lang).toBe("hi-IN");
+      expect(screen.getByText(/Listening \(HI-IN\)/i)).toBeInTheDocument();
+
+      act(() => {
+        instanceHolder.current?.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: "yes, go ahead" } }],
+        });
+      });
+
+      // Editable input holds spoken approval text, NEVER auto-sent or auto-approved!
+      expect(screen.getByLabelText("Message Twiggy Genie")).toHaveValue("yes, go ahead");
+      expect(streamSpy).not.toHaveBeenCalled();
+      expect(approveSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        instanceHolder.current?.onerror?.({ error: "not-allowed" });
+      });
+      expect(screen.getByText(/Microphone permission denied/i)).toBeInTheDocument();
+    } finally {
+      win.SpeechRecognition = origSR;
+    }
+  });
+
+  it("keeps TTS opt-in OFF by default and speaks only new assistant replies when enabled", async () => {
+    const user = userEvent.setup();
+    const win = window as unknown as Record<string, unknown>;
+    const origSynth = win.speechSynthesis;
+    const origUtter = win.SpeechSynthesisUtterance;
+    const speak = vi.fn();
+    const cancel = vi.fn();
+    win.speechSynthesis = { speak, cancel };
+    win.SpeechSynthesisUtterance = class {
+      text: string;
+      lang = "en-IN";
+      rate = 1.0;
+      constructor(text: string) {
+        this.text = text;
+      }
+    };
+
+    try {
+      const initial: AgentSessionResponse = {
+        session_id: "ags_tts",
+        state: "IDLE",
+        turn_count: 1,
+        pending_confirmation_id: null,
+        active_restrictions: {},
+        referenced_ids: {},
+        messages: [{ id: "m1", turn_index: 1, role: "assistant", content: "Old reply." }],
+        tool_runs: [],
+      };
+      const { rerender, unmount } = render(
+        <ChatPanel
+          token="tok"
+          profile={BASE_PROFILE}
+          session={initial}
+          onSessionChange={vi.fn()}
+          onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+          onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+          onNewSession={vi.fn().mockResolvedValue(undefined)}
+          onGoToMenu={vi.fn()}
+        />,
+      );
+
+      expect(speak).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Read replies aloud" }));
+      expect(speak).not.toHaveBeenCalled();
+
+      rerender(
+        <ChatPanel
+          token="tok"
+          profile={BASE_PROFILE}
+          session={{
+            ...initial,
+            turn_count: 2,
+            messages: [
+              ...initial.messages,
+              { id: "m2", turn_index: 2, role: "assistant", content: "**Fresh** reply ready." },
+            ],
+          }}
+          onSessionChange={vi.fn()}
+          onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+          onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+          onNewSession={vi.fn().mockResolvedValue(undefined)}
+          onGoToMenu={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
+      expect(speak.mock.calls[0][0].text).toBe("Fresh reply ready.");
+
+      unmount();
+      expect(cancel).toHaveBeenCalled();
+    } finally {
+      win.speechSynthesis = origSynth;
+      win.SpeechSynthesisUtterance = origUtter;
+    }
+  });
+});

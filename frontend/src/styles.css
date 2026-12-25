@@ -2512,3 +2512,60 @@ button:disabled {
   gap: 0.35rem;
   font-size: 0.84rem;
 }
+
+/* E2-D: Voice IN + OUT controls inside ChatPanel composer */
+.voice-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.voice-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.voice-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.voice-lang-btn {
+  height: 28px;
+  padding: 0 0.4rem;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.voice-lang-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.voice-notice {
+  font-size: 0.75rem;
+  padding: 0.35rem 0.6rem;
+  margin-bottom: 0.35rem;
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+}
+
+.voice-notice.listening {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}

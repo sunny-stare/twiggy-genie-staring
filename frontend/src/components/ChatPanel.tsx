@@ -17,6 +17,8 @@ import {
   humanizeDiet,
 } from "../lib/format";
 import { getMealGreeting, type ResolvedTheme } from "../lib/theme";
+import { cancelSpeech, speakReply, type VoiceLang } from "../lib/voice";
+import { VoiceControl } from "./VoiceControl";
 import type {
   AgentSessionResponse,
   AgentToolRunItem,
@@ -104,6 +106,10 @@ export function ChatPanel({
       latency_ms?: number | null;
     }[]
   >([]);
+  const [voiceLang, setVoiceLang] = useState<VoiceLang>("en-IN");
+  const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const lastAnnouncedBucketRef = useRef<number>(-1);
@@ -161,8 +167,11 @@ export function ChatPanel({
       lastAnnouncedAssistantIdRef.current = latest.id;
       const plain = latest.content.replace(/[*`#]/g, "").replace(/\s+/g, " ").trim();
       setReplyAnnouncement(`Genie replied: ${plain.slice(0, 240)}`);
+      if (ttsEnabled) {
+        speakReply(latest.content, voiceLang);
+      }
     }
-  }, [visibleMessages]);
+  }, [visibleMessages, ttsEnabled, voiceLang]);
 
   // Never fall back to old session tool runs after a turn explicitly ran 0 tools.
   const isCurrentTurnTrace = lastTurnToolRuns !== null;
@@ -320,6 +329,8 @@ export function ChatPanel({
     setStreamingReply("");
     setLiveToolActivity([]);
     setReplyAnnouncement("");
+    setVoiceNotice(null);
+    cancelSpeech();
     lastAnnouncedAssistantIdRef.current = null;
     await onNewSession();
   }
@@ -768,8 +779,34 @@ export function ChatPanel({
         ))}
       </div>
 
+      {(voiceListening || voiceNotice) && (
+        <div
+          className={`voice-notice${voiceListening ? " listening" : ""}`}
+          role="status"
+          aria-live="polite"
+        >
+          {voiceListening
+            ? `Listening (${voiceLang === "en-IN" ? "EN-IN" : "HI-IN"}) — transcript stays editable; press Send when ready.`
+            : voiceNotice}
+        </div>
+      )}
+
       <form className="chat-composer" onSubmit={handleSubmit}>
-        {voiceControl}
+        {voiceControl ?? (
+          <VoiceControl
+            lang={voiceLang}
+            onLangChange={setVoiceLang}
+            ttsEnabled={ttsEnabled}
+            onToggleTts={() => setTtsEnabled((v) => !v)}
+            onTranscript={(text) => {
+              setInput(text);
+              inputRef.current?.focus();
+            }}
+            onListeningChange={setVoiceListening}
+            onVoiceError={setVoiceNotice}
+            disabled={busy}
+          />
+        )}
         <input
           ref={inputRef}
           className="input"
