@@ -69,6 +69,8 @@ async function request<T>(
   }
   const res = await fetch(path, { ...init, headers });
   if (res.status === 204) {
+    // Drain empty 204 response stream so Chromium does not emit net::ERR_ABORTED on teardown.
+    await res.arrayBuffer();
     return undefined as T;
   }
   let data: unknown = null;
