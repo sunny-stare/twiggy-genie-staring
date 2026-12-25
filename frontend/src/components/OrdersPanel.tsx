@@ -149,7 +149,6 @@ export function OrdersPanel({
       const updated = await api.cancelOrder(token, selectedOrder.id, "Cancelled by user");
       onOrderUpdated(reconcileOrderSnapshot(selectedOrder, updated));
       setShowCancelConfirm(false);
-      setInfo("Order cancelled.");
     } catch (err) {
       setShowCancelConfirm(false);
       setError(err instanceof ApiError ? err.message : "Could not cancel order.");

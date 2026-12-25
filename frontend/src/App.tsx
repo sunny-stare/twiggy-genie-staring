@@ -382,7 +382,7 @@ export default function App() {
                 type="button"
                 className="icon-btn icon-btn-cart desktop-only"
                 onClick={() => setShowCartSheet(true)}
-                aria-label={`Open cart (${cartCount} items)`}
+                aria-label={`Open cart (${cartCount} ${cartCount === 1 ? "item" : "items"})`}
               >
                 <IconBag size={16} />
                 <span className="tabular">Cart{cartCount > 0 ? ` (${cartCount})` : ""}</span>
@@ -527,7 +527,7 @@ export default function App() {
             setShowGenieDrawer(false);
             setShowCartSheet(true);
           }}
-          aria-label={`Open cart (${cartCount} items)`}
+          aria-label={`Open cart (${cartCount} ${cartCount === 1 ? "item" : "items"})`}
         >
           <IconBag size={20} />
           <span>Cart</span>
