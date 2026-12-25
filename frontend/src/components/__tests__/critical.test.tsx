@@ -11,6 +11,8 @@ import type {
 } from "../../types/api";
 import { CartDrawer } from "../CartDrawer";
 import { ChatPanel } from "../ChatPanel";
+import { DaypartPoster } from "../DaypartPoster";
+import { GroupOrderPanel } from "../GroupOrderPanel";
 import { OrdersPanel } from "../OrdersPanel";
 import { QuoteModal } from "../QuoteModal";
 import { RecommendationsCard } from "../RecommendationsCard";
@@ -1133,7 +1135,47 @@ describe("G2 preference memory and time-of-day RecommendationsCard", () => {
         },
       ],
       time_bucket: "morning" as const,
-      time_label: "Morning picks (IST)",
+      time_label: "Morning breakfast (8 AM–12 PM IST)",
+      time_tagline: "Fresh South Indian classics, parathas, and morning sips.",
+      daypart_catalog: [
+        { bucket: "late_night" as const, label: "Late-night cravings", tagline: "Quick bites" },
+        { bucket: "early_morning" as const, label: "Early-morning fuel", tagline: "Light starts" },
+        { bucket: "morning" as const, label: "Morning breakfast", tagline: "Fresh classics" },
+        { bucket: "afternoon" as const, label: "Afternoon lunch", tagline: "Midday staples" },
+        { bucket: "evening" as const, label: "Evening bites", tagline: "Chai companions" },
+        { bucket: "night" as const, label: "Night dinner", tagline: "Hearty bowls" },
+      ],
+      weather: {
+        available: true,
+        city: "Bengaluru",
+        condition: "rainy" as const,
+        temperature_c: 22.5,
+        precipitation_mm: 1.4,
+        weather_code: 61,
+        label: "Rainy · 23°C",
+        fetched_at: "2026-12-26T00:00:00Z",
+        source: "open-meteo",
+        cached: false,
+      },
+      weather_tagline: "Warm, crisp rainy-day comforts",
+      weather_picks: [
+        {
+          dish_id: "D909",
+          dish_name: "Masala Chai",
+          restaurant_id: "R903",
+          restaurant_name: "Chai Stop",
+          cuisine: "Beverages",
+          current_price: 80,
+          eta_minutes: 18,
+          rating: 4.5,
+          veg_type: "veg",
+          jain_friendly: true,
+          spice_level: 2,
+          allergens: [],
+          condition: "rainy" as const,
+          reason: "Rainy · 23°C (chai)",
+        },
+      ],
       time_of_day_picks: [
         {
           dish_id: "D905",
@@ -1159,6 +1201,7 @@ describe("G2 preference memory and time-of-day RecommendationsCard", () => {
         data={data}
         memoryHidden={false}
         onToggleMemory={onToggleMemory}
+        onSelectBucket={vi.fn()}
         onAskGenie={onAskGenie}
         onAddDish={onAddDish}
       />,
@@ -1166,7 +1209,8 @@ describe("G2 preference memory and time-of-day RecommendationsCard", () => {
 
     expect(screen.getByText("Your usual from Meghana Demo?")).toBeInTheDocument();
     expect(screen.getByText(/1 past item hidden/i)).toBeInTheDocument();
-    expect(screen.getByText("Morning picks (IST)")).toBeInTheDocument();
+    expect(screen.getByText("Morning breakfast (8 AM–12 PM IST)")).toBeInTheDocument();
+    expect(screen.getByText("Rainy · 23°C")).toBeInTheDocument();
     expect(onAddDish).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: /Hide memory/i }));
@@ -1177,13 +1221,123 @@ describe("G2 preference memory and time-of-day RecommendationsCard", () => {
         data={data}
         memoryHidden
         onToggleMemory={onToggleMemory}
+        onSelectBucket={vi.fn()}
         onAskGenie={onAskGenie}
         onAddDish={onAddDish}
       />,
     );
     expect(screen.queryByText("Your usual from Meghana Demo?")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show memory" })).toBeInTheDocument();
-    expect(screen.getByText("Morning picks (IST)")).toBeInTheDocument();
+    expect(screen.getByText("Morning breakfast (8 AM–12 PM IST)")).toBeInTheDocument();
+  });
+
+  it("renders all 6 IST daypart tabs in DaypartPoster and calls onSelectBucket", async () => {
+    const user = userEvent.setup();
+    const onSelectBucket = vi.fn();
+    render(
+      <DaypartPoster
+        data={{
+          has_order_history: false,
+          total_past_orders: 0,
+          filtered_out_count: 0,
+          usual_orders: [],
+          time_bucket: "evening",
+          time_label: "Evening bites (5–9 PM IST)",
+          time_tagline: "Crisp snacks and chai companions.",
+          daypart_catalog: [],
+          time_of_day_picks: [],
+          weather: {
+            available: false,
+            city: "Bengaluru",
+            condition: null,
+            temperature_c: null,
+            precipitation_mm: null,
+            weather_code: null,
+            label: "Weather unavailable right now",
+            fetched_at: null,
+            source: "open-meteo",
+            cached: false,
+          },
+        }}
+        onSelectBucket={onSelectBucket}
+        onAskGenie={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Weather unavailable right now")).toBeInTheDocument();
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
+    await user.click(screen.getByRole("tab", { name: "Late night" }));
+    expect(onSelectBucket).toHaveBeenCalledWith("late_night");
+  });
+});
+
+describe("GroupOrderPanel shared-link ordering", () => {
+  it("creates group with share URL, enforces privacy, and requires host high-value checkbox", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "listGroups").mockResolvedValue([]);
+    vi.spyOn(api, "createGroup").mockResolvedValue({
+      id: "grp_1",
+      title: "Friday biryani",
+      city: "Bengaluru",
+      restaurant_id: "R01",
+      restaurant_name: "Spice Hub",
+      status: "OPEN",
+      version: 2,
+      is_host: true,
+      total: 2200,
+      high_value_required: true,
+      order_id: null,
+      expires_at: "2026-12-26T10:00:00Z",
+      invite_token: "tok_share_1234567890",
+      members: [
+        { id: "m1", display_label: "Host", is_host: true, is_me: true, joined_at: "" },
+        { id: "m2", display_label: "Friend", is_host: false, is_me: false, joined_at: "" },
+      ],
+      items: [
+        {
+          id: "i1",
+          member_id: "m2",
+          member_label: "Friend",
+          dish_id: "D1",
+          dish_name: "Party Platter",
+          quantity: 1,
+          unit_price: 2200,
+          line_total: 2200,
+          can_remove: true,
+        },
+      ],
+    });
+    vi.spyOn(api, "previewGroupCheckout").mockResolvedValue({
+      group_id: "grp_1",
+      version: 2,
+      restaurant_name: "Spice Hub",
+      total: 2200,
+      item_count: 1,
+      eta_minutes: 30,
+      high_value_required: true,
+      within_host_budget: true,
+      host_budget: 5000,
+    });
+
+    render(
+      <GroupOrderPanel
+        token="tok"
+        profile={{ ...BASE_PROFILE, budget: 5000 }}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.clear(screen.getByLabelText("Group order title"));
+    await user.type(screen.getByLabelText("Group order title"), "Friday biryani");
+    await user.click(screen.getByRole("button", { name: "Create link" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/tok_share_1234567890/)).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("button", { name: /Preview host checkout/i }));
+    const placeBtn = await screen.findByRole("button", { name: /Place group order/i });
+    expect(placeBtn).toBeDisabled();
+    await user.click(screen.getByRole("checkbox"));
+    expect(placeBtn).not.toBeDisabled();
   });
 });
 

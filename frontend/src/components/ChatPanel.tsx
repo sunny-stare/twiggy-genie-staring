@@ -24,7 +24,10 @@ import type {
   AgentToolRunItem,
   OrderResponse,
   ProfileResponse,
+  RecommendationsResponse,
+  TimeBucket,
 } from "../types/api";
+import { DaypartPoster } from "./DaypartPoster";
 import {
   IconCheck,
   IconClock,
@@ -60,6 +63,9 @@ interface ChatPanelProps {
   trackedOrders?: OrderResponse[];
   orderStreamState?: OrderStreamState;
   onViewOrder?: (orderId: string) => void;
+  /** 6-daypart IST poster & weather recommendation add-ons. */
+  recommendations?: RecommendationsResponse | null;
+  onSelectDaypart?: (bucket: TimeBucket) => void;
   /** E2 extension slot: voice input trigger inside composer. */
   voiceControl?: ReactNode;
 }
@@ -85,6 +91,8 @@ export function ChatPanel({
   trackedOrders = [],
   orderStreamState = "idle",
   onViewOrder,
+  recommendations = null,
+  onSelectDaypart,
   voiceControl,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
@@ -471,6 +479,16 @@ export function ChatPanel({
                 Browse safe menu
               </button>
             </div>
+            {recommendations && onSelectDaypart && !compact && (
+              <div className="chat-poster-slot">
+                <DaypartPoster
+                  data={recommendations}
+                  onSelectBucket={onSelectDaypart}
+                  onAskGenie={(prompt) => void sendText(prompt, false)}
+                  compact
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -777,6 +795,36 @@ export function ChatPanel({
             {p.label}
           </button>
         ))}
+        {recommendations && (
+          <button
+            type="button"
+            className="chip chip-addon"
+            disabled={busy}
+            onClick={() =>
+              void sendText(
+                `Suggest safe ${recommendations.time_bucket.replace("_", " ")} dishes within my policy`,
+                false,
+              )
+            }
+          >
+            {recommendations.time_bucket.replace("_", " ")} picks
+          </button>
+        )}
+        {recommendations?.weather?.available && (
+          <button
+            type="button"
+            className="chip chip-addon"
+            disabled={busy}
+            onClick={() =>
+              void sendText(
+                `It is ${recommendations.weather!.label} in ${recommendations.weather!.city}. Suggest safe weather-matched food.`,
+                false,
+              )
+            }
+          >
+            {recommendations.weather.label} picks
+          </button>
+        )}
       </div>
 
       {(voiceListening || voiceNotice) && (

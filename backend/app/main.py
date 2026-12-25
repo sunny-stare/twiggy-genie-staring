@@ -19,6 +19,7 @@ from app.api.auth import current_user_session
 from app.api.auth import router as auth_router
 from app.api.cart import router as cart_router
 from app.api.discovery import router as discovery_router
+from app.api.groups import router as groups_router
 from app.api.orders import router as orders_router
 from app.api.preferences import router as preferences_router
 from app.core.config import settings
@@ -79,6 +80,7 @@ app.include_router(auth_router)
 app.include_router(discovery_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
+app.include_router(groups_router)
 app.include_router(preferences_router)
 app.include_router(agent_router)
 

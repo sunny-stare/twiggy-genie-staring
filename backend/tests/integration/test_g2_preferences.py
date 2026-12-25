@@ -151,9 +151,14 @@ def test_g2_usual_order_isolation_and_allergy_recheck(
 
 
 def test_ist_time_bucket_mapping() -> None:
-    assert pref_svc.resolve_ist_time_bucket(datetime(2026, 12, 26, 3, 0, tzinfo=UTC)) == "morning"
-    assert pref_svc.resolve_ist_time_bucket(datetime(2026, 12, 26, 8, 0, tzinfo=UTC)) == "afternoon"
-    assert pref_svc.resolve_ist_time_bucket(datetime(2026, 12, 26, 15, 0, tzinfo=UTC)) == "night"
+    # UTC -> IST (+05:30): 01:30, 06:00, 09:30, 13:30, 18:30, 22:30
+    fn = pref_svc.resolve_ist_time_bucket
+    assert fn(datetime(2026, 12, 26, 20, 0, tzinfo=UTC)) == "late_night"
+    assert fn(datetime(2026, 12, 26, 0, 30, tzinfo=UTC)) == "early_morning"
+    assert fn(datetime(2026, 12, 26, 4, 0, tzinfo=UTC)) == "morning"
+    assert fn(datetime(2026, 12, 26, 8, 0, tzinfo=UTC)) == "afternoon"
+    assert fn(datetime(2026, 12, 26, 13, 0, tzinfo=UTC)) == "evening"
+    assert fn(datetime(2026, 12, 26, 17, 0, tzinfo=UTC)) == "night"
 
 
 def test_g2_full_dataset_time_of_day_respects_policy(
