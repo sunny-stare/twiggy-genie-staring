@@ -69,7 +69,7 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 
 | Milestone | Title | Objective | Status |
 |---|---|---|---|
-| **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Engineering verified (`9/10` gate; 2 owner-only actions pending)** |
+| **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
 | **E1** | Product & Interface Transformation | Turn functional implementation into a polished commercial product (design system, Genie transparency, commerce/order UX, responsiveness). | **Pending (Ready to start)** |
 | **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | Pending |
 | **E3** | Release Certification & Submission | Validate final candidate, update docs, complete human interview rehearsals, and submit. | Pending |
@@ -90,7 +90,7 @@ Objective: establish a reliable always-on deployment foundation without changing
 
 | Stage | Status | Work |
 |---|---|---|
-| E0.1 | Verified | Stopped `verticite-demo` (`i-011975886ae3802a0`, `m7i-flex.large`, `ap-south-1`; NOT terminated, resources preserved), created `$15/mo` Cost Budget `twiggy-monthly-budget` (85%/100% actual, 100% forecasted), enabled CloudWatch billing alerts. Owner action: verify root email link from AWS Budgets. |
+| E0.1 | Verified | Stopped `verticite-demo` (`i-011975886ae3802a0`, `m7i-flex.large`, `ap-south-1`; NOT terminated, resources preserved), created `$15/mo` Cost Budget `twiggy-monthly-budget` (85%/100% actual, 100% forecasted), enabled CloudWatch billing alerts, root email verified by owner. |
 | E0.2 | Verified | Annotated baseline tag `pre-e0-baseline` created at `aedf182` and pushed to `origin`. |
 | E0.3 | Verified | Audited `Dockerfile`, `Caddyfile` (`:8080`), `start.sh`, `config.py`, and `agent.py`; confirmed single-container Lightsail compatibility and noted explicit `LLM_*` + `LIFECYCLE_WORKER_ENABLED` env requirements. |
 | E0.4 | Verified | Provisioned Lightsail Container Service `twiggy-genie` (`micro-1`, `$10/mo`, `0.25 vCPU`, `1 GB RAM`, `500 GB` transfer) and private ECR repo `twiggy-genie` (`scanOnPush=true`, 10-image lifecycle policy) in `ap-southeast-1` (Singapore). |
@@ -101,7 +101,7 @@ Objective: establish a reliable always-on deployment foundation without changing
 | E0.9 | Verified | Skip-build rollback drill `51767756376` (`image_tag=27352c4`, v3, `3m 56s`, smoke green) and roll-forward `51768321886` (`2be5923`, v4, `3m 53s`, smoke green) passed; live lifecycle worker auto-advanced `ord_cb09b71397b34b6c` `PLACED → ACCEPTED` in `21.0s`. Baseline: `/health` `0.96s` initial, warm ×5 `mean=203.1ms` (`104.5–114.5ms` steady), discovery `402.2ms`, Genie turn 1 `33.5s`. |
 | E0.10 | Verified | Reconciled `README.md`, `ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/AI_USAGE.md`, and `docs/STATUS.md` with live URLs, OIDC/ECR/rollback runbook, real defect fix, baseline metrics, and cost governance. Human interview rehearsal for `E0` remains pending. |
 
-### `E0` Completion Gate (`9/10` + 1 owner-only Render action)
+### `E0` Completion Gate (`10/10`)
 
 - [x] Public HTTPS website accessible in incognito (live browser check + `curl`/`httpx`, `0` warnings)
 - [x] Application remains available after inactivity (always-on Lightsail Micro; warm `/health` `104.5–114.5ms` vs Render Free `44.75s` cold)
@@ -111,8 +111,8 @@ Objective: establish a reliable always-on deployment foundation without changing
 - [x] Streaming and live order tracking work (`2` SSE events `1.00s` apart; order stream `4` events; live worker `PLACED → ACCEPTED` in `21.0s`)
 - [x] Secrets remain outside the public repository (`gitleaks` CI clean; GitHub Secrets + OIDC only)
 - [x] CI/CD deployment and rollback verified (`51767092966` deploy v2, `51767756376` rollback v3, `51768321886` roll-forward v4)
-- [ ] No competing background jobs across deployments *(AWS runs `LIFECYCLE_WORKER_ENABLED=true`; owner should suspend Render fallback or set Render `LIFECYCLE_WORKER_ENABLED=false` so waking Render cannot run a second worker. CAS row-level locking already protects state integrity.)*
-- [x] AWS expenditure and resource usage documented (`$10/mo` Lightsail Micro, ECR 10-image cap, `verticite-demo` stopped, `$15/mo` budget created; owner click pending on AWS Budgets email verification)
+- [x] No competing background jobs across deployments (Render fallback `srv-dckmrtutlv9c73cnpsn0` suspended, Auto-Deploy `Off`; AWS Lightsail Micro is sole active `LIFECYCLE_WORKER_ENABLED=true` host)
+- [x] AWS expenditure and resource usage documented (`$10/mo` Lightsail Micro, ECR 10-image cap, `verticite-demo` stopped, `$15/mo` budget created & owner email verified)
 
 **Handoff to `E1`:** Stable AWS deployment, documented URL, repeatable deployment process, rollback procedure, and baseline test/performance results.
 
