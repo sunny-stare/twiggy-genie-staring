@@ -150,8 +150,9 @@ async def send_agent_message(
     auth_header = request.headers.get("authorization", "")
     bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
     base_url = str(request.base_url).rstrip("/")
+    internal_mcp_url = settings.mcp_internal_url.strip() or f"{base_url}{settings.mcp_path}"
     mcp_client = StreamableHTTPMCPClient(
-        mcp_url=f"{base_url}{settings.mcp_path}",
+        mcp_url=internal_mcp_url,
         bearer_token=bearer,
         timeout_seconds=15.0,
     )
