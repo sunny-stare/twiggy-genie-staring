@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
 import { ALLERGEN_OPTIONS, CITY_OPTIONS, DIET_OPTIONS } from "../lib/events";
 import type { DietType, ProfileResponse } from "../types/api";
+import { IconShield, IconX } from "./Icons";
 
 interface ProfileModalProps {
   token: string;
@@ -18,6 +19,14 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
   const [budget, setBudget] = useState(profile.budget !== null ? String(profile.budget) : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !busy) onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
 
   function toggleAllergen(value: string) {
     setAllergens((prev) =>
@@ -42,9 +51,7 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
       onClose();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setError(
-          "Your profile changed in another tab. Refreshing latest preferences…",
-        );
+        setError("Your profile changed in another tab. Refreshing latest preferences…");
         try {
           const fresh = await api.getProfile(token);
           await onSaved(fresh);
@@ -65,19 +72,41 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
   }
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit preferences">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="profile-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
       <div className="modal">
         <div className="modal-header">
-          <h2>Dietary preferences</h2>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
-            Close
+          <div className="row" style={{ gap: "0.45rem" }}>
+            <IconShield size={18} className="text-accent" />
+            <h2 id="profile-modal-title">Dietary preferences</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-btn icon-btn-ghost"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Close preferences"
+          >
+            <IconX size={18} />
           </button>
         </div>
 
-        <p className="muted" style={{ margin: 0 }}>
-          Account: <strong>{profile.email}</strong> · Profile version{" "}
-          <span className="mono">v{profile.version}</span>. Changes immediately affect policy checks
-          and invalidate stale checkout previews.
+        <div className="profile-meta-row">
+          <span className="profile-email-truncate" title={profile.email}>
+            {profile.email}
+          </span>
+          <span className="badge badge-neutral mono">v{profile.version}</span>
+        </div>
+        <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
+          Changes immediately update deterministic policy checks across Genie, Menu, and Cart, and
+          invalidate stale checkout previews.
         </p>
 
         {error && (
@@ -86,7 +115,7 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
           </div>
         )}
 
-        <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+        <form onSubmit={handleSubmit} className="profile-form">
           <div className="field">
             <label htmlFor="prof-name">Display name</label>
             <input
@@ -147,17 +176,21 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
 
           <div className="field">
             <label>Allergens strictly excluded</label>
-            <div className="chip-grid">
-              {ALLERGEN_OPTIONS.map((a) => (
-                <button
-                  key={a.value}
-                  type="button"
-                  className={`chip ${allergens.includes(a.value) ? "selected" : ""}`}
-                  onClick={() => toggleAllergen(a.value)}
-                >
-                  {a.label}
-                </button>
-              ))}
+            <div className="chip-grid" role="group" aria-label="Excluded allergens">
+              {ALLERGEN_OPTIONS.map((a) => {
+                const selected = allergens.includes(a.value);
+                return (
+                  <button
+                    key={a.value}
+                    type="button"
+                    aria-pressed={selected}
+                    className={`chip ${selected ? "selected" : ""}`}
+                    onClick={() => toggleAllergen(a.value)}
+                  >
+                    {a.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

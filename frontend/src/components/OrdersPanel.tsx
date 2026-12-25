@@ -9,6 +9,14 @@ import {
   TERMINAL_ORDER_STATUSES,
 } from "../lib/events";
 import type { OrderResponse } from "../types/api";
+import { ConfirmDialog } from "./ConfirmDialog";
+import {
+  IconCompass,
+  IconReceipt,
+  IconRefresh,
+  IconRepeat,
+  IconSparkles,
+} from "./Icons";
 
 interface OrdersPanelProps {
   token: string;
@@ -18,6 +26,8 @@ interface OrdersPanelProps {
   onOrderUpdated: (order: OrderResponse) => void;
   onRefreshOrders: () => Promise<void>;
   onReorderDish: (dishId: string, quantity: number) => Promise<void>;
+  onGoToGenie: () => void;
+  onGoToMenu: () => void;
 }
 
 export function OrdersPanel({
@@ -28,9 +38,12 @@ export function OrdersPanel({
   onOrderUpdated,
   onRefreshOrders,
   onReorderDish,
+  onGoToGenie,
+  onGoToMenu,
 }: OrdersPanelProps) {
   const [streamState, setStreamState] = useState<"idle" | "live" | "reconnecting" | "done">("idle");
   const [cancelling, setCancelling] = useState(false);
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -100,7 +113,6 @@ export function OrdersPanel({
       } catch {
         if (!active || controller.signal.aborted) return;
         setStreamState("reconnecting");
-        // Reconcile authoritative snapshot on reconnect failure
         try {
           const fresh = await api.getOrder(token, current.id);
           if (active) {
@@ -128,7 +140,7 @@ export function OrdersPanel({
     };
   }, [token, selectedOrder?.id, selectedOrder?.status, onOrderUpdated]);
 
-  async function handleCancel() {
+  async function handleCancelConfirm() {
     if (!selectedOrder) return;
     setCancelling(true);
     setError(null);
@@ -136,8 +148,10 @@ export function OrdersPanel({
     try {
       const updated = await api.cancelOrder(token, selectedOrder.id, "Cancelled by user");
       onOrderUpdated(reconcileOrderSnapshot(selectedOrder, updated));
+      setShowCancelConfirm(false);
       setInfo("Order cancelled.");
     } catch (err) {
+      setShowCancelConfirm(false);
       setError(err instanceof ApiError ? err.message : "Could not cancel order.");
       await onRefreshOrders();
     } finally {
@@ -168,9 +182,22 @@ export function OrdersPanel({
 
   if (orders.length === 0) {
     return (
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>Orders</h2>
-        <p className="muted">No orders yet. Place your first safe order via Genie or Browse Menu.</p>
+      <div className="card empty-state">
+        <IconReceipt size={26} className="empty-state-icon" />
+        <h3>No orders yet</h3>
+        <p className="muted">
+          Once you approve and place an order, live status updates appear here automatically.
+        </p>
+        <div className="row" style={{ justifyContent: "center" }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onGoToGenie}>
+            <IconSparkles size={14} />
+            Order with Genie
+          </button>
+          <button type="button" className="btn btn-sm" onClick={onGoToMenu}>
+            <IconCompass size={14} />
+            Browse Menu
+          </button>
+        </div>
       </div>
     );
   }
@@ -179,10 +206,11 @@ export function OrdersPanel({
 
   return (
     <div className="orders-layout">
-      <div className="card" style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+      <div className="card order-list-card">
         <div className="between">
-          <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Order history</h2>
+          <h2 style={{ margin: 0, fontSize: "1.02rem" }}>Order history</h2>
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRefreshOrders()}>
+            <IconRefresh size={13} />
             Refresh
           </button>
         </div>
@@ -191,6 +219,7 @@ export function OrdersPanel({
             key={o.id}
             type="button"
             className={`order-row ${selectedOrder?.id === o.id ? "selected" : ""}`}
+            aria-current={selectedOrder?.id === o.id ? "true" : undefined}
             onClick={() => onSelectOrder(o.id)}
           >
             <div className="between">
@@ -208,41 +237,38 @@ export function OrdersPanel({
               </span>
             </div>
             <div className="between muted">
-              <span>{o.items.length} item(s)</span>
-              <strong>{formatINR(o.total)}</strong>
+              <span className="tabular">
+                {o.items.length} {o.items.length === 1 ? "item" : "items"}
+              </span>
+              <strong className="tabular">{formatINR(o.total)}</strong>
             </div>
           </button>
         ))}
       </div>
 
       {selectedOrder && (
-        <div className="card" style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
-          <div className="between">
-            <div>
-              <h2 style={{ margin: 0, fontSize: "1.15rem" }}>{selectedOrder.restaurant_name}</h2>
-              <div className="muted mono">
+        <div className="card order-detail-card">
+          <div className="between" style={{ alignItems: "flex-start", gap: "0.5rem" }}>
+            <div style={{ minWidth: 0 }}>
+              <h2 style={{ margin: 0, fontSize: "1.12rem" }}>{selectedOrder.restaurant_name}</h2>
+              <div className="muted mono truncate-line">
                 {selectedOrder.id} · v{selectedOrder.version}
               </div>
             </div>
-            <div className="row">
-              <span
-                className={`badge ${
-                  streamState === "live"
-                    ? "badge-ok"
-                    : streamState === "reconnecting"
-                      ? "badge-warn"
-                      : "badge-neutral"
-                }`}
-              >
-                {streamState === "live"
-                  ? "Live SSE"
-                  : streamState === "reconnecting"
-                    ? "Reconnecting…"
-                    : streamState === "done"
-                      ? "Finalized"
-                      : "Idle"}
-              </span>
-            </div>
+            <span
+              className={`stream-pill ${streamState}`}
+              role="status"
+              aria-live="polite"
+            >
+              <span className="stream-dot" aria-hidden="true" />
+              {streamState === "live"
+                ? "Live"
+                : streamState === "reconnecting"
+                  ? "Reconnecting…"
+                  : streamState === "done"
+                    ? "Finalized"
+                    : "Idle"}
+            </span>
           </div>
 
           {selectedOrder.status === "CANCELLED" ? (
@@ -278,19 +304,19 @@ export function OrdersPanel({
             </div>
           )}
 
-          <div style={{ borderTop: "1px solid var(--border)", paddingTop: "0.65rem" }}>
-            <h3 style={{ margin: "0 0 0.45rem", fontSize: "0.95rem" }}>Items</h3>
+          <div className="order-items-box">
+            <h3 style={{ margin: "0 0 0.45rem", fontSize: "0.94rem" }}>Items</h3>
             {selectedOrder.items.map((item) => (
               <div key={item.id} className="between" style={{ padding: "0.18rem 0" }}>
                 <span>
                   {item.quantity} × {item.dish_name}
                 </span>
-                <strong>{formatINR(item.line_total)}</strong>
+                <strong className="tabular">{formatINR(item.line_total)}</strong>
               </div>
             ))}
-            <div className="between" style={{ marginTop: "0.45rem", paddingTop: "0.45rem", borderTop: "1px dashed var(--border)" }}>
+            <div className="between quote-total-row">
               <strong>Total</strong>
-              <strong style={{ fontSize: "1.1rem" }}>{formatINR(selectedOrder.total)}</strong>
+              <strong className="tabular quote-total-val">{formatINR(selectedOrder.total)}</strong>
             </div>
           </div>
 
@@ -300,7 +326,7 @@ export function OrdersPanel({
                 type="button"
                 className="btn btn-danger btn-sm"
                 disabled={cancelling}
-                onClick={handleCancel}
+                onClick={() => setShowCancelConfirm(true)}
               >
                 {cancelling ? "Cancelling…" : "Cancel order"}
               </button>
@@ -311,13 +337,14 @@ export function OrdersPanel({
               disabled={reordering}
               onClick={handleReorder}
             >
+              <IconRepeat size={14} />
               {reordering ? "Checking policy…" : "Reorder (policy checked)"}
             </button>
           </div>
 
           <div>
-            <h3 style={{ margin: "0 0 0.45rem", fontSize: "0.95rem" }}>
-              Event timeline ({selectedOrder.events.length} deduplicated)
+            <h3 style={{ margin: "0 0 0.45rem", fontSize: "0.94rem" }}>
+              Event timeline ({selectedOrder.events.length})
             </h3>
             <div className="event-log">
               {selectedOrder.events.map((ev) => (
@@ -335,7 +362,7 @@ export function OrdersPanel({
                     <strong>
                       #{ev.seq} · {statusLabel(ev.status)}
                     </strong>
-                    <span className="muted">
+                    <span className="muted tabular">
                       {new Date(ev.created_at).toLocaleTimeString()}
                     </span>
                   </div>
@@ -345,6 +372,19 @@ export function OrdersPanel({
             </div>
           </div>
         </div>
+      )}
+
+      {showCancelConfirm && selectedOrder && (
+        <ConfirmDialog
+          title="Cancel this order?"
+          description={`Cancel your order from ${selectedOrder.restaurant_name} (${formatINR(selectedOrder.total)})? This action cannot be undone.`}
+          confirmLabel="Cancel order"
+          cancelLabel="Keep order"
+          danger
+          busy={cancelling}
+          onConfirm={handleCancelConfirm}
+          onCancel={() => setShowCancelConfirm(false)}
+        />
       )}
     </div>
   );

@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import { formatINR, isStaleConfirmationCode } from "../lib/events";
+import { formatEtaLabel, humanizeAllergen, humanizeDiet } from "../lib/format";
 import type { OrderResponse, PreviewOrderResponse } from "../types/api";
+import { IconCheck, IconClock, IconRefresh, IconShield, IconX } from "./Icons";
 
 interface QuoteModalProps {
   token: string;
@@ -23,6 +25,14 @@ export function QuoteModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isStale, setIsStale] = useState(false);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !busy) onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
 
   async function handleApproveHighValue() {
     setBusy(true);
@@ -76,59 +86,83 @@ export function QuoteModal({
   const needsHighValue = preview.high_value_required && !preview.high_value_approved;
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Checkout quote">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="quote-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
       <div className="modal">
         <div className="modal-header">
-          <h2>Review order quote</h2>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} disabled={busy}>
-            Close
+          <div className="row" style={{ gap: "0.45rem" }}>
+            <IconShield size={18} className="text-accent" />
+            <h2 id="quote-modal-title">Review order quote</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-btn icon-btn-ghost"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Close quote modal"
+          >
+            <IconX size={18} />
           </button>
         </div>
 
-        <div className="row">
+        <div className="row" style={{ gap: "0.35rem" }}>
           <span className="badge badge-neutral mono">Cart v{preview.cart_version}</span>
           <span className="badge badge-neutral mono">Profile v{preview.profile_version}</span>
-          <span className="badge badge-ok">{preview.effective_diet}</span>
+          <span className="badge badge-ok">{humanizeDiet(preview.effective_diet)}</span>
           {preview.effective_allergens.map((a) => (
             <span key={a} className="badge badge-warn">
-              No {a}
+              No {humanizeAllergen(a)}
             </span>
           ))}
         </div>
 
-        <div>
+        <div className="quote-restaurant-box">
           <strong>{preview.restaurant_name}</strong>
-          <div className="muted">
-            {preview.address_summary} · ~{preview.eta_minutes} min
-            {preview.is_eta_estimated ? " (est.)" : ""}
+          <div className="muted quote-eta-row">
+            <IconClock size={13} />
+            <span>
+              Estimated delivery ({formatEtaLabel(preview.eta_minutes, preview.is_eta_estimated)})
+            </span>
           </div>
-          <div className="muted mono" style={{ marginTop: "0.2rem" }}>
-            Confirmation: {preview.confirmation_id}
+          <div className="muted mono quote-conf-id">
+            ID: {preview.confirmation_id}
           </div>
         </div>
 
-        <div style={{ borderTop: "1px solid var(--border)", borderBottom: "1px solid var(--border)", padding: "0.65rem 0", display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+        <div className="quote-items-box">
           {preview.items.map((item) => (
             <div key={item.dish_id} className="between">
               <span>
                 {item.quantity} × {item.name}
               </span>
-              <strong>{formatINR(item.line_total)}</strong>
+              <strong className="tabular">{formatINR(item.line_total)}</strong>
             </div>
           ))}
-          <div className="between" style={{ marginTop: "0.4rem", paddingTop: "0.4rem", borderTop: "1px dashed var(--border)" }}>
+          <div className="between quote-total-row">
             <strong>Total</strong>
-            <strong style={{ fontSize: "1.15rem" }}>{formatINR(preview.total)}</strong>
+            <strong className="tabular quote-total-val">{formatINR(preview.total)}</strong>
           </div>
         </div>
 
         {preview.high_value_required && (
-          <div className={`banner ${preview.high_value_approved ? "banner-ok" : "banner-warn"}`}>
-            <span>
-              {preview.high_value_approved
-                ? "High-value approval recorded (> ₹2,000). Ready to place order."
-                : "Total exceeds ₹2,000. Explicit second approval is required before checkout."}
-            </span>
+          <div className="hv-gate">
+            <div className={`hv-step ${preview.high_value_approved ? "done" : "active"}`}>
+              <span className="hv-step-num">
+                {preview.high_value_approved ? <IconCheck size={12} /> : "1"}
+              </span>
+              <span>Approve high-value total (&gt; ₹2,000)</span>
+            </div>
+            <div className={`hv-step ${preview.high_value_approved ? "active" : ""}`}>
+              <span className="hv-step-num">2</span>
+              <span>Confirm &amp; place order</span>
+            </div>
           </div>
         )}
 
@@ -139,6 +173,9 @@ export function QuoteModal({
         )}
 
         <div className="row" style={{ justifyContent: "flex-end" }}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
           {isStale ? (
             <button
               type="button"
@@ -150,6 +187,7 @@ export function QuoteModal({
                 await onRefreshQuote();
               }}
             >
+              <IconRefresh size={14} />
               Refresh quote from latest cart
             </button>
           ) : needsHighValue ? (
@@ -159,7 +197,7 @@ export function QuoteModal({
               disabled={busy}
               onClick={handleApproveHighValue}
             >
-              {busy ? "Approving…" : `Step 1: Approve ${formatINR(preview.total)} high-value order`}
+              {busy ? "Approving…" : `Step 1: Approve ${formatINR(preview.total)}`}
             </button>
           ) : (
             <button
@@ -168,7 +206,7 @@ export function QuoteModal({
               disabled={busy}
               onClick={handleConfirmOrder}
             >
-              {busy ? "Placing order…" : `Confirm & place order (${formatINR(preview.total)})`}
+              {busy ? "Placing order…" : `Confirm & place (${formatINR(preview.total)})`}
             </button>
           )}
         </div>

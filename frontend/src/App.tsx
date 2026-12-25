@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { AuthPanel } from "./components/AuthPanel";
 import { CartDrawer } from "./components/CartDrawer";
-import { ChatPanel } from "./components/ChatPanel";
+import { ChatPanel, type PrefillPrompt } from "./components/ChatPanel";
 import { ConstraintStrip } from "./components/ConstraintStrip";
 import { DiscoveryPanel } from "./components/DiscoveryPanel";
+import { GenieDrawer } from "./components/GenieDrawer";
 import {
   BrandMark,
   IconBag,
@@ -48,6 +49,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("chat");
   const [showProfile, setShowProfile] = useState(false);
   const [showCartSheet, setShowCartSheet] = useState(false);
+  const [showGenieDrawer, setShowGenieDrawer] = useState(false);
+  const [prefillPrompt, setPrefillPrompt] = useState<PrefillPrompt | null>(null);
   const [hydrating, setHydrating] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -67,6 +70,8 @@ export default function App() {
     setAgentSession(null);
     setPreview(null);
     setShowCartSheet(false);
+    setShowGenieDrawer(false);
+    setPrefillPrompt(null);
   }, []);
 
   const hydrateAll = useCallback(
@@ -170,6 +175,7 @@ export default function App() {
     async (order: OrderResponse) => {
       setPreview(null);
       setShowCartSheet(false);
+      setShowGenieDrawer(false);
       handleOrderUpdated(order);
       setSelectedOrderId(order.id);
       setTab("orders");
@@ -239,6 +245,16 @@ export default function App() {
     handleSessionChange(created);
   }, [token, handleSessionChange]);
 
+  const handleAskGenie = useCallback((prompt: string) => {
+    setPrefillPrompt({ id: Date.now(), text: prompt });
+    setShowCartSheet(false);
+    setShowGenieDrawer(true);
+  }, []);
+
+  const clearPrefill = useCallback(() => {
+    setPrefillPrompt(null);
+  }, []);
+
   if (!token) {
     return <AuthPanel onAuthenticated={handleAuthenticated} />;
   }
@@ -305,6 +321,17 @@ export default function App() {
           </nav>
 
           <div className="topbar-actions">
+            {tab !== "chat" && (
+              <button
+                type="button"
+                className="icon-btn btn-genie-soft desktop-only"
+                onClick={() => setShowGenieDrawer(true)}
+                aria-label="Open Genie drawer"
+              >
+                <IconSparkles size={15} />
+                <span>Ask Genie</span>
+              </button>
+            )}
             {tab === "orders" && (
               <button
                 type="button"
@@ -359,6 +386,8 @@ export default function App() {
               onOrderPlaced={handleOrderPlaced}
               onNewSession={handleNewSession}
               onGoToMenu={() => setTab("menu")}
+              prefillPrompt={prefillPrompt}
+              onPrefillConsumed={clearPrefill}
             />
           )}
 
@@ -368,6 +397,7 @@ export default function App() {
               profile={profile}
               cart={cart}
               onAddDish={handleAddDish}
+              onAskGenie={handleAskGenie}
             />
           )}
 
@@ -380,6 +410,8 @@ export default function App() {
               onOrderUpdated={handleOrderUpdated}
               onRefreshOrders={refreshOrders}
               onReorderDish={handleReorderDish}
+              onGoToGenie={() => setTab("chat")}
+              onGoToMenu={() => setTab("menu")}
             />
           )}
         </div>
@@ -393,6 +425,9 @@ export default function App() {
               onRefreshCart={refreshCart}
               onCartUpdated={setCart}
               onOpenPreview={handleOpenPreview}
+              onGoToGenie={() => setTab("chat")}
+              onGoToMenu={() => setTab("menu")}
+              onEditProfile={() => setShowProfile(true)}
             />
           </div>
         )}
@@ -405,6 +440,7 @@ export default function App() {
           aria-current={tab === "chat" && !showCartSheet ? "page" : undefined}
           onClick={() => {
             setShowCartSheet(false);
+            setShowGenieDrawer(false);
             setTab("chat");
           }}
         >
@@ -417,6 +453,7 @@ export default function App() {
           aria-current={tab === "menu" && !showCartSheet ? "page" : undefined}
           onClick={() => {
             setShowCartSheet(false);
+            setShowGenieDrawer(false);
             setTab("menu");
           }}
         >
@@ -429,6 +466,7 @@ export default function App() {
           aria-current={tab === "orders" && !showCartSheet ? "page" : undefined}
           onClick={() => {
             setShowCartSheet(false);
+            setShowGenieDrawer(false);
             setTab("orders");
           }}
         >
@@ -439,7 +477,10 @@ export default function App() {
         <button
           type="button"
           className={`mobile-nav-btn ${showCartSheet ? "active" : ""}`}
-          onClick={() => setShowCartSheet(true)}
+          onClick={() => {
+            setShowGenieDrawer(false);
+            setShowCartSheet(true);
+          }}
           aria-label={`Open cart (${cartCount} items)`}
         >
           <IconBag size={20} />
@@ -478,10 +519,38 @@ export default function App() {
                 onRefreshCart={refreshCart}
                 onCartUpdated={setCart}
                 onOpenPreview={handleOpenPreview}
+                onGoToGenie={() => {
+                  setShowCartSheet(false);
+                  setTab("chat");
+                }}
+                onGoToMenu={() => {
+                  setShowCartSheet(false);
+                  setTab("menu");
+                }}
+                onEditProfile={() => {
+                  setShowCartSheet(false);
+                  setShowProfile(true);
+                }}
               />
             </div>
           </div>
         </div>
+      )}
+
+      {showGenieDrawer && (
+        <GenieDrawer
+          token={token}
+          profile={profile}
+          session={agentSession}
+          prefillPrompt={prefillPrompt}
+          onPrefillConsumed={clearPrefill}
+          onSessionChange={handleSessionChange}
+          onRefreshCart={refreshCart}
+          onOrderPlaced={handleOrderPlaced}
+          onNewSession={handleNewSession}
+          onGoToMenu={() => setTab("menu")}
+          onClose={() => setShowGenieDrawer(false)}
+        />
       )}
 
       {showProfile && (
