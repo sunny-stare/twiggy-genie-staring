@@ -26,7 +26,8 @@ Browser <- SSE /api/orders/{id}/stream <- persisted OrderEvent rows <- CAS lifec
   - `G1`: `POST /api/agent/sessions/{id}/messages/stream` SSE over `fetch` `ReadableStream` (`providers.py:chat_completion_stream_with_fallback`, `controller.py` live `on_event`, blocking `POST /messages` preserved).
   - `G2` + IST picks: `GET /api/recommendations` (`services/preferences.py`) derives soft `"Your usual"` memory strictly from owner's non-cancelled orders (rechecked against current diet/allergens/budget/hours) + deterministic IST `morning`/`afternoon`/`night` safe picks.
   - `G3`: `useOrderEventStream` lifted into `App.tsx` keeps a single SSE stream across tabs and pushes deduplicated live status cards directly into `ChatPanel` / `GenieDrawer`.
-  - `E2.4`: deterministic read-only gating on ambiguous requests (`B-01`), normalized zero-match stop (`B-02`), explicit dish-ID prompt context (`B-03`), no-allergen-relax prose rules (`B-04`), read-only `safe_alternatives` on zero-match discovery, and unified `mcp_max_tool_calls_per_turn=6`. Typed `voiceControl` slot stays omitted unless Voice IN/OUT is enabled.
+  - `E2.4`: deterministic read-only gating on ambiguous requests (`B-01`), normalized zero-match stop (`B-02`), explicit dish-ID prompt context (`B-03`), no-allergen-relax prose rules (`B-04`), read-only `safe_alternatives` on zero-match discovery, and unified `mcp_max_tool_calls_per_turn=6`.
+  - `E2.6b` (`v20`, `0ff52a1`): browser-native `VoiceControl` (`SpeechRecognition` `en-IN`/`hi-IN` editable transcript, never auto-sends spoken `"yes"`/approval; opt-in `speechSynthesis` TTS `OFF` default, stops on mute/unmount).
 
 ## Key Invariants
 
