@@ -76,6 +76,21 @@ export interface RestaurantDiscoveryItem {
   matching_dishes: DishSummary[];
 }
 
+export interface SafeAlternativeItem {
+  dish_id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  price: number;
+  eta_minutes: number;
+  rating: number;
+  allergens: string[];
+}
+
 export interface SearchRestaurantsResponse {
   city: string;
   eta_basis: string;
@@ -87,6 +102,8 @@ export interface SearchRestaurantsResponse {
   total_dishes: number;
   conflict: string | null;
   message: string | null;
+  safe_alternatives?: SafeAlternativeItem[];
+  relaxed_filters?: string[];
 }
 
 export interface RestaurantInfo {

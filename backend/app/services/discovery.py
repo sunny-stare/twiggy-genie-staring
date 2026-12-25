@@ -14,6 +14,7 @@ from app.schemas.discovery import (
     MenuResponse,
     RestaurantDiscoveryItem,
     RestaurantInfo,
+    SafeAlternativeItem,
     SearchRestaurantsRequest,
     SearchRestaurantsResponse,
 )
@@ -266,6 +267,96 @@ def search_restaurants(
     limited = results[: req.limit]
     limited_dish_count = sum(len(r.matching_dishes) for r in limited)
 
+    safe_alternatives: list[SafeAlternativeItem] = []
+    relaxed_filters: list[str] = []
+    if not limited and (query_term is not None or (req.cuisine and req.cuisine.strip())):
+        if query_term is not None:
+            relaxed_filters.append("query")
+        if req.cuisine and req.cuisine.strip():
+            relaxed_filters.append("cuisine")
+        alt_stmt = (
+            select(Restaurant)
+            .options(selectinload(Restaurant.dishes).selectinload(Dish.allergens))
+            .where(
+                func.lower(Restaurant.city) == user_city.strip().lower(),
+                Restaurant.is_open.is_(True),
+            )
+        )
+        if req.min_rating is not None:
+            alt_stmt = alt_stmt.where(Restaurant.rating >= req.min_rating)
+        candidates: list[SafeAlternativeItem] = []
+        for rest in db.scalars(alt_stmt).all():
+            dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
+            travel_mins = compute_travel_minutes(dist_km)
+            for dish in rest.dishes:
+                decision = evaluate_dish_eligibility(
+                    dish,
+                    rest,
+                    user_city=user_city,
+                    user_diet=profile.diet,
+                    user_allergens=profile.allergens,
+                    extra_diet=req.diet,
+                    extra_allergens=req.allergens,
+                )
+                if not decision.eligible:
+                    continue
+                if not check_price_bounds(
+                    dish.price_paise,
+                    max_price_paise=max_price_paise,
+                    max_price_lt_paise=max_price_lt_paise,
+                ):
+                    continue
+                if eff_min_spice is not None and dish.spice_level < eff_min_spice:
+                    continue
+                if eff_max_spice is not None and dish.spice_level > eff_max_spice:
+                    continue
+                eta_mins = travel_mins + dish.prep_minutes
+                if req.max_eta is not None and eta_mins > req.max_eta:
+                    continue
+                candidates.append(
+                    SafeAlternativeItem(
+                        dish_id=dish.id,
+                        restaurant_id=rest.id,
+                        restaurant_name=rest.name,
+                        cuisine=rest.cuisine,
+                        name=dish.name,
+                        veg_type=dish.veg_type,
+                        jain_friendly=dish.jain_friendly,
+                        spice_level=dish.spice_level,
+                        price=paise_to_rupees_value(dish.price_paise),
+                        eta_minutes=eta_mins,
+                        rating=dish.rating,
+                        allergens=normalize_allergens([a.allergen for a in dish.allergens]),
+                    )
+                )
+        candidates.sort(key=lambda d: (-d.rating, d.eta_minutes, float(d.price), d.dish_id))
+        seen_rests: set[str] = set()
+        for cand in candidates:
+            if cand.restaurant_id in seen_rests and len(candidates) > 3:
+                continue
+            seen_rests.add(cand.restaurant_id)
+            safe_alternatives.append(cand)
+            if len(safe_alternatives) >= 3:
+                break
+
+    empty_msg: str | None = None
+    if not limited:
+        if safe_alternatives:
+            relaxed_txt = "/".join(relaxed_filters)
+            empty_msg = (
+                f"No exact open-restaurant dishes match these filters in {user_city}. "
+                f"Read-only safe_alternatives are provided by relaxing only soft filter(s) "
+                f"({relaxed_txt}) while keeping ALL diet, allergen, city, and price limits. "
+                "Do NOT repeat the same search, do NOT suggest relaxing diet or allergens, "
+                "and do NOT auto-add any alternative; present them and ask the user to choose."
+            )
+        else:
+            empty_msg = (
+                f"No eligible open-restaurant dishes match these filters in {user_city}. "
+                "Do not repeat the same search and never suggest relaxing diet or allergens; "
+                "inform the user clearly without adding an unrequested item to the cart."
+            )
+
     return SearchRestaurantsResponse(
         city=user_city,
         eta_basis="saved_address" if not is_estimated else "city_mean_estimate",
@@ -275,15 +366,9 @@ def search_restaurants(
         restaurants=limited,
         total_restaurants=len(limited),
         total_dishes=limited_dish_count,
-        message=(
-            None
-            if limited
-            else (
-                f"No eligible open-restaurant dishes match these filters in {user_city}. "
-                "Do not repeat the same search; inform the user clearly without adding an "
-                "unrequested item to the cart."
-            )
-        ),
+        message=empty_msg,
+        safe_alternatives=safe_alternatives,
+        relaxed_filters=relaxed_filters if safe_alternatives else [],
     )
 
 
