@@ -26,9 +26,11 @@ Backend owns eligibility, pricing (internal integer paise, public INR rupees), a
 | M5.1 Resilience & Recovery | Engineering verified | 12 DB invariants, isolated backup/restore drill, 8 resilience/adversarial tests ([M5_RESILIENCE.md](docs/M5_RESILIENCE.md)) |
 | M5.2 Final Evaluations | Engineering verified | Full 40-case runs `M5.2.0` → `M5.2.1` → `M5.2.2` (promoted) → `M5.2.3` (rejected) → `M5.2.4` ([M5_EVAL_RESULTS.md](docs/M5_EVAL_RESULTS.md)) |
 | M5.3 Docs & Security Audit | Engineering verified | Full Git history secret scan (0 hits), 5-day commit history (`2026-12-21`–`2026-12-25`), docs reconciled |
-| M5.4 Release Verification | Pending final deploy | Live smoke check against deployed Render revision & clean 120s cold-start probe |
+| M5.4 Release Verification | Engineering verified | Render deploy, rollback drill, and Neon restore drill verified ([STATUS.md](docs/STATUS.md)) |
+| E0 Production Migration | Verified (`10/10`) | Always-on AWS Lightsail Micro (`ap-southeast-1`), ECR + OIDC CI/CD, loopback MCP fix (`2be5923`), rollback drill |
+| E1 Product & UI Transformation | Verified (`10/10`) | AI-native UI shell, design system & SVG icons (0 new deps), persistent `ConstraintStrip`, `GenieDrawer`, safe React markdown renderer, real `tool_runs` guardrail chips, `ConfirmDialog`, mobile bottom nav, typed `E2` slots |
 
-Human interview rehearsal gates (`M0`–`M5`) remain `Pending` in [docs/STATUS.md](docs/STATUS.md).
+Human interview rehearsal gates remain `Pending` in [docs/STATUS.md](docs/STATUS.md).
 
 ## Quick Start (Local)
 
@@ -125,7 +127,7 @@ Headline progression across full 40-case runs (denominator = all 40 attempted or
 
 ## Key Limitations
 
-- Single-instance Render Free host (no automatic failover; idle cold-start delay).
+- Single-instance AWS Lightsail Micro host (`0.25 vCPU`, `1 GB RAM`, no automatic failover; Render Free kept suspended as fallback).
 - Organizer `intents.json` contains 40 cases across 13 unique request texts; 39/40 omit `budget` (defaulted to `₹500` by runner).
 - Two dataset mismatches exist (`#5` Pune 10× paneer biryani under ₹400; `#6` `Spice House 7` vs `R007 Dosa Junction 7`); high-value `> ₹2,000` and `R007` injection checks are verified via deterministic tests and live SDK proofs.
 - Optional voice, group orders, and weather are explicitly deferred.
@@ -137,6 +139,8 @@ Headline progression across full 40-case runs (denominator = all 40 attempted or
 - [docs/STATUS.md](docs/STATUS.md)
 - [docs/AI_USAGE.md](docs/AI_USAGE.md)
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- [docs/E1_1_AUDIT.md](docs/E1_1_AUDIT.md)
+- [docs/E1_2_IA_AND_JOURNEYS.md](docs/E1_2_IA_AND_JOURNEYS.md)
 - [docs/EVAL_MATRIX.md](docs/EVAL_MATRIX.md)
 - [docs/M2_LIVE_PROOF.md](docs/M2_LIVE_PROOF.md)
 - [docs/M3_MODEL_SELECTION.md](docs/M3_MODEL_SELECTION.md)
