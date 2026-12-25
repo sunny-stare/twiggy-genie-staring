@@ -143,6 +143,7 @@ def _load_group_for_member(db: Session, user: User, group_id: str) -> GroupOrder
         select(GroupOrder)
         .options(selectinload(GroupOrder.members), selectinload(GroupOrder.items))
         .where(GroupOrder.id == group_id)
+        .execution_options(populate_existing=True)
     )
     if group is None:
         raise HTTPException(
