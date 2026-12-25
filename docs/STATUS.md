@@ -79,8 +79,8 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 |---|---|---|---|
 | **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
 | **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Signed off (`10/10` gate + `E1.1` hardening closed; `P2`/`P3` carried forward)** |
-| **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | **Core `E2` Verified (`v19` `d42069a`; `G1`–`G3` + `E2.4` + `E2.6a` live)** |
-| **E3** | Release Certification & Submission | Validate final candidate, update docs, and submit (strict feature freeze). | Ready to start (after optional `E2.6b` Voice decision + full 40-case `E3.3`) |
+| **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | **Feature-complete (`v20` `0ff52a1`; human mic/speaker check pending)** |
+| **E3** | Release Certification & Submission | Validate final candidate, update docs, and submit (strict feature freeze). | Ready to start (`~26.5h` before `05:59 IST` freeze target) |
 
 ### `E2` Stage Matrix — AI Intelligence & Bonus Features
 
@@ -93,13 +93,13 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 | E2.4 (`E2-A`/`E2-B`) | **Verified (`87e5198`, `v19`)** | Fixed `B-01` (deterministic read-only gating on ambiguous requests), `B-02` (normalized zero-match repeat/3-search exhaustion stop), `B-03` (explicit dish-ID prompt hint), `B-04` (never suggest relaxing diet/allergens), `B-05` (turn vs profile budget clarity), read-only `safe_alternatives` + `DiscoveryPanel` cards, unified `config.py` cap `8 → 6`. Targeted live eval `#4,#5,#6,#15,#20,#29,#34,#38`: **`8/8` PASS, `8/8` `completed`, `0` loops/cap hits/violations/false mutations, calls `26 → 8` (`-69%`)**. |
 | E2.5 (`G2`) | **Verified (`d42069a`, `v19`)** | Owner-scoped `GET /api/recommendations` (`services/preferences.py`, `api/preferences.py`), `RecommendationsCard.tsx` (`"Your usual from <Restaurant>?"` + opt-out toggle), read-only `AgentController` memory context, current-policy recheck. `CI` `51850162639` + deploy `51850162543` (`3m 57s`). Live `v19`: fresh empty, post-order `D2114` `"Your usual from Sweet Corner 85?"`, User B isolation `0`, allergy-change recheck tested (`110/110` pytest). |
 | E2.6a (Hinglish + IST) | **Verified (`d42069a`, `v19`)** | Fixed Hinglish `consent.py` edit/decline patterns (`lekin`/`badal`/`do plate`/`ruk`/`mat`/`rehne do`) + unit tests (`test_hinglish_e2_6.py`). IST `morning`/`afternoon`/`night` safe picks live (`bucket=night`, `3` picks). |
-| E2.6b (Voice IN+OUT) | Conditional / Deferred unless requested | `voiceControl` slot ready in `ChatPanel.tsx`; requires owner real mic/speaker test before claiming support. Weather (`P2`) & shared-link Group (`P3`) deferred. |
+| E2.6b (Voice IN+OUT) | **Engineering verified (`0ff52a1`, `v20`); real mic/speaker `Pending human run`** | Browser-native [VoiceControl.tsx](../frontend/src/components/VoiceControl.tsx) + [voice.ts](../frontend/src/lib/voice.ts): explicit-click `SpeechRecognition` (`EN-IN`/`HI-IN`, editable transcript — NEVER auto-sends spoken `"yes"`/approval), opt-in `speechSynthesis` TTS (`OFF` default, strips markdown, cancels on mute/unmount), graceful denied/unsupported fallbacks. `CI` `51852540936` (`53s`), deploy `51852541048` (`v20`, `3m 23s`), smoke green (`0.50s` health, `/mcp` ok, 2 SSE `1.01s`). `25/25` Vitest. Weather (`P2`) & shared-link Group (`P3`) deferred. |
 
 ### Pending Carry-Forward Register (Remaining Items → `E3`)
 
 | Item | Severity | Pinned Milestone |
 |---|---|---|
-| Decide optional `E2.6b` Voice IN+OUT (only if real mic test available) | Optional | Decision before `E3` freeze |
+| Physical human mic + speaker Voice IN+OUT check (`en-IN`/`hi-IN`, Chrome/Edge) | Bonus (human) | `E3.6` |
 | Live organizer portal brief, `+30` split, form fields & cutoff timezone | Submission | `E3.1` |
 | Final full 40-case eval on `v19+` frozen candidate + external MCP SDK proof + incognito UI walkthrough | Release | `E3.3`–`E3.6` |
 | Physical NVDA screen-reader pass ([NVDA_CHECKLIST.md](NVDA_CHECKLIST.md), `Pending human run`) | A11y (human) | `E3.6` |
