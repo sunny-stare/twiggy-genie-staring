@@ -1,35 +1,97 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../lib/api";
 import { CITY_OPTIONS, formatINR } from "../lib/events";
+import {
+  formatEtaLabel,
+  formatSpice,
+  humanizeAllergen,
+  humanizeBlockCode,
+  humanizeDiet,
+} from "../lib/format";
 import type {
   CartResponse,
+  MenuDishItem,
   MenuResponse,
   ProfileResponse,
   SearchRestaurantsResponse,
 } from "../types/api";
+import { ConfirmDialog } from "./ConfirmDialog";
+import {
+  IconArrowLeft,
+  IconChevronDown,
+  IconChevronUp,
+  IconSearch,
+  IconSliders,
+  IconSparkles,
+  IconStar,
+} from "./Icons";
 
 interface DiscoveryPanelProps {
   token: string;
   profile: ProfileResponse;
   cart: CartResponse | null;
   onAddDish: (dishId: string, replaceRestaurant?: boolean) => Promise<void>;
+  onAskGenie: (prompt: string) => void;
+  /** E2 extension slot: personalized safe recommendations above filtered list. */
+  recommendationsSlot?: ReactNode;
+  /** E2 extension slot: AI-suggested alternatives when zero restaurants match. */
+  zeroMatchAlternativesSlot?: ReactNode;
 }
 
-export function DiscoveryPanel({ token, profile, cart, onAddDish }: DiscoveryPanelProps) {
+interface PendingReplace {
+  dishId: string;
+  dishName: string;
+  restaurantName: string;
+}
+
+function humanizeDishBlockReason(dish: MenuDishItem, profileDiet: string): string {
+  if (dish.error_code === "INELIGIBLE_DIET" || dish.error_code === "DIET_MISMATCH") {
+    return `Not eligible for your ${humanizeDiet(profileDiet).toLowerCase()} diet (${dish.veg_type}${dish.jain_friendly ? ", Jain" : ""}).`;
+  }
+  if (dish.error_code === "ALLERGEN_CONFLICT" && dish.allergens.length > 0) {
+    return `Contains excluded allergen: ${dish.allergens.map(humanizeAllergen).join(", ")}.`;
+  }
+  if (dish.error_code === "ALLERGEN_UNKNOWN" || dish.error_code === "METADATA_CONFLICT") {
+    return "Blocked until allergen metadata is verified.";
+  }
+  if (dish.error_code === "RESTAURANT_CLOSED") {
+    return "Restaurant is currently closed.";
+  }
+  return dish.reason ?? "Blocked by your active safety policy.";
+}
+
+export function DiscoveryPanel({
+  token,
+  profile,
+  cart,
+  onAddDish,
+  onAskGenie,
+  recommendationsSlot,
+  zeroMatchAlternativesSlot,
+}: DiscoveryPanelProps) {
   const [city, setCity] = useState(profile.city);
   const [query, setQuery] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
   const [maxEta, setMaxEta] = useState("");
   const [spicy, setSpicy] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [results, setResults] = useState<SearchRestaurantsResponse | null>(null);
   const [selectedMenu, setSelectedMenu] = useState<MenuResponse | null>(null);
+  const [menuLoading, setMenuLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<PendingReplace | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setCity(profile.city);
   }, [profile.city]);
+
+  const activeFilterCount =
+    (city !== profile.city ? 1 : 0) +
+    (maxPrice.trim() ? 1 : 0) +
+    (maxEta.trim() ? 1 : 0) +
+    (spicy ? 1 : 0);
 
   const runSearch = useCallback(async () => {
     setBusy(true);
@@ -56,16 +118,24 @@ export function DiscoveryPanel({ token, profile, cart, onAddDish }: DiscoveryPan
   }, [runSearch]);
 
   async function openMenu(restaurantId: string) {
+    setMenuLoading(true);
     setError(null);
     try {
       const menu = await api.getMenu(token, restaurantId);
       setSelectedMenu(menu);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not load menu.");
+    } finally {
+      setMenuLoading(false);
     }
   }
 
-  async function handleAdd(dishId: string, restaurantId: string) {
+  async function handleAdd(
+    dishId: string,
+    dishName: string,
+    restaurantId: string,
+    restaurantName: string,
+  ) {
     setAddingId(dishId);
     setError(null);
     const conflictRestaurant =
@@ -78,12 +148,24 @@ export function DiscoveryPanel({ token, profile, cart, onAddDish }: DiscoveryPan
         err instanceof ApiError &&
         (err.code === "DIFFERENT_RESTAURANT" || err.status === 409)
       ) {
-        if (window.confirm("Your cart has items from another restaurant. Replace your cart?")) {
-          await onAddDish(dishId, true);
-        }
+        setPendingReplace({ dishId, dishName, restaurantName });
       } else {
         setError(err instanceof ApiError ? err.message : "Could not add dish.");
       }
+    } finally {
+      setAddingId(null);
+    }
+  }
+
+  async function confirmReplaceCart() {
+    if (!pendingReplace) return;
+    setAddingId(pendingReplace.dishId);
+    setError(null);
+    try {
+      await onAddDish(pendingReplace.dishId, true);
+      setPendingReplace(null);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not replace cart.");
     } finally {
       setAddingId(null);
     }
@@ -94,149 +176,292 @@ export function DiscoveryPanel({ token, profile, cart, onAddDish }: DiscoveryPan
     void runSearch();
   }
 
+  function handleResetFilters() {
+    setQuery("");
+    setCity(profile.city);
+    setMaxPrice("");
+    setMaxEta("");
+    setSpicy(false);
+  }
+
+  const budgetText = profile.budget !== null ? ` under ${formatINR(profile.budget)}` : "";
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
-      <form className="card filters-bar" onSubmit={handleFormSubmit}>
-        <div className="field">
-          <label htmlFor="disc-query">Search dish or cuisine</label>
-          <input
-            id="disc-query"
-            className="input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Dosa, biryani, paneer…"
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="disc-city">City</label>
-          <select
-            id="disc-city"
-            className="select"
-            value={city}
-            onChange={(e) => setCity(e.target.value)}
-          >
-            {CITY_OPTIONS.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="disc-price">Max price (₹)</label>
-          <input
-            id="disc-price"
-            className="input"
-            type="number"
-            min={0}
-            value={maxPrice}
-            onChange={(e) => setMaxPrice(e.target.value)}
-            placeholder="e.g. 350"
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="disc-eta">Max ETA (min)</label>
-          <input
-            id="disc-eta"
-            className="input"
-            type="number"
-            min={0}
-            value={maxEta}
-            onChange={(e) => setMaxEta(e.target.value)}
-            placeholder="e.g. 35"
-          />
-        </div>
-        <div className="row">
-          <label className="chip" style={{ cursor: "pointer", display: "inline-flex", gap: "0.35rem" }}>
+    <div className="discovery-stack">
+      <form className="card discovery-filters" onSubmit={handleFormSubmit}>
+        <div className="discovery-search-row">
+          <div className="search-input-wrap">
+            <IconSearch size={16} className="search-input-icon" />
             <input
-              type="checkbox"
-              checked={spicy}
-              onChange={(e) => setSpicy(e.target.checked)}
+              id="disc-query"
+              className="input search-input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search dosa, biryani, paneer…"
+              aria-label="Search dish or cuisine"
             />
-            Spicy
-          </label>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? "Loading…" : "Filter"}
+          </div>
+          <button
+            type="button"
+            className="btn filter-toggle-btn"
+            aria-expanded={filtersOpen}
+            aria-controls="disc-extra-filters"
+            onClick={() => setFiltersOpen((prev) => !prev)}
+          >
+            <IconSliders size={15} />
+            <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
+            {filtersOpen ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
           </button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            {busy ? "Loading…" : "Search"}
+          </button>
+        </div>
+
+        <div
+          id="disc-extra-filters"
+          className={`discovery-extra-filters ${filtersOpen ? "open" : ""}`}
+        >
+          <div className="field">
+            <label htmlFor="disc-city">City</label>
+            <select
+              id="disc-city"
+              className="select"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+            >
+              {CITY_OPTIONS.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="disc-price">Max price (₹)</label>
+            <input
+              id="disc-price"
+              className="input"
+              type="number"
+              min={0}
+              value={maxPrice}
+              onChange={(e) => setMaxPrice(e.target.value)}
+              placeholder="e.g. 350"
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="disc-eta">Max ETA (min)</label>
+            <input
+              id="disc-eta"
+              className="input"
+              type="number"
+              min={0}
+              value={maxEta}
+              onChange={(e) => setMaxEta(e.target.value)}
+              placeholder="e.g. 35"
+            />
+          </div>
+          <div className="row filter-chips-row">
+            <button
+              type="button"
+              className={`chip ${spicy ? "selected" : ""}`}
+              aria-pressed={spicy}
+              onClick={() => setSpicy((prev) => !prev)}
+            >
+              Spicy only
+            </button>
+            {(activeFilterCount > 0 || query.trim()) && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={handleResetFilters}
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
       </form>
 
       {error && (
         <div className="banner banner-error" role="alert">
           <span>{error}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void runSearch()}>
+            Retry
+          </button>
         </div>
       )}
 
-      {selectedMenu && (
+      {menuLoading && !selectedMenu && (
         <div className="card">
-          <div className="between" style={{ marginBottom: "0.5rem" }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: "1.15rem" }}>{selectedMenu.restaurant.name}</h2>
-              <p className="muted" style={{ margin: 0 }}>
-                {selectedMenu.restaurant.cuisine} · {selectedMenu.restaurant.city} · ⭐{" "}
-                {selectedMenu.restaurant.rating.toFixed(1)} ·{" "}
-                {selectedMenu.restaurant.is_open ? "Open now" : "Closed"}
-              </p>
-            </div>
-            <button type="button" className="btn btn-sm" onClick={() => setSelectedMenu(null)}>
-              Back to list
-            </button>
-          </div>
+          <div className="skeleton skeleton-title" />
           <div className="dish-grid">
-            {selectedMenu.dishes.map((dish) => (
-              <div
-                key={dish.id}
-                className={`dish-card ${dish.eligible ? "" : "blocked"}`}
-              >
-                <div className="between">
-                  <strong style={{ fontSize: "0.92rem" }}>{dish.name}</strong>
-                  <span className={`badge ${dish.eligible ? "badge-ok" : "badge-danger"}`}>
-                    {dish.eligible ? "Safe" : dish.error_code ?? "Blocked"}
-                  </span>
-                </div>
-                <div className="row">
-                  <span className="badge badge-neutral">{dish.veg_type}</span>
-                  {dish.jain_friendly && <span className="badge badge-accent">Jain</span>}
-                  <span className="badge badge-neutral">Spice {dish.spice_level}/5</span>
-                </div>
-                {dish.allergens.length > 0 && (
-                  <p className="muted" style={{ margin: 0 }}>
-                    Allergens: {dish.allergens.join(", ")}
-                  </p>
-                )}
-                {!dish.eligible && dish.reason && (
-                  <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--danger)" }}>
-                    {dish.reason}
-                  </p>
-                )}
-                <div className="dish-footer">
-                  <strong>{formatINR(dish.price)}</strong>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${dish.eligible ? "btn-primary" : ""}`}
-                    disabled={!dish.eligible || addingId === dish.id}
-                    onClick={() => handleAdd(dish.id, dish.restaurant_id)}
-                  >
-                    {addingId === dish.id ? "Adding…" : dish.eligible ? "Add" : "Blocked"}
-                  </button>
-                </div>
-              </div>
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="skeleton skeleton-card" />
             ))}
           </div>
         </div>
       )}
 
+      {selectedMenu && (
+        <div className="card">
+          <div className="restaurant-head menu-detail-head">
+            <div>
+              <h2 className="restaurant-title">{selectedMenu.restaurant.name}</h2>
+              <p className="muted restaurant-meta">
+                <span>{selectedMenu.restaurant.cuisine}</span>
+                <span>·</span>
+                <span>{selectedMenu.restaurant.city}</span>
+                <span>·</span>
+                <span className="inline-rating">
+                  <IconStar size={13} />
+                  {selectedMenu.restaurant.rating.toFixed(1)}
+                </span>
+                <span>·</span>
+                <span className={selectedMenu.restaurant.is_open ? "text-ok" : "text-danger"}>
+                  {selectedMenu.restaurant.is_open ? "Open now" : "Closed"}
+                </span>
+              </p>
+            </div>
+            <div className="row">
+              <button
+                type="button"
+                className="btn btn-sm btn-genie-soft"
+                onClick={() =>
+                  onAskGenie(
+                    `Recommend safe ${humanizeDiet(profile.diet).toLowerCase()} dishes from ${selectedMenu.restaurant.name}${budgetText}`,
+                  )
+                }
+              >
+                <IconSparkles size={14} />
+                Ask Genie
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setSelectedMenu(null)}
+              >
+                <IconArrowLeft size={14} />
+                Back
+              </button>
+            </div>
+          </div>
+
+          <div className="dish-grid">
+            {selectedMenu.dishes.map((dish) => {
+              const safeLabel = dish.eligible ? "Safe" : humanizeBlockCode(dish.error_code);
+              const reasonText = !dish.eligible
+                ? humanizeDishBlockReason(dish, profile.diet)
+                : null;
+              return (
+                <article
+                  key={dish.id}
+                  className={`dish-card ${dish.eligible ? "" : "blocked"}`}
+                >
+                  <div className="dish-card-head">
+                    <strong className="dish-name">{dish.name}</strong>
+                    <span
+                      className={`badge ${dish.eligible ? "badge-ok" : "badge-danger"}`}
+                      title={dish.error_code ?? undefined}
+                    >
+                      {safeLabel}
+                    </span>
+                  </div>
+                  <div className="row dish-badges">
+                    <span className="badge badge-neutral">{humanizeDiet(dish.veg_type)}</span>
+                    {dish.jain_friendly && <span className="badge badge-accent">Jain</span>}
+                    <span className="badge badge-neutral">{formatSpice(dish.spice_level)}</span>
+                  </div>
+                  {dish.allergens.length > 0 && (
+                    <p className="muted dish-allergens">
+                      Allergens: {dish.allergens.map(humanizeAllergen).join(", ")}
+                    </p>
+                  )}
+                  {reasonText && (
+                    <p className="dish-reason" title={dish.reason ?? undefined}>
+                      {reasonText}
+                    </p>
+                  )}
+                  <div className="dish-footer">
+                    <strong className="tabular dish-price">{formatINR(dish.price)}</strong>
+                    <div className="row" style={{ gap: "0.35rem" }}>
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-genie-sm"
+                        title={
+                          dish.eligible
+                            ? `Ask Genie to build a meal around ${dish.name}`
+                            : `Ask Genie for a safe alternative to ${dish.name}`
+                        }
+                        aria-label={
+                          dish.eligible
+                            ? `Ask Genie about ${dish.name}`
+                            : `Ask Genie for a safe alternative to ${dish.name}`
+                        }
+                        onClick={() =>
+                          onAskGenie(
+                            dish.eligible
+                              ? `Build a safe meal around ${dish.name} from ${selectedMenu.restaurant.name}${budgetText}`
+                              : `Find a safe alternative to ${dish.name} at ${selectedMenu.restaurant.name}${budgetText}`,
+                          )
+                        }
+                      >
+                        <IconSparkles size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${dish.eligible ? "btn-primary" : ""}`}
+                        disabled={!dish.eligible || addingId === dish.id}
+                        onClick={() =>
+                          handleAdd(
+                            dish.id,
+                            dish.name,
+                            dish.restaurant_id,
+                            selectedMenu.restaurant.name,
+                          )
+                        }
+                      >
+                        {addingId === dish.id ? "Adding…" : dish.eligible ? "Add" : "Blocked"}
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {!selectedMenu && !results && busy && (
+        <div className="restaurant-list">
+          {[0, 1].map((i) => (
+            <div key={i} className="card">
+              <div className="skeleton skeleton-title" />
+              <div className="skeleton skeleton-text" />
+              <div className="dish-grid">
+                {[0, 1, 2].map((j) => (
+                  <div key={j} className="skeleton skeleton-card" />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {!selectedMenu && results && (
         <>
-          <div className="row">
-            <span className="badge badge-ok">Diet: {results.effective_diet}</span>
+          {recommendationsSlot}
+
+          <div className="discovery-summary">
+            <span className="badge badge-ok">
+              {humanizeDiet(results.effective_diet)}
+            </span>
             {results.effective_allergens.length > 0 && (
               <span className="badge badge-warn">
-                Excluding: {results.effective_allergens.join(", ")}
+                Excluding {results.effective_allergens.map(humanizeAllergen).join(", ")}
               </span>
             )}
-            <span className="muted">
-              {results.total_restaurants} restaurants · {results.total_dishes} matching safe dishes
+            <span className="muted tabular">
+              {results.total_restaurants} restaurants · {results.total_dishes} safe dishes
               {results.is_eta_estimated ? " · Estimated ETA" : ""}
             </span>
           </div>
@@ -248,59 +473,136 @@ export function DiscoveryPanel({ token, profile, cart, onAddDish }: DiscoveryPan
           )}
 
           {results.restaurants.length === 0 ? (
-            <div className="card">
-              <p style={{ margin: 0 }}>No restaurants match the current safe filters.</p>
+            <div className="card empty-state">
+              <IconSearch size={24} className="empty-state-icon" />
+              <h3>No matching safe restaurants</h3>
+              <p className="muted">
+                No open restaurants in {city} match these filters under your active safety policy.
+              </p>
+              <div className="row" style={{ justifyContent: "center" }}>
+                <button type="button" className="btn btn-sm" onClick={handleResetFilters}>
+                  Clear filters
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() =>
+                    onAskGenie(
+                      `I couldn't find safe ${query.trim() ? `${query.trim()} ` : ""}options in ${city}${budgetText}. Suggest alternatives that match my policy.`,
+                    )
+                  }
+                >
+                  <IconSparkles size={14} />
+                  Ask Genie for alternatives
+                </button>
+              </div>
+              {zeroMatchAlternativesSlot}
             </div>
           ) : (
             <div className="restaurant-list">
               {results.restaurants.map((r) => (
-                <div key={r.id} className="card">
+                <section key={r.id} className="card restaurant-card">
                   <div className="restaurant-head">
                     <div>
-                      <h3 style={{ margin: 0, fontSize: "1.05rem" }}>{r.name}</h3>
-                      <p className="muted" style={{ margin: 0 }}>
-                        {r.cuisine} · {r.city} · ⭐ {r.rating.toFixed(1)} · ~{r.min_eta_minutes} min
-                        ({r.distance_km.toFixed(1)} km)
+                      <h3 className="restaurant-title">{r.name}</h3>
+                      <p className="muted restaurant-meta">
+                        <span>{r.cuisine}</span>
+                        <span>·</span>
+                        <span className="inline-rating">
+                          <IconStar size={13} />
+                          {r.rating.toFixed(1)}
+                        </span>
+                        <span>·</span>
+                        <span className="tabular">
+                          {formatEtaLabel(r.min_eta_minutes, results.is_eta_estimated)}
+                        </span>
+                        <span>·</span>
+                        <span className="tabular">{r.distance_km.toFixed(1)} km</span>
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => openMenu(r.id)}
-                    >
-                      View full menu
-                    </button>
+                    <div className="row">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-genie-soft"
+                        onClick={() =>
+                          onAskGenie(
+                            `Recommend safe dishes from ${r.name}${budgetText}`,
+                          )
+                        }
+                      >
+                        <IconSparkles size={14} />
+                        Ask Genie
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => openMenu(r.id)}
+                      >
+                        Full menu
+                      </button>
+                    </div>
                   </div>
-                  <div className="dish-grid">
-                    {r.matching_dishes.slice(0, 4).map((d) => (
-                      <div key={d.id} className="dish-card">
-                        <div className="between">
-                          <strong style={{ fontSize: "0.9rem" }}>{d.name}</strong>
-                          <span className="badge badge-neutral">Spice {d.spice_level}</span>
+                  <div className="dish-grid dish-grid-3">
+                    {r.matching_dishes.slice(0, 3).map((d) => (
+                      <article key={d.id} className="dish-card">
+                        <div className="dish-card-head">
+                          <strong className="dish-name">{d.name}</strong>
+                          <span className="badge badge-neutral">
+                            {formatSpice(d.spice_level)}
+                          </span>
                         </div>
-                        <span className="muted">
-                          {d.veg_type}
-                          {d.jain_friendly ? " · Jain" : ""} · ~{d.eta_minutes} min
+                        <span className="muted dish-meta-line">
+                          {humanizeDiet(d.veg_type)}
+                          {d.jain_friendly ? " · Jain" : ""} ·{" "}
+                          {formatEtaLabel(d.eta_minutes, results.is_eta_estimated)}
                         </span>
                         <div className="dish-footer">
-                          <strong>{formatINR(d.price)}</strong>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            disabled={addingId === d.id}
-                            onClick={() => handleAdd(d.id, d.restaurant_id)}
-                          >
-                            {addingId === d.id ? "Adding…" : "Add"}
-                          </button>
+                          <strong className="tabular dish-price">{formatINR(d.price)}</strong>
+                          <div className="row" style={{ gap: "0.35rem" }}>
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-genie-sm"
+                              title={`Ask Genie about ${d.name}`}
+                              aria-label={`Ask Genie about ${d.name}`}
+                              onClick={() =>
+                                onAskGenie(
+                                  `Build a safe meal around ${d.name} from ${r.name}${budgetText}`,
+                                )
+                              }
+                            >
+                              <IconSparkles size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={addingId === d.id}
+                              onClick={() => handleAdd(d.id, d.name, d.restaurant_id, r.name)}
+                            >
+                              {addingId === d.id ? "Adding…" : "Add"}
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      </article>
                     ))}
                   </div>
-                </div>
+                </section>
               ))}
             </div>
           )}
         </>
+      )}
+
+      {pendingReplace && (
+        <ConfirmDialog
+          title="Replace your current cart?"
+          description={`Your cart already contains items from ${cart?.restaurant_name ?? "another restaurant"}. Adding "${pendingReplace.dishName}" from ${pendingReplace.restaurantName} will clear your existing cart.`}
+          confirmLabel="Replace cart & add"
+          cancelLabel="Keep current cart"
+          danger
+          busy={addingId === pendingReplace.dishId}
+          onConfirm={confirmReplaceCart}
+          onCancel={() => setPendingReplace(null)}
+        />
       )}
     </div>
   );
