@@ -232,6 +232,7 @@ export function ChatPanel({
         cart_version?: number;
         profile_version?: number;
         high_value_required?: boolean;
+        high_value_approved?: boolean;
         first_approval_granted?: boolean;
       }
     | undefined;
@@ -245,7 +246,9 @@ export function ChatPanel({
 
   const activeStateLabel = busy ? "Sending turn…" : session?.state ?? "READY";
   const needsHighValueStep1 = Boolean(
-    pendingSnap?.high_value_required && !pendingSnap?.first_approval_granted,
+    pendingSnap?.high_value_required &&
+      !pendingSnap?.high_value_approved &&
+      !pendingSnap?.first_approval_granted,
   );
 
   return (
@@ -369,13 +372,29 @@ export function ChatPanel({
             </div>
             {pendingSnap.high_value_required && (
               <div className="hv-gate">
-                <div className={`hv-step ${pendingSnap.first_approval_granted ? "done" : "active"}`}>
+                <div
+                  className={`hv-step ${
+                    pendingSnap.high_value_approved || pendingSnap.first_approval_granted
+                      ? "done"
+                      : "active"
+                  }`}
+                >
                   <span className="hv-step-num">
-                    {pendingSnap.first_approval_granted ? <IconCheck size={12} /> : "1"}
+                    {pendingSnap.high_value_approved || pendingSnap.first_approval_granted ? (
+                      <IconCheck size={12} />
+                    ) : (
+                      "1"
+                    )}
                   </span>
                   <span>Approve high-value total (&gt; ₹2,000)</span>
                 </div>
-                <div className={`hv-step ${pendingSnap.first_approval_granted ? "active" : ""}`}>
+                <div
+                  className={`hv-step ${
+                    pendingSnap.high_value_approved || pendingSnap.first_approval_granted
+                      ? "active"
+                      : ""
+                  }`}
+                >
                   <span className="hv-step-num">2</span>
                   <span>Confirm &amp; place order</span>
                 </div>
