@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -471,3 +472,65 @@ def test_order_stream_emits_snapshot_events_dedupes_and_isolates_owner(
     assert "id: 2" in res_done.text
     assert '"status": "CANCELLED"' in res_done.text
     assert '"reason":"terminal"' in res_done.text
+
+
+async def test_order_stream_closes_immediately_on_logout_revocation(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    import httpx2
+
+    from app.core.database import get_db
+    from app.main import app
+
+    _seed_fixture(db_session)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db_session)
+    transport = httpx2.ASGITransport(app=app)
+
+    async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as http:
+        signup = await http.post(
+            "/api/auth/signup",
+            json={
+                "email": "sse-logout@example.com",
+                "password": "StrongPassword123!",
+                "diet": "veg",
+                "allergens": [],
+                "city": "Bengaluru",
+                "budget": 1000,
+            },
+        )
+        assert signup.status_code == 201
+        tok = signup.json()["token"]
+        hdr = {"Authorization": f"Bearer {tok}"}
+        added = await http.post(
+            "/api/cart/items", headers=hdr, json={"dish_id": "D600", "quantity": 1}
+        )
+        assert added.status_code == 200
+        preview = await http.post("/api/orders/preview", headers=hdr, json={})
+        assert preview.status_code == 201
+        placed = await http.post(
+            "/api/orders",
+            headers=hdr,
+            json={"confirmation_id": preview.json()["confirmation_id"]},
+        )
+        assert placed.status_code == 201
+        order_id = placed.json()["id"]
+
+        chunks: list[str] = []
+
+        async def _consume() -> None:
+            async with http.stream(
+                "GET", f"/api/orders/{order_id}/stream?after_seq=0&max_seconds=10", headers=hdr
+            ) as stream:
+                assert stream.status_code == 200
+                async for line in stream.aiter_text():
+                    chunks.append(line)
+
+        task = asyncio.create_task(_consume())
+        await asyncio.sleep(0.1)
+        out = await http.post("/api/auth/logout", headers=hdr)
+        assert out.status_code == 204
+        await asyncio.wait_for(task, timeout=2.0)
+        body = "".join(chunks)
+        assert '"reason":"unauthorized"' in body

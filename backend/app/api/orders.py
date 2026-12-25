@@ -25,6 +25,7 @@ from app.schemas.order import (
 )
 from app.services import checkout as checkout_svc
 from app.services import lifecycle as lifecycle_svc
+from app.services import stream_signals
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
 
@@ -98,8 +99,9 @@ async def stream_order_events(
     max_seconds: int = Query(default=25, ge=0, le=60),
 ) -> StreamingResponse:
     """Stream owner-scoped persisted order events over SSE with monotonic seq IDs."""
-    user, _ = us
+    user, user_session = us
     user_id = user.id
+    session_id = user_session.id
     initial_order = checkout_svc.get_order(db, user, order_id)
     initial_events = lifecycle_svc.list_order_events(db, user, order_id)
     bind = db.get_bind()
@@ -118,33 +120,49 @@ async def stream_order_events(
             yield 'event: done\ndata: {"reason":"terminal"}\n\n'
             return
 
-        deadline = monotonic() + max_seconds
-        while monotonic() < deadline:
-            if await request.is_disconnected():
-                return
-            await asyncio.sleep(1.0)
-            with SessionLocal(bind=bind) as poll_db:
-                owner = poll_db.get(User, user_id)
-                if owner is None:
+        revoked_event = stream_signals.subscribe_session_revocation(session_id)
+        try:
+            deadline = monotonic() + max_seconds
+            while monotonic() < deadline:
+                if await request.is_disconnected():
+                    return
+                if revoked_event.is_set():
                     yield 'event: done\ndata: {"reason":"unauthorized"}\n\n'
                     return
-                current_order = checkout_svc.get_order(poll_db, owner, order_id)
-                current_events = lifecycle_svc.list_order_events(poll_db, owner, order_id)
-            emitted = False
-            for ev in current_events:
-                if ev.seq > last_seq:
-                    last_seq = ev.seq
-                    emitted = True
-                    payload = json.dumps(ev.model_dump(mode="json"))
-                    yield f"id: {ev.seq}\nevent: order_event\ndata: {payload}\n\n"
-            if emitted or current_order.status in lifecycle_svc.TERMINAL_STATUSES:
-                snap = current_order.model_dump(mode="json")
-                yield f"event: snapshot\ndata: {json.dumps(snap)}\n\n"
-            if current_order.status in lifecycle_svc.TERMINAL_STATUSES:
-                yield 'event: done\ndata: {"reason":"terminal"}\n\n'
-                return
+                try:
+                    await asyncio.wait_for(revoked_event.wait(), timeout=1.0)
+                    yield 'event: done\ndata: {"reason":"unauthorized"}\n\n'
+                    return
+                except TimeoutError:
+                    pass
+                with SessionLocal(bind=bind) as poll_db:
+                    sess = poll_db.get(UserSession, session_id)
+                    if sess is None or sess.revoked_at is not None:
+                        yield 'event: done\ndata: {"reason":"unauthorized"}\n\n'
+                        return
+                    owner = poll_db.get(User, user_id)
+                    if owner is None:
+                        yield 'event: done\ndata: {"reason":"unauthorized"}\n\n'
+                        return
+                    current_order = checkout_svc.get_order(poll_db, owner, order_id)
+                    current_events = lifecycle_svc.list_order_events(poll_db, owner, order_id)
+                emitted = False
+                for ev in current_events:
+                    if ev.seq > last_seq:
+                        last_seq = ev.seq
+                        emitted = True
+                        payload = json.dumps(ev.model_dump(mode="json"))
+                        yield f"id: {ev.seq}\nevent: order_event\ndata: {payload}\n\n"
+                if emitted or current_order.status in lifecycle_svc.TERMINAL_STATUSES:
+                    snap = current_order.model_dump(mode="json")
+                    yield f"event: snapshot\ndata: {json.dumps(snap)}\n\n"
+                if current_order.status in lifecycle_svc.TERMINAL_STATUSES:
+                    yield 'event: done\ndata: {"reason":"terminal"}\n\n'
+                    return
 
-        yield 'event: done\ndata: {"reason":"reconnect"}\n\n'
+            yield 'event: done\ndata: {"reason":"reconnect"}\n\n'
+        finally:
+            stream_signals.unsubscribe_session_revocation(session_id, revoked_event)
 
     return StreamingResponse(
         event_generator(),

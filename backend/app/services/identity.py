@@ -26,6 +26,7 @@ from app.schemas.identity import (
     SignupRequest,
     normalize_allergens,
 )
+from app.services import stream_signals
 
 
 def _issue_session(db: Session, user: User, scope: str, minutes: int) -> str:
@@ -181,8 +182,10 @@ def resolve_session_user(db: Session, authorization: str | None) -> tuple[User, 
 
 
 def revoke_session(db: Session, session: UserSession) -> None:
+    session_id = session.id
     session.revoked_at = datetime.now(UTC)
     db.commit()
+    stream_signals.notify_session_revoked(session_id)
 
 
 def get_profile(db: Session, user: User) -> ProfileResponse:
