@@ -11,7 +11,7 @@
   - **Authentication:** GitHub Actions OIDC (`token.actions.githubusercontent.com`) assuming least-privilege role `twiggy-genie-gha-deploy` locked to this repository's immutable subject claim on `refs/heads/main`. Zero long-lived AWS access keys in GitHub Secrets.
   - **Registry:** Private Amazon ECR repository `twiggy-genie` (`ap-southeast-1`, `scanOnPush=true`, lifecycle policy keeps last 10 images). Lightsail pulls via its `ecrImagePullerRole` with read-only repository policy (`BatchGetImage`, `GetDownloadUrlForLayer`, `BatchCheckLayerAvailability`).
   - **Secrets stored exclusively in GitHub Secrets:** `DATABASE_URL`, `SECRET_KEY` (freshly generated 64-hex for AWS), `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `AWS_DEPLOY_ROLE_ARN`.
-  - **Non-secret configuration:** `LLM_PROVIDER=nvidia`, `LLM_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, `LLM_FALLBACK_PROVIDER=gemini`, `LLM_FALLBACK_MODEL=gemini-3.5-flash-lite`, `LLM_TIMEOUT_SECONDS=20.0`, `LLM_MAX_RETRIES=0`, `LIFECYCLE_WORKER_ENABLED` (repo variable), `MCP_INTERNAL_URL=http://127.0.0.1:8000/mcp` (default in `deploy/start.sh`).
+  - **Non-secret configuration:** `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.5-flash-lite`, `LLM_FALLBACK_PROVIDER=nvidia`, `LLM_FALLBACK_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, `LLM_TIMEOUT_SECONDS=20.0`, `LLM_MAX_RETRIES=0`, `LIFECYCLE_WORKER_ENABLED` (repo variable), `MCP_INTERNAL_URL=http://127.0.0.1:8000/mcp` (default in `deploy/start.sh`). Swapped primary from NVIDIA to Gemini in `E2.8` (`8717e60`, `v23`).
 - **Rollback Procedure (no rebuild required):**
   ```sh
   gh workflow run deploy-aws.yml --ref main -f image_tag=<PREVIOUS_7CHAR_SHA>
@@ -41,4 +41,4 @@
   - `2026-12-22` overnight wake: `~38s` wake window / `0.67s` warm.
   - `2026-12-25` clean 120s idle probe: **`44.75s` cold / `0.37s` warm** (`smoke_deployment.py`: `/health` `0.64s`, `/mcp` ok, 2 SSE events `1.00s` apart).
 - **Cutover safety:** Only resume Render if AWS fails and after fencing AWS `LIFECYCLE_WORKER_ENABLED=false` (never run two active workers against the same Neon DB).
-- **LLM probes:** `uv run --locked python scripts/probe_llm.py <nvidia|gemini> <MODEL_ID>` (active selected pair: `nvidia/nemotron-3.5-lightning-30b-a3b` + `gemini-3.5-flash-lite`; OpenRouter `:free` dropped after `M3.1` rate-limiting).
+- **LLM probes:** `uv run --locked python scripts/probe_llm.py <nvidia|gemini> <MODEL_ID>` (active selected pair as of `v23`: `gemini-3.5-flash-lite` primary + `nvidia/nemotron-3.5-lightning-30b-a3b` fallback; OpenRouter `:free` dropped after `M3.1` rate-limiting).

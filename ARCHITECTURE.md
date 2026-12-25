@@ -6,8 +6,8 @@ One modular Python application (FastAPI `0.168.4` + SQLAlchemy `2.1.10` + Psycop
 
 ```text
 Browser (React/TS) -> REST /api/agent/sessions* <-> AgentController <-> Tool-calling LLM
-                                                        |       (primary: nvidia/nemotron-3.5-lightning-30b-a3b)
-                                                        |       (fallback: gemini-3.5-flash-lite)
+                                                        |       (primary: gemini-3.5-flash-lite)
+                                                        |       (fallback: nvidia/nemotron-3.5-lightning-30b-a3b)
                                            StreamableHTTPMCPClient -+
 External MCP Client (Inspector / SDK) ------------------------------+-> /mcp -+
 Browser REST requests ----------------------------------------------+-> /api -+-> Shared commerce services -> PostgreSQL
@@ -24,12 +24,14 @@ Browser <- SSE /api/orders/{id}/stream <- persisted OrderEvent rows <- CAS lifec
 - **Weather & 6-Daypart Engine (`services/weather.py`, `services/preferences.py`):** Open-Meteo city-level current weather (`15 min` TTL cache, `2.5s` timeout, fail-closed fallback) + 6 IST dayparts (`late_night`/`early_morning`/`morning`/`afternoon`/`evening`/`night`) rendered as inline SVG posters (`DaypartPoster.tsx`) and chat add-on chips.
 - **Agent Host (`0005_agent_sessions`):** `agent_sessions` (state, `referenced_ids_json` incl. `pending_preview`, active restrictions), `agent_messages`, `agent_tool_runs`.
 - **Frontend (`frontend/src/`, `E1`–`E1.1`):** Zero-bloat React `18.3.1` / TypeScript `5.7.2` / Vite `6.0.0` app with custom CSS design system (0 CSS/router/query/icon/markdown runtime dependencies; `75/75` WCAG AA + 1.4.11 contrast across `morning`/`afternoon`/`night`). Single-row topbar + persistent `ConstraintStrip`, split landing/auth (`AuthPanel`), default Genie home (`ChatPanel` + safe AST markdown renderer `lib/markdown.ts`/`MarkdownMessage.tsx` + turn-scoped real `tool_runs` guardrail chips + optimistic user bubble + throttled `aria-live` busy timer + live reply announcement), slide-over `GenieDrawer` with contextual `Ask Genie` handoffs from `DiscoveryPanel`, docked/sheet `CartDrawer`, `QuoteModal` (two-step `> ₹2,000` `hv-gate` stepper), `OrdersPanel` (owner-scoped SSE live tracker + cancel `ConfirmDialog` + policy-checked reorder), `ProfileModal` (optimistic locking), `useDialogFocus` hook, and sticky mobile bottom nav.
-- **Delivered `E2` intelligence (`v19`, `d42069a`):**
+- **Delivered `E2` intelligence (`v19`–`v23`):**
   - `G1`: `POST /api/agent/sessions/{id}/messages/stream` SSE over `fetch` `ReadableStream` (`providers.py:chat_completion_stream_with_fallback`, `controller.py` live `on_event`, blocking `POST /messages` preserved).
-  - `G2` + IST picks: `GET /api/recommendations` (`services/preferences.py`) derives soft `"Your usual"` memory strictly from owner's non-cancelled orders (rechecked against current diet/allergens/budget/hours) + deterministic IST `morning`/`afternoon`/`night` safe picks.
+  - `G2` + IST picks: `GET /api/recommendations` (`services/preferences.py`) derives soft `"Your usual"` memory strictly from owner's non-cancelled orders (rechecked against current diet/allergens/budget/hours) + deterministic 6 IST daypart safe picks (`late_night`/`early_morning`/`morning`/`afternoon`/`evening`/`night`) and live Open-Meteo city weather (`services/weather.py`).
   - `G3`: `useOrderEventStream` lifted into `App.tsx` keeps a single SSE stream across tabs and pushes deduplicated live status cards directly into `ChatPanel` / `GenieDrawer`.
   - `E2.4`: deterministic read-only gating on ambiguous requests (`B-01`), normalized zero-match stop (`B-02`), explicit dish-ID prompt context (`B-03`), no-allergen-relax prose rules (`B-04`), read-only `safe_alternatives` on zero-match discovery, and unified `mcp_max_tool_calls_per_turn=6`.
   - `E2.6b` (`v20`, `0ff52a1`): browser-native `VoiceControl` (`SpeechRecognition` `en-IN`/`hi-IN` editable transcript, never auto-sends spoken `"yes"`/approval; opt-in `speechSynthesis` TTS `OFF` default, stops on mute/unmount).
+  - `E2.7` (`v22`, `5bbf2c1`): shared-link Group Orders (`0006_group_orders`), Open-Meteo weather + 6 IST daypart posters & chat add-ons.
+  - `E2.8` (`v23`, `8717e60`): `disable_thinking=True` (`reasoning_effort="none"` on Gemini 3.x, `enable_thinking=False` on NVIDIA Nemotron), primary-Gemini unsigned `tool_calls` flattening, per-turn EN vs Roman-Hinglish directive, `place_order` schema hidden until `turn_consent_granted` (runtime check preserved), `AbortController` Stop button, live tool labels, smart auto-scroll.
 
 ## Key Invariants
 
@@ -45,7 +47,7 @@ Browser <- SSE /api/orders/{id}/stream <- persisted OrderEvent rows <- CAS lifec
 ## Failure Recovery & Concurrency
 
 - **Checkout & worker races:** `SELECT ... FOR UPDATE` / CAS `UPDATE` with `version` checks and `db.expire(order)` after commit serialize concurrent checkout attempts and cancel-vs-worker transitions.
-- **Provider outages:** `LLM_TIMEOUT_SECONDS=20.0`, `LLM_MAX_RETRIES=0` on interactive turns; fails over from NVIDIA NIM to Gemini on timeout/429/5xx. When both providers fail, REST and MCP commerce flows remain fully usable.
+- **Provider outages:** `LLM_TIMEOUT_SECONDS=20.0`, `LLM_MAX_RETRIES=0` on interactive turns; fails over from Gemini (`gemini-3.5-flash-lite`) to NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`) on timeout/429/5xx, flattening unsigned `tool_calls` before calling Gemini in either role. When both providers fail, REST and MCP commerce flows remain fully usable.
 - **SSE reconnect:** `GET /api/orders/{id}/stream` supports `after_seq` replay and closes on terminal states. Frontend reconciles snapshots and deduplicates events via `frontend/src/lib/events.ts`.
 - **Database recovery:** `backend/scripts/verify_invariants.py` checks 12 DB invariants; `backend/scripts/backup_restore_drill.py` validates online backup/restore with stale confirmation/session invalidation.
 

@@ -21,7 +21,7 @@ Backend owns eligibility, pricing (internal integer paise, public INR rupees), a
 | M0 Foundation | Engineering verified | Post-unlock public repo (`2026-12-21`), CI, secret scan, dataset audit, Caddy/Postgres container |
 | M1 Identity, Catalogue, Discovery, Cart | Engineering verified | Argon2id auth/sessions, 120 restaurants / 3,000 dishes, deterministic policy engine, persistent cart |
 | M2 Checkout, Lifecycle, Remote MCP | Engineering verified | Single-use previews, `> ₹2,000` gate, CAS lifecycle worker, 8-tool Streamable HTTP `/mcp` (`85a16ba`) |
-| M3 Genie Agent & Eval Harness | Engineering verified | `nvidia/nemotron-3.5-lightning-30b-a3b` + `gemini-3.5-flash-lite` fallback, state allowlist, deterministic consent |
+| M3 Genie Agent & Eval Harness | Engineering verified | Originally selected `nvidia/nemotron-3.5-lightning-30b-a3b` + `gemini-3.5-flash-lite` (`M3.1`); swapped to `gemini-3.5-flash-lite` primary in `E2.8` (`8717e60`), state allowlist, deterministic consent |
 | M4 Product UI & Streaming | Engineering verified | Responsive React/TS UI, owner-scoped SSE order stream, event dedupe, inline consent buttons |
 | M5.1 Resilience & Recovery | Engineering verified | 12 DB invariants, isolated backup/restore drill, 8 resilience/adversarial tests ([M5_RESILIENCE.md](docs/M5_RESILIENCE.md)) |
 | M5.2 Final Evaluations | Engineering verified | Full 40-case runs `M5.2.0` → `M5.2.1` → `M5.2.2` (promoted) → `M5.2.3` (rejected) → `M5.2.4` ([M5_EVAL_RESULTS.md](docs/M5_EVAL_RESULTS.md)) |
@@ -30,7 +30,7 @@ Backend owns eligibility, pricing (internal integer paise, public INR rupees), a
 | E0 Production Migration | Verified (`10/10`) | Always-on AWS Lightsail Micro (`ap-southeast-1`), ECR + OIDC CI/CD, loopback MCP fix (`2be5923`), rollback drill |
 | E1 Product & UI Transformation | Verified (`10/10`) | AI-native UI shell, design system & SVG icons (0 new deps), persistent `ConstraintStrip`, `GenieDrawer`, safe React markdown renderer, real `tool_runs` guardrail chips, `ConfirmDialog`, mobile bottom nav, typed `E2` slots |
 | E1.1 Hardening & `v14`–`v17` | Verified (`57785e5`) | Focus traps, `75/75` contrast, `17/17` Vitest, `mcp==2.4.0` SDK fix (`20ef865`), `204` logout drain (`32fb3be`), `tool_runs` parity (`83d5f66`), SSE logout revocation (`57785e5`) |
-| E2.1–E2.7 Full AI Intelligence, `G1`–`G3` & All Bonuses | Verified (`5bbf2c1`, `v22`) | `G1` SSE streaming + live tool chips, `G2` past-order memory, `G3` in-chat order SSE, `E2.4` reliability (`B-01`–`B-05`, `safe_alternatives`, cap `6`), Hinglish consent fixes, 6 IST daypart posters + chat add-ons, live Open-Meteo weather, Voice IN+OUT, and shared-link Group Orders (`0006_group_orders`, `116/116` pytest, `27/27` Vitest, `v22` live verified) |
+| E2.1–E2.8 Full AI Intelligence, `G1`–`G3`, All Bonuses & Chat Polish | Verified (`8717e60`, `v23`) | `G1` SSE streaming + live tool chips, `G2` past-order memory, `G3` in-chat order SSE, `E2.4` reliability (`B-01`–`B-05`, `safe_alternatives`, cap `6`), Hinglish consent fixes, 6 IST daypart posters + chat add-ons, live Open-Meteo weather, Voice IN+OUT, shared-link Group Orders (`0006_group_orders`), and `E2.8` chat polish (`disable_thinking` flags, primary-Gemini flattening, Roman-Hinglish directive, `gemini-3.5-flash-lite` primary, `Stop` button, `118/118` pytest, `27/27` Vitest, `v23` live verified) |
 
 ## Quick Start (Local)
 
@@ -130,7 +130,7 @@ Headline progression across full 40-case runs (denominator = all 40 attempted or
 - Single-instance AWS Lightsail Micro host (`0.25 vCPU`, `1 GB RAM`, no automatic failover; Render Free kept suspended as fallback).
 - Organizer `intents.json` contains 40 cases across 13 unique request texts; 39/40 omit `budget` (defaulted to `₹500` by runner).
 - Two dataset mismatches exist (`#5` Pune 10× paneer biryani under ₹400; `#6` `Spice House 7` vs `R007 Dosa Junction 7`); high-value `> ₹2,000` and `R007` injection checks are verified via deterministic tests and live SDK proofs.
-- `G1`–`G3`, Hinglish consent coverage, 6 IST daypart posters + chat add-ons, live Open-Meteo weather (with fail-closed fallback), browser-native Voice IN+OUT, and shared-link Group Orders are all live on `v22`. Physical human microphone/speaker test and NVDA walkthrough (`E3.6`) remain pending human runs.
+- `G1`–`G3`, Hinglish consent coverage, 6 IST daypart posters + chat add-ons, live Open-Meteo weather (with fail-closed fallback), browser-native Voice IN+OUT, shared-link Group Orders, and `E2.8` chat polish (`disable_thinking`, `gemini-3.5-flash-lite` primary) are all live on `v23`. Physical human microphone/speaker test and NVDA walkthrough (`E3.6`) remain pending human runs.
 - `cost` is reported as `None` (unknown) where free/preview LLM providers omit uniform pricing metadata.
 
 ## Documentation
