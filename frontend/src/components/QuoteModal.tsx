@@ -128,7 +128,9 @@ export function QuoteModal({
           <div className="muted quote-eta-row">
             <IconClock size={13} />
             <span>
-              Estimated delivery ({formatEtaLabel(preview.eta_minutes, preview.is_eta_estimated)})
+              {preview.is_eta_estimated
+                ? `Estimated delivery · ${formatEtaLabel(preview.eta_minutes, false)}`
+                : `Delivery · ${formatEtaLabel(preview.eta_minutes, false)}`}
             </span>
           </div>
           <div className="muted mono quote-conf-id">
