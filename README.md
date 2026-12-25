@@ -1,7 +1,7 @@
 # Twiggy Genie
 
 Simulated food ordering platform for six Indian cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune).
-Authenticated external assistants and Twiggy's own streaming web agent use the **same remote MCP tools** on `/mcp`.
+Authenticated external assistants and Twiggy's own web agent use the **same remote MCP tools** on `/mcp`.
 Backend owns eligibility, pricing (internal integer paise, public INR rupees), approval checks, and order state.
 
 ## Live URLs
@@ -10,7 +10,7 @@ Backend owns eligibility, pricing (internal integer paise, public INR rupees), a
 - **MCP endpoint (Streamable HTTP):** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp
 - **Health check:** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/health
 - **Eval token route:** `POST https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/api/eval/token`
-- **Fallback deployment (Render Free, cold-start ~30–45s):** https://twiggy-genie-staring.onrender.com
+- **Emergency fallback (Render Free, suspended):** https://twiggy-genie-staring.onrender.com (Auto-Deploy `Off`; single active worker runs on AWS Lightsail)
 
 > **Note:** Primary production now runs always-on in AWS Lightsail Container Service (`ap-southeast-1`, Singapore), co-located with Neon PostgreSQL. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
@@ -29,6 +29,8 @@ Backend owns eligibility, pricing (internal integer paise, public INR rupees), a
 | M5.4 Release Verification | Engineering verified | Render deploy, rollback drill, and Neon restore drill verified ([STATUS.md](docs/STATUS.md)) |
 | E0 Production Migration | Verified (`10/10`) | Always-on AWS Lightsail Micro (`ap-southeast-1`), ECR + OIDC CI/CD, loopback MCP fix (`2be5923`), rollback drill |
 | E1 Product & UI Transformation | Verified (`10/10`) | AI-native UI shell, design system & SVG icons (0 new deps), persistent `ConstraintStrip`, `GenieDrawer`, safe React markdown renderer, real `tool_runs` guardrail chips, `ConfirmDialog`, mobile bottom nav, typed `E2` slots |
+| E1.1 Hardening & `v14`–`v17` | Verified (`57785e5`) | Focus traps, `75/75` contrast, `17/17` Vitest, `mcp==2.4.0` SDK fix (`20ef865`), `204` logout drain (`32fb3be`), `tool_runs` parity (`83d5f66`), SSE logout revocation (`57785e5`) |
+| E2.1–E2.2 Scope & `v17` Baseline | Verified (`22ee27f`) | `G1`–`G3` wording code-audited (`G1` streaming & `G3` in-chat SSE flagged PARTIAL → `E2.3`); `v17` local 40-case (`39/40`, `#4` false mutation) & live MT (`6/6` policy checks) captured |
 
 ## Quick Start (Local)
 
@@ -128,7 +130,7 @@ Headline progression across full 40-case runs (denominator = all 40 attempted or
 - Single-instance AWS Lightsail Micro host (`0.25 vCPU`, `1 GB RAM`, no automatic failover; Render Free kept suspended as fallback).
 - Organizer `intents.json` contains 40 cases across 13 unique request texts; 39/40 omit `budget` (defaulted to `₹500` by runner).
 - Two dataset mismatches exist (`#5` Pune 10× paneer biryani under ₹400; `#6` `Spice House 7` vs `R007 Dosa Junction 7`); high-value `> ₹2,000` and `R007` injection checks are verified via deterministic tests and live SDK proofs.
-- Optional voice, group orders, and weather are explicitly deferred.
+- `G1` live turn streaming and `G3` in-chat SSE order tracking are partial on `v17` (scheduled in `E2.3a`–`E2.3b`). `G2` past-order preference memory, Hinglish depth, and time-of-day suggestions are scheduled in `E2.5`–`E2.6a`. Voice IN/OUT is conditional (`E2.6b`); weather and shared-link group orders are deferred.
 - `cost` is reported as `None` (unknown) where free/preview LLM providers omit uniform pricing metadata.
 
 ## Documentation
@@ -139,6 +141,9 @@ Headline progression across full 40-case runs (denominator = all 40 attempted or
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
 - [docs/E1_1_AUDIT.md](docs/E1_1_AUDIT.md)
 - [docs/E1_2_IA_AND_JOURNEYS.md](docs/E1_2_IA_AND_JOURNEYS.md)
+- [docs/E2_1_SCOPE_AND_RUBRIC.md](docs/E2_1_SCOPE_AND_RUBRIC.md)
+- [docs/E2_2_BASELINE_EVAL.md](docs/E2_2_BASELINE_EVAL.md)
+- [docs/NVDA_CHECKLIST.md](docs/NVDA_CHECKLIST.md)
 - [docs/EVAL_MATRIX.md](docs/EVAL_MATRIX.md)
 - [docs/M2_LIVE_PROOF.md](docs/M2_LIVE_PROOF.md)
 - [docs/M3_MODEL_SELECTION.md](docs/M3_MODEL_SELECTION.md)
