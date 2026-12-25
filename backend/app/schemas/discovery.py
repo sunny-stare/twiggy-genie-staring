@@ -64,6 +64,21 @@ class RestaurantDiscoveryItem(BaseModel):
     matching_dishes: list[DishSummary]
 
 
+class SafeAlternativeItem(BaseModel):
+    dish_id: str
+    restaurant_id: str
+    restaurant_name: str
+    cuisine: str
+    name: str
+    veg_type: str
+    jain_friendly: bool
+    spice_level: int
+    price: int | float
+    eta_minutes: int
+    rating: float
+    allergens: list[str]
+
+
 class SearchRestaurantsResponse(BaseModel):
     city: str
     eta_basis: str
@@ -75,6 +90,8 @@ class SearchRestaurantsResponse(BaseModel):
     total_dishes: int
     conflict: str | None = None
     message: str | None = None
+    safe_alternatives: list[SafeAlternativeItem] = Field(default_factory=list)
+    relaxed_filters: list[str] = Field(default_factory=list)
 
 
 class RestaurantInfo(BaseModel):

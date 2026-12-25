@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 AgentState = Literal[
@@ -306,3 +307,106 @@ def merge_restrictions(
                 min(prev_b, budget) if isinstance(prev_b, (int, float)) else budget
             )
     return updated
+
+
+_DISH_ID_RE = re.compile(r"\bD\d{4}\b", re.IGNORECASE)
+_SEARCH_STOPWORDS = frozenset(
+    {
+        "food",
+        "dish",
+        "dishes",
+        "meal",
+        "item",
+        "items",
+        "please",
+        "pls",
+        "for",
+        "two",
+        "the",
+        "a",
+        "an",
+        "me",
+        "i",
+        "want",
+        "order",
+        "some",
+        "something",
+        "under",
+        "in",
+        "of",
+        "with",
+        "without",
+        "no",
+    }
+)
+_AMBIGUOUS_OPEN_RE = re.compile(
+    r"^\s*(?:something\s+(?:nice|good|tasty|yummy|different|else)|"
+    r"anything\s+(?:good|nice|tasty)?|"
+    r"surprise\s+me|what(?:'s|\s+is)\s+good|what\s+should\s+i\s+(?:eat|order)|"
+    r"recommend\s+something|idk|suggest\s+something)\s*[?.!]*\s*$",
+    re.IGNORECASE,
+)
+_DEICTIC_EDIT_RE = re.compile(
+    r"\b(make\s+it\s+(?:two|three|2|3|double)|double\s+it|add\s+another|one\s+more|"
+    r"same\s+again|less\s+spicy|more\s+spicy|make\s+that)\b",
+    re.IGNORECASE,
+)
+_READ_ONLY_TOOLS = frozenset({"search_restaurants", "get_menu", "view_cart", "track_order"})
+
+
+def read_only_tools_for_state(state: str) -> frozenset[str]:
+    """Return only read-only tools permitted in the given state (no cart/order mutations)."""
+    return allowed_tools_for_state(state) & _READ_ONLY_TOOLS
+
+
+def is_ambiguous_request(user_text: str, *, has_cart_items: bool) -> bool:
+    """Detect clearly ambiguous requests that must clarify before any cart/order mutation.
+
+    Covers:
+      - Open-ended non-actionable prompts (e.g. 'something nice', 'surprise me').
+      - Deictic cart edits (e.g. 'make it two') when the user's cart is empty.
+    """
+    cleaned = user_text.strip()
+    if not cleaned:
+        return True
+    if _AMBIGUOUS_OPEN_RE.match(cleaned):
+        return True
+    if not has_cart_items and _DEICTIC_EDIT_RE.search(cleaned):
+        return True
+    return False
+
+
+def extract_explicit_dish_ids(user_text: str) -> list[str]:
+    """Extract deduplicated canonical dish IDs (D0001-D9999) explicitly named by the user."""
+    seen: list[str] = []
+    for match in _DISH_ID_RE.findall(user_text):
+        upper = match.upper()
+        if upper not in seen:
+            seen.append(upper)
+    return seen
+
+
+def normalize_search_signature(arguments: dict[str, Any]) -> str:
+    """Normalize search_restaurants arguments to catch semantically equivalent repeat loops."""
+
+    def _norm_tokens(raw: Any) -> str:
+        if not raw:
+            return ""
+        parts = re.split(r"[^a-z0-9]+", str(raw).lower())
+        kept = sorted({p for p in parts if p and p not in _SEARCH_STOPWORDS})
+        return " ".join(kept)
+
+    city = str(arguments.get("city") or "").strip().lower()
+    diet = str(arguments.get("diet") or "").strip().lower().replace("non_veg", "nonveg")
+    cuisine = _norm_tokens(arguments.get("cuisine"))
+    query = _norm_tokens(arguments.get("query"))
+    max_p = arguments.get("max_price")
+    max_plt = arguments.get("max_price_lt")
+    max_eta = arguments.get("max_eta")
+    allergens = sorted(
+        {str(a).strip().lower() for a in (arguments.get("exclude_allergens") or []) if a}
+    )
+    return (
+        f"c={city}|d={diet}|cu={cuisine}|q={query}"
+        f"|p={max_p}|plt={max_plt}|e={max_eta}|a={','.join(allergens)}"
+    )

@@ -496,6 +496,60 @@ export function DiscoveryPanel({
                   Ask Genie for alternatives
                 </button>
               </div>
+              {results.safe_alternatives && results.safe_alternatives.length > 0 && (
+                <div className="safe-alts-box" role="region" aria-label="Safe alternatives">
+                  <div className="safe-alts-head">
+                    <strong>Safe alternatives within your policy</strong>
+                    {results.relaxed_filters && results.relaxed_filters.length > 0 && (
+                      <span className="muted">
+                        Relaxed only: {results.relaxed_filters.join(", ")} (all diet, allergen &
+                        budget rules preserved)
+                      </span>
+                    )}
+                  </div>
+                  <div className="safe-alts-grid">
+                    {results.safe_alternatives.map((alt) => (
+                      <article key={alt.dish_id} className="safe-alt-card">
+                        <div className="between">
+                          <strong>{alt.name}</strong>
+                          <span className="badge badge-ok">Safe</span>
+                        </div>
+                        <span className="muted">
+                          {alt.restaurant_name} · {alt.cuisine} · {formatINR(alt.price)} · ~
+                          {alt.eta_minutes} min
+                        </span>
+                        <div className="row">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() =>
+                              void handleAdd(
+                                alt.dish_id,
+                                alt.name,
+                                alt.restaurant_id,
+                                alt.restaurant_name,
+                              )
+                            }
+                          >
+                            Add to cart
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-genie-soft"
+                            onClick={() =>
+                              onAskGenie(
+                                `Tell me about ${alt.name} (${alt.dish_id}) from ${alt.restaurant_name}`,
+                              )
+                            }
+                          >
+                            Ask Genie
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              )}
               {zeroMatchAlternativesSlot}
             </div>
           ) : (
