@@ -26,6 +26,20 @@ export function MarkdownMessage({ text }: { text: string }) {
   return (
     <div className="md-body">
       {blocks.map((block, idx) => {
+        if (block.type === "heading") {
+          if (block.level === 3) {
+            return (
+              <h3 key={idx} className="md-heading">
+                {renderInline(block.tokens)}
+              </h3>
+            );
+          }
+          return (
+            <h4 key={idx} className="md-heading md-heading-sm">
+              {renderInline(block.tokens)}
+            </h4>
+          );
+        }
         if (block.type === "ul") {
           return (
             <ul key={idx} className="md-list">

@@ -174,10 +174,11 @@ test("markdown parser safely tokenizes bold, italic, code, and lists", () => {
   ]);
 
   const blocks = parseMarkdownBlocks(
-    "Safe picks:\n- **Idli** (₹120)\n- **Dosa** (₹180)\n\n1. Add\n2. Confirm",
+    "### Safe picks\n- **Idli** (₹120)\n- **Dosa** (₹180)\n\n1. Add\n2. Confirm",
   );
   assert.equal(blocks.length, 3);
-  assert.equal(blocks[0].type, "paragraph");
+  assert.equal(blocks[0].type, "heading");
+  assert.equal(blocks[0].level, 4);
   assert.equal(blocks[1].type, "ul");
   assert.equal(blocks[1].items.length, 2);
   assert.equal(blocks[2].type, "ol");

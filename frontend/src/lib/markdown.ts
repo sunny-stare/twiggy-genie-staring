@@ -5,6 +5,7 @@ export type InlineToken =
   | { type: "code"; value: string };
 
 export type MarkdownBlock =
+  | { type: "heading"; level: 3 | 4; tokens: InlineToken[] }
   | { type: "paragraph"; tokens: InlineToken[] }
   | { type: "ul"; items: InlineToken[][] }
   | { type: "ol"; items: InlineToken[][] };
@@ -40,6 +41,7 @@ export function parseInlineMarkdown(input: string): InlineToken[] {
   return tokens.length > 0 ? tokens : [{ type: "text", value: input }];
 }
 
+const HEADING_RE = /^\s*(#{1,4})\s+(.*)$/;
 const BULLET_RE = /^\s*[-*•]\s+(.*)$/;
 const ORDERED_RE = /^\s*\d+[.)]\s+(.*)$/;
 
@@ -70,6 +72,18 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
     if (!line.trim()) {
       flushParagraph();
       flushList();
+      continue;
+    }
+
+    const headingMatch = line.match(HEADING_RE);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      blocks.push({
+        type: "heading",
+        level: headingMatch[1].length <= 2 ? 3 : 4,
+        tokens: parseInlineMarkdown(headingMatch[2].trim()),
+      });
       continue;
     }
 
