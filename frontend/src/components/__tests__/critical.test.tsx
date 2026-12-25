@@ -674,4 +674,169 @@ describe("OrdersPanel — cancel ConfirmDialog & single banner", () => {
     expect(screen.getByRole("button", { name: "Order with Genie" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Browse Menu" })).toBeInTheDocument();
   });
+
+  it("registers synchronous abort callback and stops SSE cleanly without error banner", async () => {
+    const abortHolder: { fn: (() => void) | null } = { fn: null };
+    let capturedSignal: AbortSignal | undefined;
+
+    vi.spyOn(api, "getOrder").mockResolvedValue(BASE_ORDER);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      capturedSignal = init?.signal as AbortSignal | undefined;
+      return new Promise(() => {
+        // hold stream open until aborted
+      });
+    });
+
+    render(
+      <OrdersPanel
+        token="tok"
+        orders={[BASE_ORDER]}
+        selectedOrderId={BASE_ORDER.id}
+        onSelectOrder={vi.fn()}
+        onOrderUpdated={vi.fn()}
+        onRefreshOrders={vi.fn().mockResolvedValue(undefined)}
+        onReorderDish={vi.fn().mockResolvedValue(undefined)}
+        onGoToGenie={vi.fn()}
+        onGoToMenu={vi.fn()}
+        onRegisterStreamAbort={(fn) => {
+          abortHolder.fn = fn;
+        }}
+      />,
+    );
+
+    await waitFor(() => expect(abortHolder.fn).toBeTypeOf("function"));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    abortHolder.fn?.();
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fetchSpy.mockRestore();
+  });
+});
+
+describe("ChatPanel — cancel preview & live reply announcements", () => {
+  it("cancels pending preview via Cancel preview button without calling approveAgentPreview", async () => {
+    const user = userEvent.setup();
+    const session = makePendingSession({ total: 2001, highValueRequired: true });
+    const approveSpy = vi.spyOn(api, "approveAgentPreview");
+    const onOrderPlaced = vi.fn().mockResolvedValue(undefined);
+    const sendSpy = vi.spyOn(api, "sendAgentMessage").mockResolvedValue({
+      session_id: "ags_test",
+      turn_index: 2,
+      state: "CART_ACTIVE",
+      reply: "Cancelled pending preview conf_hv1.",
+      pending_confirmation_id: null,
+      active_restrictions: {},
+      referenced_ids: {},
+      tool_runs: [],
+      events: [],
+      terminated_reason: "consent_declined",
+      error: null,
+    });
+    vi.spyOn(api, "getAgentSession").mockResolvedValue({
+      ...session,
+      state: "CART_ACTIVE",
+      pending_confirmation_id: null,
+      referenced_ids: {},
+      messages: [
+        ...session.messages,
+        { id: "m3", turn_index: 2, role: "user", content: "cancel" },
+        { id: "m4", turn_index: 2, role: "assistant", content: "Cancelled pending preview conf_hv1." },
+      ],
+    });
+
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={session}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={onOrderPlaced}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Cancel preview" }));
+    await waitFor(() => expect(sendSpy).toHaveBeenCalledWith("tok", "ags_test", "cancel"));
+    expect(approveSpy).not.toHaveBeenCalled();
+    expect(onOrderPlaced).not.toHaveBeenCalled();
+  });
+
+  it("announces new assistant replies via aria-live without announcing initial history", async () => {
+    const initial = makePendingSession({ total: 500, highValueRequired: false });
+    initial.pending_confirmation_id = null;
+
+    const { rerender } = render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={initial}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    const statusesBefore = screen.getAllByRole("status").map((el) => el.textContent);
+    expect(statusesBefore.join(" ")).not.toContain("Here is your preview.");
+
+    rerender(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={{
+          ...initial,
+          messages: [
+            ...initial.messages,
+            { id: "m9", turn_index: 2, role: "assistant", content: "Added **Idli** to cart." },
+          ],
+        }}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const text = screen.getAllByRole("status").map((el) => el.textContent).join(" ");
+      expect(text).toContain("Genie replied: Added Idli to cart.");
+    });
+  });
+});
+
+describe("Modal focus management", () => {
+  it("moves focus inside QuoteModal on open and restores trigger focus on close", async () => {
+    const user = userEvent.setup();
+    const trigger = document.createElement("button");
+    trigger.textContent = "Open quote";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    const { unmount } = render(
+      <QuoteModal
+        token="tok"
+        preview={makePreview()}
+        onClose={vi.fn()}
+        onRefreshQuote={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onPreviewUpdated={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Close quote modal" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+    unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
 });

@@ -115,21 +115,29 @@ const themes = {
 };
 
 const PAIRS = [
-  ["--ink", "--bg", 4.5],
-  ["--ink", "--surface", 4.5],
-  ["--ink", "--surface-alt", 4.5],
-  ["--ink-secondary", "--bg", 4.5],
-  ["--ink-secondary", "--surface", 4.5],
-  ["--ink-secondary", "--surface-alt", 4.5],
-  ["--muted", "--bg", 4.5],
-  ["--muted", "--surface", 4.5],
-  ["--muted", "--surface-alt", 4.5],
-  ["--accent", "--bg", 4.5],
-  ["--accent", "--surface", 4.5],
-  ["--accent", "--accent-soft", 4.5],
-  ["--ok", "--ok-soft", 4.5],
-  ["--warn", "--warn-soft", 4.5],
-  ["--danger", "--danger-soft", 4.5],
+  // Normal text (WCAG AA 4.5:1)
+  ["--ink", "--bg", 4.5, "text"],
+  ["--ink", "--surface", 4.5, "text"],
+  ["--ink", "--surface-alt", 4.5, "text"],
+  ["--ink-secondary", "--bg", 4.5, "text"],
+  ["--ink-secondary", "--surface", 4.5, "text"],
+  ["--ink-secondary", "--surface-alt", 4.5, "text"],
+  ["--muted", "--bg", 4.5, "text"],
+  ["--muted", "--surface", 4.5, "text"],
+  ["--muted", "--surface-alt", 4.5, "text"],
+  ["--accent", "--bg", 4.5, "text"],
+  ["--accent", "--surface", 4.5, "text"],
+  ["--accent", "--accent-soft", 4.5, "text"],
+  ["--ok", "--ok-soft", 4.5, "text"],
+  ["--warn", "--warn-soft", 4.5, "text"],
+  ["--danger", "--danger-soft", 4.5, "text"],
+  // Large text / icons & non-text control boundaries (WCAG 1.4.3 large / 1.4.11 UI 3.0:1)
+  ["--rating-color", "--surface", 3.0, "large/icon"],
+  ["--accent", "--bg", 3.0, "focus-ring"],
+  ["--accent", "--surface", 3.0, "focus-ring"],
+  ["--border-strong", "--bg", 3.0, "control-border"],
+  ["--border-strong", "--surface", 3.0, "control-border"],
+  ["--border-strong", "--surface-alt", 3.0, "control-border"],
 ];
 
 let totalChecks = 0;
@@ -143,7 +151,7 @@ for (const [themeName, vars] of Object.entries(themes)) {
     continue;
   }
 
-  for (const [fgKey, bgKey, threshold] of PAIRS) {
+  for (const [fgKey, bgKey, threshold, kind] of PAIRS) {
     const fgRaw = parseColor(vars[fgKey]);
     const bgRaw = parseColor(vars[bgKey]);
     if (!fgRaw || !bgRaw) {
@@ -157,7 +165,7 @@ for (const [themeName, vars] of Object.entries(themes)) {
     totalChecks++;
     if (ratio < threshold) {
       console.error(
-        `[FAIL] ${themeName}: ${fgKey} (${vars[fgKey]}) on ${bgKey} (${vars[bgKey]}) = ${ratio.toFixed(2)}:1 (min ${threshold}:1)`,
+        `[FAIL] ${themeName} [${kind}]: ${fgKey} (${vars[fgKey]}) on ${bgKey} (${vars[bgKey]}) = ${ratio.toFixed(2)}:1 (min ${threshold}:1)`,
       );
       failures++;
     }

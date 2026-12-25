@@ -73,12 +73,15 @@ export function ChatPanel({
   const [pendingUserText, setPendingUserText] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
+  const [replyAnnouncement, setReplyAnnouncement] = useState("");
   const [approving, setApproving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastTurnToolRuns, setLastTurnToolRuns] = useState<AgentToolRunItem[] | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const lastAnnouncedBucketRef = useRef<number>(-1);
+  const lastAnnouncedAssistantIdRef = useRef<string | null>(null);
+  const hasHydratedMessagesRef = useRef(false);
 
   useEffect(() => {
     if (!busy) {
@@ -114,6 +117,22 @@ export function ChatPanel({
   const visibleMessages = (session?.messages ?? []).filter(
     (m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0,
   );
+
+  // Announce ONLY genuinely new assistant replies (never hydrated history on initial load).
+  useEffect(() => {
+    const assistantMsgs = visibleMessages.filter((m) => m.role === "assistant");
+    const latest = assistantMsgs[assistantMsgs.length - 1] ?? null;
+    if (!hasHydratedMessagesRef.current) {
+      hasHydratedMessagesRef.current = true;
+      lastAnnouncedAssistantIdRef.current = latest?.id ?? null;
+      return;
+    }
+    if (latest && latest.id !== lastAnnouncedAssistantIdRef.current) {
+      lastAnnouncedAssistantIdRef.current = latest.id;
+      const plain = latest.content.replace(/[*`#]/g, "").replace(/\s+/g, " ").trim();
+      setReplyAnnouncement(`Genie replied: ${plain.slice(0, 240)}`);
+    }
+  }, [visibleMessages]);
 
   // Never fall back to old session tool runs after a turn explicitly ran 0 tools.
   const isCurrentTurnTrace = lastTurnToolRuns !== null;
@@ -175,6 +194,8 @@ export function ChatPanel({
     setInput("");
     setPendingUserText(null);
     setLastTurnToolRuns(null);
+    setReplyAnnouncement("");
+    lastAnnouncedAssistantIdRef.current = null;
     await onNewSession();
   }
 
@@ -285,6 +306,9 @@ export function ChatPanel({
       {/* Throttled screen-reader announcement (start + every 15s, never every second) */}
       <span className="sr-only" role="status" aria-live="polite">
         {liveAnnouncement}
+      </span>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {replyAnnouncement}
       </span>
 
       <div className="chat-messages">
@@ -400,18 +424,28 @@ export function ChatPanel({
                 </div>
               </div>
             )}
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={approving}
-              onClick={handleApprovePending}
-            >
-              {approving
-                ? "Processing approval…"
-                : needsHighValueStep1
-                  ? "Step 1: Approve high-value order (> ₹2,000)"
-                  : "Approve & place order"}
-            </button>
+            <div className="row" style={{ gap: "0.45rem" }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={approving || busy}
+                onClick={handleApprovePending}
+              >
+                {approving
+                  ? "Processing approval…"
+                  : needsHighValueStep1
+                    ? "Step 1: Approve high-value order (> ₹2,000)"
+                    : "Approve & place order"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={approving || busy}
+                onClick={() => void sendText("cancel", false)}
+              >
+                Cancel preview
+              </button>
+            </div>
           </div>
         )}
 

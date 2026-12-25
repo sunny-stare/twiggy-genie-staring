@@ -125,9 +125,19 @@ Design principle: AI-native food-ordering platform where Genie is central (not a
 |---|---|---|---|---|
 | `E1-G01` | Inline `ChatPanel` high-value gate (`₹2,000` vs `₹2,001`, premature execution block, stale `CONFIRMATION_CONSUMED`) | P0 | **Closed** | `4806ed0`: audited against `backend/app/api/agent.py` & `consent.py`; fixed `CONFIRMATION_CONSUMED` in `lib/events.ts` and `high_value_approved` visual check in `ChatPanel.tsx`; verified in `critical.test.tsx` (`13/13`), backend `pytest` (`10/10`), and `CI` `51805534368`. |
 | `E1-G02` | React/DOM component regression tests (`Vitest`, `jsdom`, RTL) | P1 | **Closed** | `4806ed0`: `devDependencies` only (zero runtime bloat); `vitest.config.ts` + `src/components/__tests__/critical.test.tsx` (`13/13`); passed in `CI` `51805534368` (`frontend` `15s`). |
-| `E1-G03` | Human accessibility walkthrough (NVDA/VoiceOver + real monitor check) | P2 | Deferred → final submission QA | Automated checks cannot certify full WCAG compliance; carried cleanly to `E3`. |
-| `E1-G04` | Automated WCAG AA contrast validation across `morning`/`afternoon`/`night` | P1 | **Closed** | `4806ed0`: `frontend/scripts/check-contrast.mjs`; caught & fixed Night `--grad-primary` `#8b5cf6` (`4.23:1`) → `#7c3aed`; `57/57` passed in `CI` `51805534368`. |
-| `E1-G05` | Logout/SSE `net::ERR_ABORTED` HUD console noise on sign-out transition | P3 | Documented / Deferred | `POST /api/auth/logout` returns HTTP `204` cleanly; active SSE stream aborts by design on unmount/sign-out. Revisit only if reproducible functional failure appears. |
+| `E1-G03` | Human accessibility walkthrough (NVDA/VoiceOver + real monitor check) | P2 | Deferred → final submission QA | Automated checks cannot certify full WCAG compliance; checklist at [NVDA_CHECKLIST.md](NVDA_CHECKLIST.md) (`Pending human run`), carried cleanly to `E3`. |
+| `E1-G04` | Automated WCAG AA + 1.4.11 contrast validation across `morning`/`afternoon`/`night` | P1 | **Closed** | `4806ed0` (`57/57` text/gradient AA) + follow-up hardening (`75/75` adding `3:1` control borders, focus rings, rating icon after fixing `--border-strong` tokens in all 3 themes). |
+| `E1-G05` | Logout/SSE `net::ERR_ABORTED` HUD console noise on sign-out transition | P3 | **Mitigated / Documented** | `OrdersPanel` now registers synchronous `abortStream()` called **before** `POST /api/auth/logout` (`204`); local live check confirmed zero error toast, zero reconnect loop, and `401` on `/api/profile`, `/api/cart`, `/api/orders` after logout. Benign Playwright HUD `net::ERR_ABORTED` on `204` remains non-blocking. |
+
+### Deferred Errors & Unverified Items (Scheduled After `E2.1`)
+
+| Item | Type | Observed Evidence | Target |
+|---|---|---|---|
+| Nemotron `add_to_cart` non-integer `quantity` (`VALIDATION_ERROR: "quantity must be an integer between 1 and 50"`) | Backend / LLM defect | Local live chat `"Add 7 plates of Medu Vada..."` hit 5× `VALIDATION_ERROR` and 8-call safety cap after adding `1×`; follow-up `"Increase the quantity to 7..."` hit 4× `VALIDATION_ERROR`. Likely string/float `quantity` vs strict `isinstance(qty, int)` in `app/agent/policy.py`. | **After `E2.1`** |
+| Live chat single-turn `> ₹2,000` cart build (without manual Cart `+` bump) | Unverified live path | Blocked solely by the `add_to_cart` `quantity` defect above. Inline `ChatPanel` `hv-gate` itself (`₹2,387` `Step 1` → `Step 2` → `Cancel preview`) **passed** live locally after bumping qty via Cart `+`, and backend rejected `₹2,046` with `403 HIGH_VALUE_APPROVAL_REQUIRED`. | **After `E2.1`** |
+| `TurnResult.tool_runs` omits `provider`/`model`/`turn_index` in live turn response | Transparency gap | Persisted in DB `AgentToolRun` (`GET /api/agent/sessions/{id}`) but omitted in `controller.py` live `TurnResult.tool_runs` return dict. | **After `E2.1`** |
+| NVDA manual screen-reader pass ([NVDA_CHECKLIST.md](NVDA_CHECKLIST.md)) | Unverified human AT | Automated focus trap (`useDialogFocus` live + Vitest), live reply `aria-live`, and `75/75` contrast passed; physical NVDA walkthrough remains `Pending human run`. | **`E3`** |
+| Benign Playwright HUD `net::ERR_ABORTED` on `POST /api/auth/logout -> 204` | Tooling noise | HTTP `204` returned cleanly with zero error toast and zero SSE reconnect loop. | Deferred (non-blocking) |
 
 **Handoff to `E2`:** Polished product, reusable frontend components, feature extension points, deployed release, and UI regression evidence.
 

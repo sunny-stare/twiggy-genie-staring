@@ -28,6 +28,7 @@ interface OrdersPanelProps {
   onReorderDish: (dishId: string, quantity: number) => Promise<void>;
   onGoToGenie: () => void;
   onGoToMenu: () => void;
+  onRegisterStreamAbort?: (abortFn: (() => void) | null) => void;
 }
 
 export function OrdersPanel({
@@ -40,6 +41,7 @@ export function OrdersPanel({
   onReorderDish,
   onGoToGenie,
   onGoToMenu,
+  onRegisterStreamAbort,
 }: OrdersPanelProps) {
   const [streamState, setStreamState] = useState<"idle" | "live" | "reconnecting" | "done">("idle");
   const [cancelling, setCancelling] = useState(false);
@@ -69,6 +71,19 @@ export function OrdersPanel({
     const controller = new AbortController();
     let active = true;
     let reconnectTimer: number | undefined;
+
+    function abortStream() {
+      active = false;
+      if (reconnectTimer !== undefined) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+      if (!controller.signal.aborted) {
+        controller.abort();
+      }
+    }
+
+    onRegisterStreamAbort?.(abortStream);
 
     async function connectLoop() {
       const current = selectedRef.current;
@@ -132,13 +147,10 @@ export function OrdersPanel({
     void connectLoop();
 
     return () => {
-      active = false;
-      controller.abort();
-      if (reconnectTimer !== undefined) {
-        window.clearTimeout(reconnectTimer);
-      }
+      onRegisterStreamAbort?.(null);
+      abortStream();
     };
-  }, [token, selectedOrder?.id, selectedOrder?.status, onOrderUpdated]);
+  }, [token, selectedOrder?.id, selectedOrder?.status, onOrderUpdated, onRegisterStreamAbort]);
 
   async function handleCancelConfirm() {
     if (!selectedOrder) return;
