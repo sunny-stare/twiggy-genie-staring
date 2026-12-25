@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import httpx2
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import CallToolResult, TextContent, Tool
 
 from app.agent.policy import sanitize_payload
+
+ResultT = TypeVar("ResultT")
 
 
 @dataclass(frozen=True)
@@ -30,36 +34,35 @@ class MCPToolClient(Protocol):
         ...
 
 
-def _extract_result_payload(raw_result: Any) -> tuple[bool, dict[str, Any], str | None]:
+def _extract_result_payload(
+    raw_result: CallToolResult, tool_name: str
+) -> tuple[bool, dict[str, Any], str | None]:
     """Convert an MCP CallToolResult into a sanitized dict + optional contract error code."""
-    is_error = bool(getattr(raw_result, "isError", False))
-    structured = getattr(raw_result, "structuredContent", None)
-    text_parts: list[str] = []
-    for block in getattr(raw_result, "content", []) or []:
-        text = getattr(block, "text", None)
-        if isinstance(text, str):
-            text_parts.append(text)
-    raw_text = "\n".join(text_parts).strip()
-
     payload: dict[str, Any]
-    if isinstance(structured, dict):
-        payload = structured
-    elif raw_text:
-        try:
-            decoded = json.loads(raw_text)
-            payload = decoded if isinstance(decoded, dict) else {"value": decoded}
-        except ValueError:
-            payload = {"message": raw_text}
+    if raw_result.structured_content is not None:
+        payload = raw_result.structured_content
     else:
+        raw_text = "\n".join(
+            block.text for block in raw_result.content if isinstance(block, TextContent)
+        ).strip()
+        if raw_result.is_error:
+            # The SDK wraps server ToolError text in this prefix before sending it.
+            raw_text = raw_text.removeprefix(f"Error executing tool {tool_name}: ")
         payload = {}
+        if raw_text:
+            try:
+                decoded = json.loads(raw_text)
+                payload = decoded if isinstance(decoded, dict) else {"value": decoded}
+            except ValueError:
+                payload = {"message": raw_text}
 
-    if is_error:
+    if raw_result.is_error:
         code = str(payload.get("code", "TOOL_ERROR"))
         return False, sanitize_payload(payload), code
     return True, sanitize_payload(payload), None
 
 
-def mcp_tools_to_openai_schemas(tools: list[Any]) -> list[dict[str, Any]]:
+def mcp_tools_to_openai_schemas(tools: Sequence[Tool | dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert MCP Tool metadata into OpenAI function-calling tool schemas."""
     schemas: list[dict[str, Any]] = []
     for tool in tools:
@@ -68,9 +71,9 @@ def mcp_tools_to_openai_schemas(tools: list[Any]) -> list[dict[str, Any]]:
             desc = str(tool.get("description", ""))
             params = tool.get("inputSchema") or {"type": "object", "properties": {}}
         else:
-            name = str(getattr(tool, "name", ""))
-            desc = str(getattr(tool, "description", "") or "")
-            params = getattr(tool, "inputSchema", None) or {"type": "object", "properties": {}}
+            name = tool.name
+            desc = tool.description or ""
+            params = tool.input_schema
         if name:
             schemas.append(
                 {
@@ -101,7 +104,9 @@ class StreamableHTTPMCPClient:
         self.timeout_seconds = timeout_seconds
         self._external_http_client = http_client
 
-    async def _run_with_session(self, action: Any) -> Any:
+    async def _run_with_session(
+        self, action: Callable[[ClientSession], Awaitable[ResultT]]
+    ) -> ResultT:
         if self._external_http_client is not None:
             async with streamable_http_client(
                 self.mcp_url,
@@ -125,14 +130,14 @@ class StreamableHTTPMCPClient:
     async def list_tools(self) -> list[dict[str, Any]]:
         async def _list(session: ClientSession) -> list[dict[str, Any]]:
             resp = await session.list_tools()
-            return mcp_tools_to_openai_schemas(list(resp.tools))
+            return mcp_tools_to_openai_schemas(resp.tools)
 
-        return await self._run_with_session(_list)  # type: ignore[no-any-return]
+        return await self._run_with_session(_list)
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> MCPToolResult:
         started = time.monotonic()
 
-        async def _call(session: ClientSession) -> Any:
+        async def _call(session: ClientSession) -> CallToolResult:
             return await session.call_tool(name, arguments=arguments)
 
         try:
@@ -146,5 +151,5 @@ class StreamableHTTPMCPClient:
                 latency_ms=latency_ms,
             )
         latency_ms = (time.monotonic() - started) * 1000.0
-        ok, payload, error_code = _extract_result_payload(raw)
+        ok, payload, error_code = _extract_result_payload(raw, name)
         return MCPToolResult(ok=ok, data=payload, error_code=error_code, latency_ms=latency_ms)
