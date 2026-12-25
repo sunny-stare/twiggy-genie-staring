@@ -65,14 +65,63 @@
 
 Original `M0`–`M5` production history above is preserved unchanged. Enhancement milestones form a separate post-`M5` phase.
 
+### Permanent Governance Rules (`E0`–`E3`)
+
+| Rule | Requirement |
+|---|---|
+| Baseline preservation | Never overwrite a known-good release without a rollback path (tag baselines: `pre-e0-baseline` → `aedf182`, `pre-e1-baseline` → `56f53fd`). |
+| Scope isolation | Separate infrastructure (`E0`), interface (`E1`), and intelligence (`E2`) changes; avoid mixing backend policy/MCP edits into UI stages. |
+| Continuous integration | Every meaningful change must pass automated CI checks (`secret-scan`, `backend`, `frontend`, `deployment-smoke`). |
+| Continuous deployment | Each accepted stage should be deployable via `.github/workflows/deploy-aws.yml` (batch logically to avoid unnecessary Lightsail churn). |
+| Contract preservation | Required REST endpoints and all 8 MCP tool names remain exact. |
+| Security preservation | No feature bypasses backend policy, spending authority, or deterministic consent checks. |
+| Evidence collection | Record actual tests, defects, fixes, screenshots, and measured results (no fabricated checks). |
+| Interview readiness | Update private intelligence reports outside the repo after each milestone; human rehearsal stays `Pending` until owner rehearses. |
+| Documentation | Update affected repository documentation (`STATUS.md`, `AI_USAGE.md`, `ARCHITECTURE.md`, `README.md`, `DEPLOYMENT.md`) continuously. |
+| Feature freeze | No discretionary feature development during `E3`. |
+
 ### Milestone Overview
 
 | Milestone | Title | Objective | Status |
 |---|---|---|---|
 | **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
-| **E1** | Product & Interface Transformation | Turn functional implementation into a polished commercial product (design system, Genie transparency, commerce/order UX, responsiveness). | **Pending (Ready to start)** |
+| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Pending (Validated; ready to start `E1.1`)** |
 | **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | Pending |
-| **E3** | Release Certification & Submission | Validate final candidate, update docs, complete human interview rehearsals, and submit. | Pending |
+| **E3** | Release Certification & Submission | Validate final candidate, update docs, complete human interview rehearsals, and submit (strict feature freeze). | Pending |
+
+### `E1` Stage Matrix — Product & Interface Transformation (`12h` budget)
+
+Design principle: AI-native food-ordering platform where Genie is central (not a corner chatbot widget). Build reusable components and non-deceptive extension points for `E2` (voice input, personalized recommendations, zero-match alternatives) **without** pretending unfinished features are operational.
+
+| Stage | Status | Work |
+|---|---|---|
+| E1.1 | Verified | Live audit (`1280×800` + `390×844`) and full component inventory in [E1_1_AUDIT.md](E1_1_AUDIT.md). Local baseline: `npm test` 5/5, `vite build` 189.21 kB JS (58.41 kB gzip). Caught 3 extra defects beyond initial list: empty assistant bubble (`content=""`), raw `INELIGIBLE_DIET`/`tree_nut` strings, and mobile composer clipping. |
+| E1.2 | Pending | User journeys, information architecture and feature accessibility |
+| E1.3 | Pending | Design system, branding, typography and responsive layout |
+| E1.4 | Pending | Landing, authentication and onboarding transformation |
+| E1.5 | Pending | Restaurant discovery, search, menus and food cards |
+| E1.6 | Pending | Genie conversational interface transformation |
+| E1.7 | Pending | Cart, checkout, approvals and safety communication |
+| E1.8 | Pending | Order tracking, history and profile experience |
+| E1.9 | Pending | Loading, empty, error and recovery states |
+| E1.10 | Pending | Responsive testing, accessibility and production deployment |
+
+### `E1` Completion Gate (`0/10`)
+
+- [ ] Consistent product branding and design system
+- [ ] Intuitive first-time user experience
+- [ ] Genie is prominently integrated into the product
+- [ ] All existing backend capabilities remain accessible
+- [ ] Clear dietary, allergy and budget communication
+- [ ] Transparent checkout and approval interactions
+- [ ] Responsive desktop and mobile layouts
+- [ ] Loading and error states handled gracefully
+- [ ] No fake AI progress or misleading safety indicators
+- [ ] Existing functionality passes regression tests
+
+**Handoff to `E2`:** Polished product, reusable frontend components, feature extension points, deployed release, and UI regression evidence.
+
+**Interview readiness focus (`E1`):** React architecture, frontend-backend synchronization, streaming, state management, UX decisions, accessibility, and AI safety communication.
 
 ### AWS Account Baseline Note (`2026-12-25` Live Console Audit)
 
