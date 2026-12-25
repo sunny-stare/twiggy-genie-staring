@@ -85,7 +85,7 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 | Milestone | Title | Objective | Status |
 |---|---|---|---|
 | **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
-| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Pending (Validated; ready to start `E1.1`)** |
+| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **In progress (`E1.1`–`E1.9` verified locally; `E1.10` live deploy & check next)** |
 | **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | Pending |
 | **E3** | Release Certification & Submission | Validate final candidate, update docs, complete human interview rehearsals, and submit (strict feature freeze). | Pending |
 
@@ -99,12 +99,12 @@ Design principle: AI-native food-ordering platform where Genie is central (not a
 | E1.2 | Verified | AI-native layout (persistent constraint strip, docked/drawer Genie rail, contextual `Ask Genie` handoff, sticky mobile bottom nav), 6 end-to-end journeys, full REST/MCP accessibility matrix, truthful AI & `E2` slot contracts, and a11y rules in [E1_2_IA_AND_JOURNEYS.md](E1_2_IA_AND_JOURNEYS.md). |
 | E1.3 | Verified | Font pairing (`Plus Jakarta Sans` + `Inter` + `JetBrains Mono`), AA CSS design tokens, custom inline SVG brand mark + icon library (`Icons.tsx`, 0 npm deps), humanizer helpers (`lib/format.ts`), persistent `ConstraintStrip`, single-row header, mobile bottom nav (`Genie · Menu · Orders · Cart`), and slide-over Cart sheet. |
 | E1.4 | Verified | Split commercial landing & auth (`AuthPanel.tsx`): hero brand mark, 3 safety pillars, accessible `aria-pressed` allergen chips, clean demo-session copy (removed raw `POST /api/eval/token` jargon), and responsive desktop/mobile layout. |
-| E1.5 | Pending | Restaurant discovery, search, menus and food cards |
-| E1.6 | Pending | Genie conversational interface transformation |
-| E1.7 | Pending | Cart, checkout, approvals and safety communication |
-| E1.8 | Pending | Order tracking, history and profile experience |
-| E1.9 | Pending | Loading, empty, error and recovery states |
-| E1.10 | Pending | Responsive testing, accessibility and production deployment |
+| E1.5 | Verified | Discovery & menus (`DiscoveryPanel.tsx`, `ConfirmDialog.tsx`): collapsible mobile filters, 3-dish balanced preview grid, humanized badges/allergens/spice, contextual `Ask Genie` handoff on restaurants & dishes, in-app cart-replace confirm dialog, and typed `E2` slots (`recommendationsSlot`, `zeroMatchAlternativesSlot`). |
+| E1.6 | Verified | Genie chat (`ChatPanel.tsx`, `MarkdownMessage.tsx`, `lib/markdown.ts`, `GenieDrawer.tsx`): safe React markdown renderer (zero `dangerouslySetInnerHTML`), empty assistant row filter, visible real `tool_runs` guardrail chips (`1 call` fix), real elapsed busy timer + active constraint strip, `100dvh` mobile-safe composer, contextual `Ask Genie` slide-over drawer, and typed `E2` `voiceControl` slot. |
+| E1.7 | Verified | Cart & quote (`CartDrawer.tsx`, `QuoteModal.tsx`): clickable empty-state CTAs, over-budget delta + edit-budget shortcut, swap search/filter input, `Escape`/backdrop dismiss, friendly ETA text, and two-step high-value gate stepper. |
+| E1.8 | Verified | Orders & profile (`OrdersPanel.tsx`, `ProfileModal.tsx`): empty-state CTAs, live SSE status pill (`Live`/`Reconnecting…`/`Finalized`), in-app cancel confirmation dialog, `Escape`/backdrop dismiss, email truncation, and `aria-pressed` allergen chips. |
+| E1.9 | Verified | Loading skeletons, empty/error/recovery banners across Discovery, Chat, Cart, and Orders, plus markdown parser unit test (`npm test` `7/7`, `vite build` `219.28 kB` JS / `66.05 kB` gzip, zero new npm deps). |
+| E1.10 | In progress | Responsive testing, accessibility check, CI, and AWS Lightsail production deployment. |
 
 ### `E1` Completion Gate (`0/10`)
 
