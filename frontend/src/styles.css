@@ -2418,3 +2418,19 @@ button:disabled {
 .chat-order-meta {
   font-size: 0.78rem;
 }
+
+/* G1: Live streaming tool chip & streaming assistant reply */
+.guardrail-chip.running {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.busy-dot-sm {
+  width: 6px;
+  height: 6px;
+}
+
+.msg-streaming {
+  border-color: var(--accent-border);
+}

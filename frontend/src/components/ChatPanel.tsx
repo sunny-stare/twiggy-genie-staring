@@ -94,6 +94,16 @@ export function ChatPanel({
   const [approving, setApproving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastTurnToolRuns, setLastTurnToolRuns] = useState<AgentToolRunItem[] | null>(null);
+  const [streamingReply, setStreamingReply] = useState("");
+  const [liveToolActivity, setLiveToolActivity] = useState<
+    {
+      key: string;
+      tool_name: string;
+      status: "running" | "ok" | "error";
+      error_code?: string | null;
+      latency_ms?: number | null;
+    }[]
+  >([]);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const lastAnnouncedBucketRef = useRef<number>(-1);
@@ -194,6 +204,8 @@ export function ChatPanel({
     session?.pending_confirmation_id,
     trackedOrders.length,
     trackedEventsCount,
+    streamingReply.length,
+    liveToolActivity.length,
   ]);
 
   async function sendText(text: string, fromComposer = false) {
@@ -203,6 +215,8 @@ export function ChatPanel({
     setBusy(true);
     setPendingUserText(trimmed);
     setLastTurnToolRuns(null);
+    setStreamingReply("");
+    setLiveToolActivity([]);
     if (fromComposer) {
       setInput("");
     }
@@ -212,8 +226,63 @@ export function ChatPanel({
         activeSession = await api.createAgentSession(token);
         onSessionChange(activeSession);
       }
-      const turn = await api.sendAgentMessage(token, activeSession.session_id, trimmed);
+      let turn;
+      try {
+        turn = await api.streamAgentMessage(token, activeSession.session_id, trimmed, {
+          onToolCallStarted: ({ tool_name }) => {
+            setLiveToolActivity((prev) => [
+              ...prev,
+              { key: `${tool_name}-${prev.length}-${Date.now()}`, tool_name, status: "running" },
+            ]);
+          },
+          onToolCallCompleted: (run) => {
+            setLiveToolActivity((prev) => {
+              const idx = prev.findIndex(
+                (item) => item.status === "running" && item.tool_name === run.tool_name,
+              );
+              const nextStatus: "ok" | "error" = run.status === "ok" ? "ok" : "error";
+              if (idx === -1) {
+                return [
+                  ...prev,
+                  {
+                    key: run.id ?? `${run.tool_name}-${prev.length}`,
+                    tool_name: run.tool_name,
+                    status: nextStatus,
+                    error_code: run.error_code,
+                    latency_ms: run.latency_ms,
+                  },
+                ];
+              }
+              const copy = [...prev];
+              copy[idx] = {
+                ...copy[idx],
+                status: nextStatus,
+                error_code: run.error_code,
+                latency_ms: run.latency_ms,
+              };
+              return copy;
+            });
+          },
+          onReplyDelta: (delta) => {
+            setStreamingReply((prev) => prev + delta);
+          },
+          onReplyReset: () => {
+            setStreamingReply("");
+          },
+        });
+      } catch (streamErr) {
+        if (
+          streamErr instanceof ApiError &&
+          (streamErr.status === 404 || streamErr.status === 405)
+        ) {
+          turn = await api.sendAgentMessage(token, activeSession.session_id, trimmed);
+        } else {
+          throw streamErr;
+        }
+      }
       setLastTurnToolRuns(turn.tool_runs ?? []);
+      setStreamingReply("");
+      setLiveToolActivity([]);
       const refreshed = await api.getAgentSession(token, activeSession.session_id);
       onSessionChange(refreshed);
       await onRefreshCart();
@@ -232,6 +301,8 @@ export function ChatPanel({
       );
     } finally {
       setPendingUserText(null);
+      setStreamingReply("");
+      setLiveToolActivity([]);
       setBusy(false);
     }
   }
@@ -246,6 +317,8 @@ export function ChatPanel({
     setInput("");
     setPendingUserText(null);
     setLastTurnToolRuns(null);
+    setStreamingReply("");
+    setLiveToolActivity([]);
     setReplyAnnouncement("");
     lastAnnouncedAssistantIdRef.current = null;
     await onNewSession();
@@ -411,16 +484,49 @@ export function ChatPanel({
           <div className="chat-busy-bubble">
             <div className="chat-busy-top">
               <span className="busy-dot" aria-hidden="true" />
-              <strong>Waiting for Genie</strong>
+              <strong>{streamingReply ? "Genie is replying" : "Waiting for Genie"}</strong>
               <span className="busy-timer tabular" aria-hidden="true">
                 <IconClock size={13} />
                 {formatElapsedSeconds(elapsedSec)}
               </span>
             </div>
+            {liveToolActivity.length > 0 && (
+              <div className="guardrail-chips" aria-label="Live tool activity">
+                {liveToolActivity.map((item) => (
+                  <span
+                    key={item.key}
+                    className={`guardrail-chip ${item.status === "running" ? "running" : item.status}`}
+                  >
+                    {item.status === "running" ? (
+                      <span className="busy-dot busy-dot-sm" aria-hidden="true" />
+                    ) : item.status === "ok" ? (
+                      <IconCheck size={12} />
+                    ) : (
+                      <IconX size={12} />
+                    )}
+                    <span className="mono">{item.tool_name}</span>
+                    {item.error_code ? (
+                      <span className="guardrail-code">{item.error_code}</span>
+                    ) : null}
+                    {typeof item.latency_ms === "number" ? (
+                      <span className="guardrail-latency tabular">
+                        {Math.round(item.latency_ms)}ms
+                      </span>
+                    ) : null}
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="chat-busy-policy">
               <IconShield size={13} />
               <span>Active policy: {constraintSummary}</span>
             </div>
+          </div>
+        )}
+
+        {busy && streamingReply && (
+          <div className="msg msg-assistant msg-streaming" aria-label="Streaming reply">
+            <MarkdownMessage text={streamingReply} />
           </div>
         )}
 
