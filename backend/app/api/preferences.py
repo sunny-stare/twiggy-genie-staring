@@ -19,8 +19,15 @@ router = APIRouter(prefix="/api", tags=["recommendations"])
 def list_recommendations(
     us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
     time_bucket: Annotated[pref_svc.TimeBucket | None, Query()] = None,
+    include_weather: Annotated[bool, Query()] = True,
     limit: Annotated[int, Query(ge=1, le=6)] = 3,
     db: Session = Depends(get_db),  # noqa: B008
 ) -> pref_svc.RecommendationsResponse:
     user, _ = us
-    return pref_svc.get_recommendations(db, user, time_bucket=time_bucket, limit=limit)
+    return pref_svc.get_recommendations(
+        db,
+        user,
+        time_bucket=time_bucket,
+        include_weather=include_weather,
+        limit=limit,
+    )

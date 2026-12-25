@@ -106,7 +106,51 @@ export interface SearchRestaurantsResponse {
   relaxed_filters?: string[];
 }
 
-export type TimeBucket = "morning" | "afternoon" | "night";
+export type TimeBucket =
+  | "late_night"
+  | "early_morning"
+  | "morning"
+  | "afternoon"
+  | "evening"
+  | "night";
+
+export type WeatherCondition = "rainy" | "hot" | "cool" | "cloudy" | "pleasant";
+
+export interface WeatherSnapshot {
+  available: boolean;
+  city: string;
+  condition: WeatherCondition | null;
+  temperature_c: number | null;
+  precipitation_mm: number | null;
+  weather_code: number | null;
+  label: string;
+  fetched_at: string | null;
+  source: string;
+  cached: boolean;
+}
+
+export interface DaypartPosterMeta {
+  bucket: TimeBucket;
+  label: string;
+  tagline: string;
+}
+
+export interface WeatherPickSuggestion {
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  current_price: number;
+  eta_minutes: number;
+  rating: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  condition: WeatherCondition;
+  reason: string;
+}
 
 export interface UsualOrderSuggestion {
   dish_id: string;
@@ -149,7 +193,62 @@ export interface RecommendationsResponse {
   usual_orders: UsualOrderSuggestion[];
   time_bucket: TimeBucket;
   time_label: string;
+  time_tagline: string;
+  daypart_catalog: DaypartPosterMeta[];
   time_of_day_picks: TimeOfDaySuggestion[];
+  weather?: WeatherSnapshot | null;
+  weather_tagline?: string | null;
+  weather_picks?: WeatherPickSuggestion[];
+}
+
+export interface GroupMemberView {
+  id: string;
+  display_label: string;
+  is_host: boolean;
+  is_me: boolean;
+  joined_at: string;
+}
+
+export interface GroupItemView {
+  id: string;
+  member_id: string;
+  member_label: string;
+  dish_id: string;
+  dish_name: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+  can_remove: boolean;
+}
+
+export interface GroupOrderView {
+  id: string;
+  title: string;
+  city: string;
+  restaurant_id: string | null;
+  restaurant_name: string | null;
+  status: string;
+  version: number;
+  is_host: boolean;
+  total: number;
+  high_value_required: boolean;
+  order_id: string | null;
+  expires_at: string;
+  invite_token: string | null;
+  members: GroupMemberView[];
+  items: GroupItemView[];
+}
+
+export interface GroupCheckoutPreviewResponse {
+  group_id: string;
+  version: number;
+  restaurant_name: string;
+  total: number;
+  item_count: number;
+  eta_minutes: number;
+  high_value_required: boolean;
+  within_host_budget: boolean;
+  host_budget: number | null;
 }
 
 export interface RestaurantInfo {

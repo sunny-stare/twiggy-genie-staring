@@ -352,3 +352,31 @@ export function IconVolumeX({ size = 15, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function IconUsers({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <circle cx="9" cy="8" r="3" />
+      <path d="M3 19a6 6 0 0 1 12 0" />
+      <path d="M16 5.5a2.8 2.8 0 0 1 0 5.4M18 14a4.5 4.5 0 0 1 3 4.3" />
+    </svg>
+  );
+}
+
+export function IconCopy({ size = 14, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+
+export function IconCloudRain({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M17.5 16a3.5 3.5 0 0 0 .3-7A5 5 0 0 0 8.1 8 3.5 3.5 0 0 0 6.5 15" />
+      <path d="M8.5 18l-1 2.5M12.5 18l-1 2.5M16.5 18l-1 2.5" />
+    </svg>
+  );
+}

@@ -7,6 +7,8 @@ import type {
   CartResponse,
   DietType,
   EvalTokenRequest,
+  GroupCheckoutPreviewResponse,
+  GroupOrderView,
   MenuResponse,
   OrderEventResponse,
   OrderResponse,
@@ -16,6 +18,7 @@ import type {
   RecommendationsResponse,
   SearchRestaurantsResponse,
   SignupRequest,
+  TimeBucket,
 } from "../types/api";
 import { parseSseChunk } from "./events";
 
@@ -225,8 +228,87 @@ export const api = {
       }),
     });
   },
-  getRecommendations(token: string, limit = 3): Promise<RecommendationsResponse> {
-    return request<RecommendationsResponse>(`/api/recommendations?limit=${limit}`, token);
+  getRecommendations(
+    token: string,
+    limit = 3,
+    timeBucket?: TimeBucket,
+  ): Promise<RecommendationsResponse> {
+    const qs = new URLSearchParams({ limit: String(limit), include_weather: "true" });
+    if (timeBucket) qs.set("time_bucket", timeBucket);
+    return request<RecommendationsResponse>(`/api/recommendations?${qs.toString()}`, token);
+  },
+  listGroups(token: string): Promise<GroupOrderView[]> {
+    return request<GroupOrderView[]>("/api/groups", token);
+  },
+  createGroup(token: string, title: string): Promise<GroupOrderView> {
+    return request<GroupOrderView>("/api/groups", token, {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    });
+  },
+  joinGroup(token: string, inviteToken: string): Promise<GroupOrderView> {
+    return request<GroupOrderView>("/api/groups/join", token, {
+      method: "POST",
+      body: JSON.stringify({ invite_token: inviteToken }),
+    });
+  },
+  getGroup(token: string, groupId: string): Promise<GroupOrderView> {
+    return request<GroupOrderView>(`/api/groups/${encodeURIComponent(groupId)}`, token);
+  },
+  addGroupItem(
+    token: string,
+    groupId: string,
+    dishId: string,
+    quantity = 1,
+  ): Promise<GroupOrderView> {
+    return request<GroupOrderView>(`/api/groups/${encodeURIComponent(groupId)}/items`, token, {
+      method: "POST",
+      body: JSON.stringify({ dish_id: dishId, quantity }),
+    });
+  },
+  removeGroupItem(
+    token: string,
+    groupId: string,
+    itemId: string,
+  ): Promise<GroupOrderView> {
+    return request<GroupOrderView>(
+      `/api/groups/${encodeURIComponent(groupId)}/items/${encodeURIComponent(itemId)}`,
+      token,
+      { method: "DELETE" },
+    );
+  },
+  previewGroupCheckout(
+    token: string,
+    groupId: string,
+  ): Promise<GroupCheckoutPreviewResponse> {
+    return request<GroupCheckoutPreviewResponse>(
+      `/api/groups/${encodeURIComponent(groupId)}/checkout-preview`,
+      token,
+      { method: "POST" },
+    );
+  },
+  checkoutGroup(
+    token: string,
+    groupId: string,
+    expectedVersion: number,
+    highValueApproved: boolean,
+  ): Promise<OrderResponse> {
+    return request<OrderResponse>(
+      `/api/groups/${encodeURIComponent(groupId)}/checkout`,
+      token,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          expected_version: expectedVersion,
+          high_value_approved: highValueApproved,
+        }),
+      },
+    );
+  },
+  cancelGroup(token: string, groupId: string): Promise<GroupOrderView> {
+    return request<GroupOrderView>(`/api/groups/${encodeURIComponent(groupId)}/cancel`, token, {
+      method: "POST",
+    });
   },
   listOrders(token: string): Promise<OrderResponse[]> {
     return request<OrderResponse[]>("/api/orders", token);

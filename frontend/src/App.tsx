@@ -7,6 +7,7 @@ import { ChatPanel, type PrefillPrompt } from "./components/ChatPanel";
 import { ConstraintStrip } from "./components/ConstraintStrip";
 import { DiscoveryPanel } from "./components/DiscoveryPanel";
 import { GenieDrawer } from "./components/GenieDrawer";
+import { GroupOrderPanel } from "./components/GroupOrderPanel";
 import {
   BrandMark,
   IconBag,
@@ -14,6 +15,7 @@ import {
   IconLogOut,
   IconReceipt,
   IconSparkles,
+  IconUsers,
   IconX,
 } from "./components/Icons";
 import { OrdersPanel } from "./components/OrdersPanel";
@@ -37,13 +39,15 @@ import type {
   PreviewOrderResponse,
   ProfileResponse,
   RecommendationsResponse,
+  TimeBucket,
 } from "./types/api";
 
 const TOKEN_STORAGE_KEY = "twiggy_genie_token";
 const SESSION_STORAGE_KEY = "twiggy_genie_agent_session";
 const MEMORY_HIDDEN_KEY = "twiggy_genie_memory_hidden";
+const GROUP_INVITE_KEY = "twiggy_genie_pending_group";
 
-type Tab = "chat" | "menu" | "orders";
+type Tab = "chat" | "menu" | "group" | "orders";
 
 export default function App() {
   const [token, setToken] = useState<string | null>(() => {
@@ -57,6 +61,27 @@ export default function App() {
   const [cart, setCart] = useState<CartResponse | null>(null);
   const [orders, setOrders] = useState<OrderResponse[]>([]);
   const [recommendations, setRecommendations] = useState<RecommendationsResponse | null>(null);
+  const [selectedDaypart, setSelectedDaypart] = useState<TimeBucket | undefined>(undefined);
+  const [pendingGroupInvite, setPendingGroupInvite] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get("group");
+      if (fromUrl) {
+        sessionStorage.setItem(GROUP_INVITE_KEY, fromUrl);
+        params.delete("group");
+        const cleanQs = params.toString();
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ""}${window.location.hash}`,
+        );
+        return fromUrl;
+      }
+      return sessionStorage.getItem(GROUP_INVITE_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [memoryHidden, setMemoryHidden] = useState<boolean>(() => {
     try {
       return localStorage.getItem(MEMORY_HIDDEN_KEY) === "1";
@@ -217,15 +242,41 @@ export default function App() {
     });
   }, []);
 
-  const refreshRecommendations = useCallback(async () => {
-    if (!token) return;
+  const refreshRecommendations = useCallback(
+    async (bucket?: TimeBucket) => {
+      if (!token) return;
+      try {
+        const next = await api.getRecommendations(token, 3, bucket ?? selectedDaypart);
+        setRecommendations(next);
+      } catch {
+        // non-blocking
+      }
+    },
+    [token, selectedDaypart],
+  );
+
+  const handleSelectDaypart = useCallback(
+    (bucket: TimeBucket) => {
+      setSelectedDaypart(bucket);
+      void refreshRecommendations(bucket);
+    },
+    [refreshRecommendations],
+  );
+
+  const handleGroupInviteConsumed = useCallback(() => {
+    setPendingGroupInvite(null);
     try {
-      const next = await api.getRecommendations(token);
-      setRecommendations(next);
+      sessionStorage.removeItem(GROUP_INVITE_KEY);
     } catch {
-      // non-blocking
+      // ignore
     }
-  }, [token]);
+  }, []);
+
+  useEffect(() => {
+    if (token && profile && pendingGroupInvite) {
+      setTab("group");
+    }
+  }, [token, profile, pendingGroupInvite]);
 
   const handleToggleMemory = useCallback(() => {
     setMemoryHidden((prev) => {
@@ -440,6 +491,15 @@ export default function App() {
             </button>
             <button
               type="button"
+              className={`nav-tab ${tab === "group" ? "active" : ""}`}
+              aria-current={tab === "group" ? "page" : undefined}
+              onClick={() => setTab("group")}
+            >
+              <IconUsers size={16} />
+              <span>Group</span>
+            </button>
+            <button
+              type="button"
               className={`nav-tab ${tab === "orders" ? "active" : ""}`}
               aria-current={tab === "orders" ? "page" : undefined}
               onClick={() => setTab("orders")}
@@ -537,6 +597,8 @@ export default function App() {
               trackedOrders={trackedChatOrders}
               orderStreamState={orderStreamState}
               onViewOrder={handleViewOrder}
+              recommendations={recommendations}
+              onSelectDaypart={handleSelectDaypart}
             />
           )}
 
@@ -552,10 +614,21 @@ export default function App() {
                   data={recommendations}
                   memoryHidden={memoryHidden}
                   onToggleMemory={handleToggleMemory}
+                  onSelectBucket={handleSelectDaypart}
                   onAskGenie={handleAskGenie}
                   onAddDish={handleAddDish}
                 />
               }
+            />
+          )}
+
+          {tab === "group" && (
+            <GroupOrderPanel
+              token={token}
+              profile={profile}
+              pendingInviteToken={pendingGroupInvite}
+              onInviteConsumed={handleGroupInviteConsumed}
+              onOrderPlaced={handleOrderPlaced}
             />
           )}
 
@@ -618,6 +691,19 @@ export default function App() {
         >
           <IconCompass size={20} />
           <span>Menu</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === "group" && !showCartSheet ? "active" : ""}`}
+          aria-current={tab === "group" && !showCartSheet ? "page" : undefined}
+          onClick={() => {
+            setShowCartSheet(false);
+            setShowGenieDrawer(false);
+            setTab("group");
+          }}
+        >
+          <IconUsers size={20} />
+          <span>Group</span>
         </button>
         <button
           type="button"
