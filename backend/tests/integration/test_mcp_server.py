@@ -7,9 +7,14 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx2
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.agent.mcp_client import StreamableHTTPMCPClient
+from app.core.database import get_db
+from app.main import app
 from app.models.catalogue import Dish, DishAllergen, Restaurant
 from app.models.order import Order
 from app.services.lifecycle import advance_order_if_due
@@ -182,6 +187,51 @@ def test_mcp_tools_list_matches_contract_and_hides_owner_params(
         props = set(tool.get("inputSchema", {}).get("properties", {}).keys())
         assert "user_id" not in props
         assert "owner_id" not in props
+
+
+async def test_genie_sdk_client_preserves_tool_schemas_and_policy_refusals(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_mcp_fixture(db_session)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db_session)
+    transport = httpx2.ASGITransport(app=app)
+
+    async with app.router.lifespan_context(app), httpx2.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as http:
+        response = await http.post(
+            "/api/eval/token",
+            json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 5000},
+        )
+        token = response.raise_for_status().json()["token"]
+        http.headers["Authorization"] = f"Bearer {token}"
+        client = StreamableHTTPMCPClient("http://testserver/mcp", token, http_client=http)
+
+        tools = {tool["function"]["name"]: tool["function"] for tool in await client.list_tools()}
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        assert set(tools) == set(contract["required_tools"])
+        add_schema = tools["add_to_cart"]["parameters"]
+        assert "dish_id" in add_schema["required"]
+        assert add_schema["properties"]["quantity"]["type"] == "integer"
+        assert add_schema["properties"]["quantity"]["default"] == 1
+
+        rejected = await client.call_tool("add_to_cart", {"dish_id": "D701"})
+        assert not rejected.ok
+        assert rejected.error_code == rejected.data["code"] == "ALLERGEN_CONFLICT"
+        empty = await client.call_tool("view_cart", {})
+        assert empty.ok and empty.data["items"] == []
+
+        added = await client.call_tool("add_to_cart", {"dish_id": "D702", "quantity": 2})
+        assert added.ok and added.error_code is None
+        assert added.data["item_count"] == 2
+        quote = await client.call_tool("preview_order", {})
+        assert quote.ok and quote.data["high_value_required"] is True
+        blocked = await client.call_tool(
+            "place_order", {"confirmation_id": quote.data["confirmation_id"]}
+        )
+        assert not blocked.ok
+        assert blocked.error_code == blocked.data["code"] == "HIGH_VALUE_APPROVAL_REQUIRED"
+        assert db_session.query(Order).count() == 0
 
 
 def test_mcp_full_commerce_flow_isolation_and_error_contracts(
