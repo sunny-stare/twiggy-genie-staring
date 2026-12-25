@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -15,7 +17,7 @@ from app.agent.mcp_client import StreamableHTTPMCPClient
 from app.agent.providers import PROVIDER_ENDPOINTS, ProviderConfig, ProviderName
 from app.api.auth import current_user_session
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.models.agent import AgentSession
 from app.models.identity import User, UserSession
 from app.schemas.order import PlaceOrderRequest
@@ -171,6 +173,135 @@ async def send_agent_message(
         "terminated_reason": result.terminated_reason,
         "error": result.error,
     }
+
+
+@router.post("/sessions/{session_id}/messages/stream")
+async def stream_agent_message(
+    session_id: str,
+    body: SendMessageRequest,
+    request: Request,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> StreamingResponse:
+    """G1 SSE turn endpoint: streams live tool-call events and reply deltas."""
+    user, _ = us
+    session = get_owned_session(db, user, session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Agent session not found"},
+        )
+    user_id = user.id
+    bind = db.get_bind()
+    auth_header = request.headers.get("authorization", "")
+    bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    base_url = str(request.base_url).rstrip("/")
+    internal_mcp_url = settings.mcp_internal_url.strip() or f"{base_url}{settings.mcp_path}"
+    message_text = body.message
+
+    def _sse(event_name: str, data: dict[str, Any]) -> str:
+        return f"event: {event_name}\ndata: {json.dumps(data, default=str)}\n\n"
+
+    async def event_generator():
+        queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+        async def _push(ev: dict[str, Any]) -> None:
+            name = str(ev.get("event", "message"))
+            payload = {k: v for k, v in ev.items() if k != "event"}
+            await queue.put((name, payload))
+
+        async def _run() -> None:
+            try:
+                with SessionLocal(bind=bind) as turn_db:
+                    turn_user = turn_db.get(User, user_id)
+                    if turn_user is None:
+                        await queue.put(
+                            ("error", {"code": "UNAUTHORIZED", "message": "User not found"})
+                        )
+                        return
+                    turn_session = get_owned_session(turn_db, turn_user, session_id)
+                    if turn_session is None:
+                        await queue.put(
+                            ("error", {"code": "NOT_FOUND", "message": "Agent session not found"})
+                        )
+                        return
+                    await queue.put(
+                        (
+                            "turn_started",
+                            {
+                                "session_id": turn_session.id,
+                                "turn_index": turn_session.turn_count + 1,
+                            },
+                        )
+                    )
+                    mcp_client = StreamableHTTPMCPClient(
+                        mcp_url=internal_mcp_url,
+                        bearer_token=bearer,
+                        timeout_seconds=15.0,
+                    )
+                    controller = _build_default_controller()
+                    result = await controller.run_turn(
+                        turn_db,
+                        turn_session,
+                        mcp_client,
+                        message_text,
+                        on_event=_push,
+                    )
+                    await queue.put(
+                        (
+                            "turn_completed",
+                            {
+                                "session_id": result.session_id,
+                                "turn_index": result.turn_index,
+                                "state": result.state,
+                                "reply": result.reply,
+                                "pending_confirmation_id": result.pending_confirmation_id,
+                                "active_restrictions": result.active_restrictions,
+                                "referenced_ids": result.referenced_ids,
+                                "tool_runs": result.tool_runs,
+                                "events": result.events,
+                                "terminated_reason": result.terminated_reason,
+                                "error": result.error,
+                            },
+                        )
+                    )
+            except Exception as exc:
+                await queue.put(
+                    (
+                        "error",
+                        {
+                            "code": "STREAM_ERROR",
+                            "message": f"Assistant stream interrupted ({type(exc).__name__})",
+                        },
+                    )
+                )
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(_run())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                name, payload = item
+                yield _sse(name, payload)
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/sessions/{session_id}/approve")

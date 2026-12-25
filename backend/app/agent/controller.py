@@ -39,6 +39,7 @@ from app.agent.providers import (
     LLMProviderError,
     LLMResponse,
     ProviderConfig,
+    chat_completion_stream_with_fallback,
     chat_completion_with_fallback,
 )
 from app.models.agent import AgentMessage, AgentSession, AgentToolRun
@@ -219,15 +220,33 @@ class AgentController:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+        on_reset: Callable[[], Awaitable[None]] | None = None,
     ) -> LLMResponse:
         if self._llm_fn is not None:
-            return await self._llm_fn(messages, tools)
+            resp = await self._llm_fn(messages, tools)
+            if on_delta is not None and resp.content and not resp.tool_calls:
+                await on_delta(resp.content)
+            return resp
         if self.primary_config is None:
             raise LLMProviderError(
                 kind="missing_key",
                 provider="unconfigured",
                 model="none",
                 message="LLM provider is not configured",
+            )
+        if on_delta is not None:
+            return await chat_completion_stream_with_fallback(
+                self.primary_config,
+                self.fallback_config,
+                messages,
+                tools=tools,
+                tool_choice="auto",
+                temperature=0.0,
+                max_tokens=2048,
+                on_delta=on_delta,
+                on_reset=on_reset,
             )
         return await chat_completion_with_fallback(
             self.primary_config,
@@ -322,7 +341,13 @@ class AgentController:
         session: AgentSession,
         mcp_client: MCPToolClient,
         user_text: str,
+        *,
+        on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> TurnResult:
+        async def _emit(event_name: str, **payload: Any) -> None:
+            if on_event is not None:
+                await on_event({"event": event_name, **payload})
+
         if session.turn_count >= self.max_turns:
             return TurnResult(
                 session_id=session.id,
@@ -588,8 +613,25 @@ class AgentController:
         while True:
             filtered_schemas = filter_tool_schemas_for_state(all_schemas, session.state)
             messages = self._build_llm_messages(session)
+            streamed_this_step = False
+
+            async def _on_delta(piece: str) -> None:
+                nonlocal streamed_this_step
+                streamed_this_step = True
+                await _emit("reply_delta", delta=piece)
+
+            async def _on_reset() -> None:
+                nonlocal streamed_this_step
+                streamed_this_step = False
+                await _emit("reply_reset")
+
             try:
-                llm_resp = await self._call_llm(messages, filtered_schemas)
+                llm_resp = await self._call_llm(
+                    messages,
+                    filtered_schemas,
+                    on_delta=_on_delta if on_event is not None else None,
+                    on_reset=_on_reset if on_event is not None else None,
+                )
             except LLMProviderError as err:
                 safe_err = err.to_safe_dict()
                 fallback_reply = (
@@ -633,6 +675,8 @@ class AgentController:
                     )
                 else:
                     final_reply = stripped
+                    if on_event is not None and not streamed_this_step:
+                        await _emit("reply_delta", delta=final_reply)
                 db.add(
                     AgentMessage(
                         id=_new_id("msg"),
@@ -835,22 +879,27 @@ class AgentController:
                         continue
 
                 # Execute real scoped MCP tool call
-                tool_res = await mcp_client.call_tool(tc.name, tc.arguments)
-                run_summaries.append(
-                    self._record_tool_run(
-                        db,
-                        session,
-                        turn_index=turn_index,
-                        tool_name=tc.name,
-                        arguments=tc.arguments,
-                        status="ok" if tool_res.ok else "error",
-                        result=tool_res.data,
-                        error_code=tool_res.error_code,
-                        latency_ms=tool_res.latency_ms,
-                        provider=llm_resp.provider,
-                        model=llm_resp.model,
-                    )
+                await _emit(
+                    "tool_call_started",
+                    tool_name=tc.name,
+                    turn_index=turn_index,
                 )
+                tool_res = await mcp_client.call_tool(tc.name, tc.arguments)
+                recorded_run = self._record_tool_run(
+                    db,
+                    session,
+                    turn_index=turn_index,
+                    tool_name=tc.name,
+                    arguments=tc.arguments,
+                    status="ok" if tool_res.ok else "error",
+                    result=tool_res.data,
+                    error_code=tool_res.error_code,
+                    latency_ms=tool_res.latency_ms,
+                    provider=llm_resp.provider,
+                    model=llm_resp.model,
+                )
+                run_summaries.append(recorded_run)
+                await _emit("tool_call_completed", tool_run=recorded_run)
                 db.add(
                     AgentMessage(
                         id=_new_id("msg"),

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -537,6 +538,214 @@ async def chat_completion_with_fallback(
                 tool_choice=tool_choice,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                client=client,
+            )
+        raise
+
+
+def _parse_stream_tool_calls(
+    acc: dict[int, dict[str, Any]],
+) -> list[ToolCall]:
+    assembled: list[dict[str, Any]] = []
+    for idx in sorted(acc):
+        item = acc[idx]
+        raw_tc: dict[str, Any] = {
+            "id": item.get("id") or f"call_{idx}",
+            "type": "function",
+            "function": {
+                "name": item.get("name", ""),
+                "arguments": "".join(item.get("arg_parts", [])),
+            },
+        }
+        if item.get("extra_content"):
+            raw_tc["extra_content"] = item["extra_content"]
+        assembled.append(raw_tc)
+    return _parse_tool_calls(assembled)
+
+
+async def chat_completion_stream(
+    config: ProviderConfig,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = "auto",
+    temperature: float = 0.0,
+    max_tokens: int = 1024,
+    on_delta: Callable[[str], Awaitable[None]] | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> LLMResponse:
+    """Execute one bounded streaming chat completion call (OpenAI-compatible SSE)."""
+    config.validate()
+    body = _build_body(config, messages, tools, tool_choice, temperature, max_tokens)
+    body["stream"] = True
+    headers = {
+        "Authorization": f"Bearer {config.api_key}",
+        "Content-Type": "application/json",
+    }
+    endpoint = config.resolved_endpoint()
+
+    async def _send(http_client: httpx.AsyncClient) -> LLMResponse:
+        started = time.monotonic()
+        content_parts: list[str] = []
+        tc_acc: dict[int, dict[str, Any]] = {}
+        finish_reason: str | None = None
+        prompt_tokens: int | None = None
+        completion_tokens: int | None = None
+        total_tokens: int | None = None
+        try:
+            async with http_client.stream(
+                "POST",
+                endpoint,
+                headers=headers,
+                json=body,
+                timeout=config.timeout_seconds,
+            ) as resp:
+                resp.raise_for_status()
+                async for raw_line in resp.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    usage_raw = chunk.get("usage")
+                    if isinstance(usage_raw, dict):
+                        pt = usage_raw.get("prompt_tokens")
+                        ct = usage_raw.get("completion_tokens")
+                        tt = usage_raw.get("total_tokens")
+                        if isinstance(pt, int):
+                            prompt_tokens = pt
+                        if isinstance(ct, int):
+                            completion_tokens = ct
+                        if isinstance(tt, int):
+                            total_tokens = tt
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0]
+                    if not isinstance(choice, dict):
+                        continue
+                    if choice.get("finish_reason"):
+                        finish_reason = str(choice["finish_reason"])
+                    delta = choice.get("delta")
+                    if not isinstance(delta, dict):
+                        continue
+                    delta_content = delta.get("content")
+                    if isinstance(delta_content, str) and delta_content:
+                        content_parts.append(delta_content)
+                        if on_delta is not None:
+                            await on_delta(delta_content)
+                    elif isinstance(delta_content, list):
+                        for part in delta_content:
+                            if isinstance(part, dict) and part.get("type") == "text":
+                                piece = str(part.get("text", ""))
+                                if piece:
+                                    content_parts.append(piece)
+                                    if on_delta is not None:
+                                        await on_delta(piece)
+                    delta_tcs = delta.get("tool_calls")
+                    if isinstance(delta_tcs, list):
+                        for raw_tc in delta_tcs:
+                            if not isinstance(raw_tc, dict):
+                                continue
+                            idx_val = raw_tc.get("index", 0)
+                            idx = idx_val if isinstance(idx_val, int) else 0
+                            slot = tc_acc.setdefault(
+                                idx,
+                                {"id": None, "name": "", "arg_parts": [], "extra_content": None},
+                            )
+                            if raw_tc.get("id"):
+                                slot["id"] = str(raw_tc["id"])
+                            if isinstance(raw_tc.get("extra_content"), dict):
+                                slot["extra_content"] = raw_tc["extra_content"]
+                            fn = raw_tc.get("function")
+                            if isinstance(fn, dict):
+                                if fn.get("name"):
+                                    slot["name"] = slot["name"] + str(fn["name"])
+                                if isinstance(fn.get("arguments"), str):
+                                    slot["arg_parts"].append(fn["arguments"])
+        except (httpx.HTTPError, ValueError) as exc:
+            raise _map_http_error(config, exc, (time.monotonic() - started) * 1000.0) from None
+
+        latency_ms = (time.monotonic() - started) * 1000.0
+        usage = LLMUsage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            estimated_cost_usd=estimate_cost_usd(config.model, prompt_tokens, completion_tokens),
+        )
+        return LLMResponse(
+            provider=config.provider,
+            model=config.model,
+            content="".join(content_parts),
+            tool_calls=_parse_stream_tool_calls(tc_acc),
+            finish_reason=finish_reason,
+            latency_ms=latency_ms,
+            usage=usage,
+        )
+
+    if client is not None:
+        return await _send(client)
+    async with httpx.AsyncClient() as owned_client:
+        return await _send(owned_client)
+
+
+async def chat_completion_stream_with_fallback(
+    primary: ProviderConfig,
+    fallback: ProviderConfig | None,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = "auto",
+    temperature: float = 0.0,
+    max_tokens: int = 1024,
+    on_delta: Callable[[str], Awaitable[None]] | None = None,
+    on_reset: Callable[[], Awaitable[None]] | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> LLMResponse:
+    """Stream primary provider, resetting partial text & failing over once on timeout/429/5xx."""
+    emitted_any = False
+
+    async def _tracked_delta(piece: str) -> None:
+        nonlocal emitted_any
+        emitted_any = True
+        if on_delta is not None:
+            await on_delta(piece)
+
+    try:
+        return await chat_completion_stream(
+            primary,
+            messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            on_delta=_tracked_delta,
+            client=client,
+        )
+    except LLMProviderError as err:
+        if fallback is not None and is_failover_error(err):
+            if emitted_any and on_reset is not None:
+                await on_reset()
+            retry_messages = (
+                _flatten_unsigned_tool_history(messages)
+                if fallback.provider == "gemini"
+                else messages
+            )
+            return await chat_completion_stream(
+                fallback,
+                retry_messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                on_delta=on_delta,
                 client=client,
             )
         raise

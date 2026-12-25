@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../../lib/api";
@@ -380,8 +380,8 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
     const initial = makePendingSession({ total: 500, highValueRequired: false });
     initial.pending_confirmation_id = null;
 
-    let resolveTurn!: (value: Awaited<ReturnType<typeof api.sendAgentMessage>>) => void;
-    vi.spyOn(api, "sendAgentMessage").mockImplementation(
+    let resolveTurn!: (value: Awaited<ReturnType<typeof api.streamAgentMessage>>) => void;
+    vi.spyOn(api, "streamAgentMessage").mockImplementation(
       () =>
         new Promise((resolve) => {
           resolveTurn = resolve;
@@ -721,7 +721,7 @@ describe("ChatPanel — cancel preview & live reply announcements", () => {
     const session = makePendingSession({ total: 2001, highValueRequired: true });
     const approveSpy = vi.spyOn(api, "approveAgentPreview");
     const onOrderPlaced = vi.fn().mockResolvedValue(undefined);
-    const sendSpy = vi.spyOn(api, "sendAgentMessage").mockResolvedValue({
+    const sendSpy = vi.spyOn(api, "streamAgentMessage").mockResolvedValue({
       session_id: "ags_test",
       turn_index: 2,
       state: "CART_ACTIVE",
@@ -760,7 +760,9 @@ describe("ChatPanel — cancel preview & live reply announcements", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Cancel preview" }));
-    await waitFor(() => expect(sendSpy).toHaveBeenCalledWith("tok", "ags_test", "cancel"));
+    await waitFor(() =>
+      expect(sendSpy).toHaveBeenCalledWith("tok", "ags_test", "cancel", expect.any(Object)),
+    );
     expect(approveSpy).not.toHaveBeenCalled();
     expect(onOrderPlaced).not.toHaveBeenCalled();
   });
@@ -979,5 +981,124 @@ describe("G3 live order tracking inside ChatPanel", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(screen.getByText("Live")).toBeInTheDocument();
     fetchSpy.mockRestore();
+  });
+});
+
+describe("G1 streaming replies and live tool-call trace", () => {
+  it("renders running tool chips, completion latency, and streamed reply deltas before turn finishes", async () => {
+    const user = userEvent.setup();
+    const initial = makePendingSession({ total: 500, highValueRequired: false });
+    initial.pending_confirmation_id = null;
+
+    let capturedCallbacks!: Parameters<typeof api.streamAgentMessage>[3];
+    let resolveTurn!: (value: Awaited<ReturnType<typeof api.streamAgentMessage>>) => void;
+    vi.spyOn(api, "streamAgentMessage").mockImplementation((_t, _s, _m, cbs) => {
+      capturedCallbacks = cbs;
+      return new Promise((resolve) => {
+        resolveTurn = resolve;
+      });
+    });
+    vi.spyOn(api, "getAgentSession").mockResolvedValue({
+      ...initial,
+      messages: [
+        ...initial.messages,
+        { id: "m3", turn_index: 2, role: "user", content: "Show my cart" },
+        { id: "m4", turn_index: 2, role: "assistant", content: "Your cart is empty." },
+      ],
+      tool_runs: [
+        {
+          id: "atr_live",
+          turn_index: 2,
+          tool_name: "view_cart",
+          arguments: {},
+          status: "ok",
+          result: {},
+          error_code: null,
+          latency_ms: 42,
+        },
+      ],
+    });
+
+    const onSessionChange = vi.fn();
+
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={initial}
+        onSessionChange={onSessionChange}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    await user.type(screen.getByLabelText("Message Twiggy Genie"), "Show my cart");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+
+    await waitFor(() => expect(capturedCallbacks).toBeDefined());
+    act(() => {
+      capturedCallbacks.onToolCallStarted?.({ tool_name: "view_cart", turn_index: 2 });
+    });
+    expect(screen.getByLabelText("Live tool activity")).toBeInTheDocument();
+    expect(screen.getByText("view_cart")).toBeInTheDocument();
+
+    act(() => {
+      capturedCallbacks.onToolCallCompleted?.({
+        id: "atr_live",
+        turn_index: 2,
+        tool_name: "view_cart",
+        arguments: {},
+        status: "ok",
+        result: {},
+        error_code: null,
+        latency_ms: 42,
+      });
+      capturedCallbacks.onReplyDelta?.("Your cart ");
+      capturedCallbacks.onReplyDelta?.("is empty.");
+    });
+
+    expect(screen.getByText("Genie is replying")).toBeInTheDocument();
+    expect(screen.getByLabelText("Streaming reply")).toHaveTextContent("Your cart is empty.");
+    expect(screen.getByText("42ms")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveTurn({
+        session_id: "ags_test",
+        turn_index: 2,
+        state: "IDLE",
+        reply: "Your cart is empty.",
+        pending_confirmation_id: null,
+        active_restrictions: {},
+        referenced_ids: {},
+        tool_runs: [
+          {
+            id: "atr_live",
+            turn_index: 2,
+            tool_name: "view_cart",
+            arguments: {},
+            status: "ok",
+            result: {},
+            error_code: null,
+            latency_ms: 42,
+          },
+        ],
+        events: [],
+        terminated_reason: "completed",
+        error: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Streaming reply")).not.toBeInTheDocument();
+      expect(onSessionChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messages: expect.arrayContaining([
+            expect.objectContaining({ role: "assistant", content: "Your cart is empty." }),
+          ]),
+        }),
+      );
+    });
   });
 });

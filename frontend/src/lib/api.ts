@@ -1,6 +1,7 @@
 import type {
   AgentApproveResponse,
   AgentSessionResponse,
+  AgentToolRunItem,
   AgentTurnResponse,
   AuthResponse,
   CartResponse,
@@ -258,6 +259,15 @@ export const api = {
       },
     );
   },
+  streamAgentMessage(
+    token: string,
+    sessionId: string,
+    message: string,
+    callbacks: AgentStreamCallbacks,
+    signal?: AbortSignal,
+  ): Promise<AgentTurnResponse> {
+    return streamAgentTurn(token, sessionId, message, callbacks, signal);
+  },
   approveAgentPreview(
     token: string,
     sessionId: string,
@@ -277,6 +287,99 @@ export const api = {
     );
   },
 };
+
+export interface AgentStreamCallbacks {
+  onTurnStarted?: (data: { session_id: string; turn_index: number }) => void;
+  onToolCallStarted?: (data: { tool_name: string; turn_index: number }) => void;
+  onToolCallCompleted?: (toolRun: AgentToolRunItem) => void;
+  onReplyDelta?: (delta: string) => void;
+  onReplyReset?: () => void;
+}
+
+/**
+ * Stream a Genie chat turn over `POST /api/agent/sessions/{id}/messages/stream`
+ * using fetch() ReadableStream (Bearer header only, never query params).
+ */
+async function streamAgentTurn(
+  token: string,
+  sessionId: string,
+  message: string,
+  callbacks: AgentStreamCallbacks,
+  signal?: AbortSignal,
+): Promise<AgentTurnResponse> {
+  const url = `/api/agent/sessions/${encodeURIComponent(sessionId)}/messages/stream`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify({ message }),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    let errMsg = `Stream unavailable (${res.status})`;
+    let errCode: string | null = null;
+    try {
+      const payload = (await res.json()) as { detail?: { code?: string; message?: string } | string };
+      if (typeof payload.detail === "string") {
+        errMsg = payload.detail;
+      } else if (payload.detail && typeof payload.detail === "object") {
+        errMsg = payload.detail.message ?? errMsg;
+        errCode = payload.detail.code ?? null;
+      }
+    } catch {
+      // keep default
+    }
+    throw new ApiError(res.status, errMsg, errCode);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let completed: AgentTurnResponse | null = null;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const parsed = parseSseChunk(buffer, decoder.decode(value, { stream: true }));
+      buffer = parsed.rest;
+      for (const ev of parsed.events) {
+        if (ev.event === "turn_started") {
+          callbacks.onTurnStarted?.(
+            JSON.parse(ev.data) as { session_id: string; turn_index: number },
+          );
+        } else if (ev.event === "tool_call_started") {
+          callbacks.onToolCallStarted?.(
+            JSON.parse(ev.data) as { tool_name: string; turn_index: number },
+          );
+        } else if (ev.event === "tool_call_completed") {
+          const d = JSON.parse(ev.data) as { tool_run: AgentToolRunItem };
+          callbacks.onToolCallCompleted?.(d.tool_run);
+        } else if (ev.event === "reply_delta") {
+          const d = JSON.parse(ev.data) as { delta: string };
+          callbacks.onReplyDelta?.(d.delta);
+        } else if (ev.event === "reply_reset") {
+          callbacks.onReplyReset?.();
+        } else if (ev.event === "turn_completed") {
+          completed = JSON.parse(ev.data) as AgentTurnResponse;
+        } else if (ev.event === "error") {
+          const d = JSON.parse(ev.data) as { code?: string; message?: string };
+          throw new ApiError(500, d.message ?? "Assistant stream failed.", d.code ?? "STREAM_ERROR");
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (!completed) {
+    throw new ApiError(500, "Assistant stream ended before completion.", "STREAM_INCOMPLETE");
+  }
+  return completed;
+}
 
 export interface OrderStreamCallbacks {
   onSnapshot: (order: OrderResponse) => void;
