@@ -42,8 +42,8 @@ Browser <- SSE /api/orders/{id}/stream <- persisted OrderEvent rows <- CAS lifec
 
 ## Trade-offs & Scale Path
 
-- **Delivered:** Single Render Free container + Neon Free PostgreSQL (Singapore) at $0 out-of-pocket spend; SQL filtering for 3,000 dishes without vector DB overhead; static React bundle served by Caddy on one origin.
-- **Trade-offs:** Free-tier hosting sleeps when idle (cold-start latency) and has no automatic failover. Single API worker enforces in-process anonymous eval-token rate limiting (30 req/min).
+- **Delivered (`E0`):** Always-on **AWS Lightsail Container Service — Micro** (`1 GB RAM`, `0.25 vCPU`, managed HTTPS, `ap-southeast-1` Singapore) + **Neon Free PostgreSQL** (`ap-southeast-1`, co-located). Images build in GitHub Actions via **OIDC** (immutable subject claim, zero long-lived AWS keys), push to private **Amazon ECR** (`scanOnPush`, 10-image lifecycle cap), and deploy with least-privilege pull-only access. Internal Genie MCP calls route via loopback (`MCP_INTERNAL_URL=http://127.0.0.1:8000/mcp`) to avoid proxy HTTP->HTTPS 301 hairpins. Render Free remains documented as a fallback host (single active lifecycle worker rule applies).
+- **Trade-offs:** Single Lightsail Micro node has no automatic failover/multi-AZ HA and shares 0.25 vCPU across Caddy + FastAPI + lifecycle worker. In-process anonymous eval-token rate limiting (30 req/min) assumes one API worker.
 - **Scale path:** Tune indexes/queries first, move rate limiting to Redis/shared store, add stateless API replicas, and separate the simulator worker from the API process when measured load requires it.
 
 ## Fixed Wire Contract

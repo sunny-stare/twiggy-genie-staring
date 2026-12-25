@@ -60,3 +60,60 @@
 | M5.3 Documentation & security | Engineering verified | Full Git history secret scan (`28` commits, `0` hits), tracked-file leak check (`evals/runs/`, `data/`, `*.db`, `*.env*` all excluded), frontend bundle scan (`0` hits), 5 unique commit days (`2026-12-21`–`2026-12-25`), `README.md`, `ARCHITECTURE.md`, `docs/AI_USAGE.md`, `docs/DEPLOYMENT.md`, and `docs/STATUS.md` reconciled. Local suite green: `audit_dataset.py` ok, `ruff` 0, `mypy` 0 (39 files), `pytest` 92/92 (0 warnings), `npm test` 5/5, `vite build` 189.21 kB JS. |
 | M5.4 Release verification | Engineering verified | Live `24db024` promoted (`dep-dcmmh1rrjlhs73cdg5mg`, `1m 3s`); clean 120s idle probe passed (`44.75s` cold, `0.37s` warm); Render rollback drill passed (`24db024` -> `cac06bd` in `40.5s`, restored `24db024` `dep-dcmmj2ivcj2c739vn3jg` in `55.8s`, post-restore `smoke_deployment.py` passed: `0.30s` health, `/mcp` ok, 2 SSE events `1.00s` apart); Neon isolated branch/PITR drill passed (`m5-restore-drill-20261225` forked in `1.07s` / HTTP `201` `2.16s`, compute `ACTIVE`, deleted cleanly; Free-tier PITR window = `6 hours`). Note: Render disabled Auto-Deploy after rollback. |
 | M5 | Engineering verified (all M5.1–M5.4) | All engineering stages verified. Remaining owner-only items: human interview rehearsals (`M0`–`M5`) and final contest submission. |
+
+## Enhancement Phase (`E0`–`E3`)
+
+Original `M0`–`M5` production history above is preserved unchanged. Enhancement milestones form a separate post-`M5` phase.
+
+### Milestone Overview
+
+| Milestone | Title | Objective | Status |
+|---|---|---|---|
+| **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Engineering verified (`9/10` gate; 2 owner-only actions pending)** |
+| **E1** | Product & Interface Transformation | Turn functional implementation into a polished commercial product (design system, Genie transparency, commerce/order UX, responsiveness). | **Pending (Ready to start)** |
+| **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | Pending |
+| **E3** | Release Certification & Submission | Validate final candidate, update docs, complete human interview rehearsals, and submit. | Pending |
+
+### AWS Account Baseline Note (`2026-12-25` Live Console Audit)
+
+Supersedes the earlier Day 2 note above without rewriting `M0`–`M5` history:
+
+- **Plan:** AWS Free plan (credit-based, no charges until credits deplete or free plan expires on **Jun 16, 2027** — `175 days remaining`).
+- **Credits:** `$140.00` issued, **`$130.90` est. remaining**, `$9.10` est. used (`$100` Free Tier + 2× `$20` Explore AWS).
+- **Eligibility:** `271` services covered by credits — includes **Lightsail**, **EC2**, **ECS/Fargate**, **ECR**, **RDS**, Lambda, API Gateway, DynamoDB, CloudWatch, Route 53, ACM. **AWS App Runner** is blocked by Free plan (`Free account plan access limitations`).
+- **Existing burn:** Running EC2 instance `verticite-demo` (`i-011975886ae3802a0`, `m7i-flex.large`) in `ap-south-1` drives the `~$9.10` Dec 2026 spend. `0` AWS Budgets and no CloudWatch billing alerts currently exist.
+- **Target hosting:** **Lightsail Container Service — Micro (`$10/mo`, 1 GB RAM, 0.25 vCPU, 500 GB transfer, managed HTTPS) in `ap-southeast-1` (Singapore)** (co-located with Neon DB).
+
+### `E0` Stage Matrix — Production Migration & Infrastructure
+
+Objective: establish a reliable always-on deployment foundation without changing application behavior, plus capture a pre-change AWS performance baseline.
+
+| Stage | Status | Work |
+|---|---|---|
+| E0.1 | Verified | Stopped `verticite-demo` (`i-011975886ae3802a0`, `m7i-flex.large`, `ap-south-1`; NOT terminated, resources preserved), created `$15/mo` Cost Budget `twiggy-monthly-budget` (85%/100% actual, 100% forecasted), enabled CloudWatch billing alerts. Owner action: verify root email link from AWS Budgets. |
+| E0.2 | Verified | Annotated baseline tag `pre-e0-baseline` created at `aedf182` and pushed to `origin`. |
+| E0.3 | Verified | Audited `Dockerfile`, `Caddyfile` (`:8080`), `start.sh`, `config.py`, and `agent.py`; confirmed single-container Lightsail compatibility and noted explicit `LLM_*` + `LIFECYCLE_WORKER_ENABLED` env requirements. |
+| E0.4 | Verified | Provisioned Lightsail Container Service `twiggy-genie` (`micro-1`, `$10/mo`, `0.25 vCPU`, `1 GB RAM`, `500 GB` transfer) and private ECR repo `twiggy-genie` (`scanOnPush=true`, 10-image lifecycle policy) in `ap-southeast-1` (Singapore). |
+| E0.5 | Verified | Created GitHub OIDC provider + least-privilege role `twiggy-genie-gha-deploy` (immutable subject format, `refs/heads/main`), uploaded secrets (`DATABASE_URL`, `SECRET_KEY`, `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `AWS_DEPLOY_ROLE_ARN`) exclusively to GitHub Secrets, bound Lightsail `ecrImagePullerRole` pull-only repo policy. |
+| E0.6 | Verified | Deployed `27352c4` (v1, run `51765955778`, `3m 59s`), fixed internal MCP 301 hairpin in `2be5923` (v2, run `51767092966`, `4m 10s`), rolled forward v4 (`51768321886`, `3m 53s`, `LIFECYCLE_WORKER_ENABLED=true`). Live URL: `https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com`. |
+| E0.7 | Verified | Added `.github/workflows/deploy-aws.yml` (OIDC, ECR build/push, skip-build `image_tag` rollback, `LIFECYCLE_WORKER_ENABLED` toggle, post-deploy `smoke_deployment.py`). `CI` passed 4/4 on `27352c4` (`51765955723`) and `2be5923` (`51767092944`). |
+| E0.8 | Verified | Browser UI check (`0` console/network errors, HTTPS ok, discovery `18` restaurants / `358` safe dishes, policy badges ok). Live API/SDK suite: 8-tool MCP flow, cross-user isolation (`404`), order SSE stream (`4` events), manual REST checkout+cancel (`592.3ms`), and Genie AI turn → `preview_order` (`conf_c593c37d65864509`) → `/approve` (`ord_cedab18ba3b94489`) → cancel passed. |
+| E0.9 | Verified | Skip-build rollback drill `51767756376` (`image_tag=27352c4`, v3, `3m 56s`, smoke green) and roll-forward `51768321886` (`2be5923`, v4, `3m 53s`, smoke green) passed; live lifecycle worker auto-advanced `ord_cb09b71397b34b6c` `PLACED → ACCEPTED` in `21.0s`. Baseline: `/health` `0.96s` initial, warm ×5 `mean=203.1ms` (`104.5–114.5ms` steady), discovery `402.2ms`, Genie turn 1 `33.5s`. |
+| E0.10 | Verified | Reconciled `README.md`, `ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/AI_USAGE.md`, and `docs/STATUS.md` with live URLs, OIDC/ECR/rollback runbook, real defect fix, baseline metrics, and cost governance. Human interview rehearsal for `E0` remains pending. |
+
+### `E0` Completion Gate (`9/10` + 1 owner-only Render action)
+
+- [x] Public HTTPS website accessible in incognito (live browser check + `curl`/`httpx`, `0` warnings)
+- [x] Application remains available after inactivity (always-on Lightsail Micro; warm `/health` `104.5–114.5ms` vs Render Free `44.75s` cold)
+- [x] All eight MCP tools remain operational (official Streamable HTTP client flow verified end-to-end)
+- [x] Required API endpoints remain unchanged (`pre-e0-baseline` contract preserved; `CI` 4/4 green)
+- [x] Complete manual and AI-assisted checkout works (`ord_05df89f389bb4102` REST + `ord_cedab18ba3b94489` Genie `/approve`)
+- [x] Streaming and live order tracking work (`2` SSE events `1.00s` apart; order stream `4` events; live worker `PLACED → ACCEPTED` in `21.0s`)
+- [x] Secrets remain outside the public repository (`gitleaks` CI clean; GitHub Secrets + OIDC only)
+- [x] CI/CD deployment and rollback verified (`51767092966` deploy v2, `51767756376` rollback v3, `51768321886` roll-forward v4)
+- [ ] No competing background jobs across deployments *(AWS runs `LIFECYCLE_WORKER_ENABLED=true`; owner should suspend Render fallback or set Render `LIFECYCLE_WORKER_ENABLED=false` so waking Render cannot run a second worker. CAS row-level locking already protects state integrity.)*
+- [x] AWS expenditure and resource usage documented (`$10/mo` Lightsail Micro, ECR 10-image cap, `verticite-demo` stopped, `$15/mo` budget created; owner click pending on AWS Budgets email verification)
+
+**Handoff to `E1`:** Stable AWS deployment, documented URL, repeatable deployment process, rollback procedure, and baseline test/performance results.
+
+**Interview readiness focus (`E0`):** Docker, cloud architecture, managed HTTPS, CI/CD, secret management, deployment trade-offs, and cost optimization.

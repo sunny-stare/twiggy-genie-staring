@@ -6,12 +6,13 @@ Backend owns eligibility, pricing (internal integer paise, public INR rupees), a
 
 ## Live URLs
 
-- **Web app:** https://twiggy-genie-staring.onrender.com
-- **MCP endpoint (Streamable HTTP):** https://twiggy-genie-staring.onrender.com/mcp
-- **Health check:** https://twiggy-genie-staring.onrender.com/health
-- **Eval token route:** `POST https://twiggy-genie-staring.onrender.com/api/eval/token`
+- **Web app (AWS Lightsail Micro, always-on):** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com
+- **MCP endpoint (Streamable HTTP):** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp
+- **Health check:** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/health
+- **Eval token route:** `POST https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/api/eval/token`
+- **Fallback deployment (Render Free, cold-start ~30–45s):** https://twiggy-genie-staring.onrender.com
 
-> **Note:** Render Free sleeps when idle; first request after idle may take ~30–40s to wake. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+> **Note:** Primary production now runs always-on in AWS Lightsail Container Service (`ap-southeast-1`, Singapore), co-located with Neon PostgreSQL. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Current Status
 
@@ -87,7 +88,7 @@ docker compose up --build
 
 Create a fresh isolated user via the public evaluation token route (no interactive login or organizer secret required):
 ```bash
-curl -sS -X POST https://twiggy-genie-staring.onrender.com/api/eval/token \
+curl -sS -X POST https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
@@ -95,7 +96,7 @@ curl -sS -X POST https://twiggy-genie-staring.onrender.com/api/eval/token \
 Response: `{"token":"..."}` (issued with a shared 30 req/min rate limit).
 
 Connect MCP Inspector or any Streamable HTTP MCP client to:
-- URL: `https://twiggy-genie-staring.onrender.com/mcp`
+- URL: `https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp`
 - Header: `Authorization: Bearer <token>`
 
 ### Fixed MCP Tool Contract (8 Core Tools)
