@@ -67,6 +67,19 @@ export function VoiceControl({
     };
   }, []);
 
+  useEffect(() => {
+    if (disabled && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+      setListening(false);
+      onListeningChangeRef.current?.(false);
+    }
+  }, [disabled]);
+
   function stopListening() {
     if (recognitionRef.current) {
       try {

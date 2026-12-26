@@ -8,7 +8,7 @@ export type MarkdownBlock =
   | { type: "heading"; level: 3 | 4; tokens: InlineToken[] }
   | { type: "paragraph"; tokens: InlineToken[] }
   | { type: "ul"; items: InlineToken[][] }
-  | { type: "ol"; items: InlineToken[][] };
+  | { type: "ol"; start?: number; items: InlineToken[][] };
 
 const INLINE_RE = /(`[^`\n]+`|\*\*[^*\n]+?\*\*|(?<!\*)\*[^*\s](?:[^*\n]*?[^*\s])?\*(?!\*))/g;
 
@@ -43,13 +43,14 @@ export function parseInlineMarkdown(input: string): InlineToken[] {
 
 const HEADING_RE = /^\s*(#{1,4})\s+(.*)$/;
 const BULLET_RE = /^\s*[-*•]\s+(.*)$/;
-const ORDERED_RE = /^\s*\d+[.)]\s+(.*)$/;
+const ORDERED_RE = /^\s*(\d+)[.)]\s+(.*)$/;
 
 export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
   const lines = input.replace(/\r\n/g, "\n").split("\n");
   const blocks: MarkdownBlock[] = [];
   let paragraphLines: string[] = [];
   let listType: "ul" | "ol" | null = null;
+  let listStart: number | undefined;
   let listItems: InlineToken[][] = [];
 
   function flushParagraph() {
@@ -63,8 +64,17 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
 
   function flushList() {
     if (!listType || listItems.length === 0) return;
-    blocks.push({ type: listType, items: listItems });
+    if (listType === "ol") {
+      blocks.push({
+        type: "ol",
+        ...(listStart !== undefined && listStart !== 1 ? { start: listStart } : {}),
+        items: listItems,
+      });
+    } else {
+      blocks.push({ type: "ul", items: listItems });
+    }
     listType = null;
+    listStart = undefined;
     listItems = [];
   }
 
@@ -104,8 +114,10 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
       if (listType !== "ol") {
         flushList();
         listType = "ol";
+        const parsedStart = Number.parseInt(orderedMatch[1], 10);
+        listStart = Number.isFinite(parsedStart) && parsedStart > 0 ? parsedStart : 1;
       }
-      listItems.push(parseInlineMarkdown(orderedMatch[1]));
+      listItems.push(parseInlineMarkdown(orderedMatch[2]));
       continue;
     }
 

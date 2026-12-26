@@ -51,7 +51,7 @@ export function MarkdownMessage({ text }: { text: string }) {
         }
         if (block.type === "ol") {
           return (
-            <ol key={idx} className="md-list md-list-ordered">
+            <ol key={idx} start={block.start} className="md-list md-list-ordered">
               {block.items.map((item, j) => (
                 <li key={j}>{renderInline(item)}</li>
               ))}

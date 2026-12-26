@@ -1527,4 +1527,60 @@ describe("E2-D Voice IN + OUT controls inside ChatPanel", () => {
       win.SpeechSynthesisUtterance = origUtter;
     }
   });
+
+  it("strips markdown links/bullets, truncates at word boundary, and stops mic when disabled", async () => {
+    const { stripMarkdownForSpeech, truncateSpeechAtWord } = await import("../../lib/voice");
+    expect(stripMarkdownForSpeech("- Check [Menu](https://example.com) and **Dosa**")).toBe(
+      "Check Menu and Dosa",
+    );
+    const longText = `${"spicy dosa ".repeat(55)}end`;
+    const cut = truncateSpeechAtWord(longText, 500);
+    expect(cut.length).toBeLessThanOrEqual(500);
+    expect(cut.endsWith("dosa")).toBe(true);
+
+    const user = userEvent.setup();
+    const win = window as unknown as Record<string, unknown>;
+    const origSR = win.SpeechRecognition;
+    const stopSpy = vi.fn();
+    win.SpeechRecognition = class {
+      lang = "en-IN";
+      interimResults = false;
+      continuous = false;
+      onresult = null;
+      onerror = null;
+      onend = null;
+      start() {}
+      stop() {
+        stopSpy();
+      }
+      abort() {}
+    };
+    const { VoiceControl } = await import("../VoiceControl");
+    try {
+      const { rerender } = render(
+        <VoiceControl
+          lang="en-IN"
+          onLangChange={vi.fn()}
+          ttsEnabled={false}
+          onToggleTts={vi.fn()}
+          onTranscript={vi.fn()}
+          disabled={false}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Start voice input" }));
+      rerender(
+        <VoiceControl
+          lang="en-IN"
+          onLangChange={vi.fn()}
+          ttsEnabled={false}
+          onToggleTts={vi.fn()}
+          onTranscript={vi.fn()}
+          disabled={true}
+        />,
+      );
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      win.SpeechRecognition = origSR;
+    }
+  });
 });
