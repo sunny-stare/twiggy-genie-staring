@@ -24,7 +24,8 @@ import { QuoteModal } from "./components/QuoteModal";
 import { RecommendationsCard } from "./components/RecommendationsCard";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { api, ApiError } from "./lib/api";
-import { reconcileOrderSnapshot, TERMINAL_ORDER_STATUSES } from "./lib/events";
+import { formatINR, reconcileOrderSnapshot, TERMINAL_ORDER_STATUSES } from "./lib/events";
+import { summarizeCartChange } from "./lib/format";
 import {
   applyResolvedTheme,
   getInitialThemeMode,
@@ -47,7 +48,7 @@ const SESSION_STORAGE_KEY = "twiggy_genie_agent_session";
 const MEMORY_HIDDEN_KEY = "twiggy_genie_memory_hidden";
 const GROUP_INVITE_KEY = "twiggy_genie_pending_group";
 
-type Tab = "chat" | "menu" | "group" | "orders";
+type Tab = "chat" | "menu" | "group" | "orders" | "cart";
 
 export default function App() {
   const [token, setToken] = useState<string | null>(() => {
@@ -59,6 +60,8 @@ export default function App() {
   });
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
   const [cart, setCart] = useState<CartResponse | null>(null);
+  const [lastCartUpdate, setLastCartUpdate] = useState<string | null>(null);
+  const cartRef = useRef<CartResponse | null>(null);
   const [orders, setOrders] = useState<OrderResponse[]>([]);
   const [recommendations, setRecommendations] = useState<RecommendationsResponse | null>(null);
   const [selectedDaypart, setSelectedDaypart] = useState<TimeBucket | undefined>(undefined);
@@ -137,6 +140,8 @@ export default function App() {
     setToken(null);
     setProfile(null);
     setCart(null);
+    cartRef.current = null;
+    setLastCartUpdate(null);
     setOrders([]);
     setRecommendations(null);
     setMemoryHidden(false);
@@ -147,6 +152,20 @@ export default function App() {
     setShowCartSheet(false);
     setShowGenieDrawer(false);
     setPrefillPrompt(null);
+  }, []);
+
+  const applyCartUpdate = useCallback((next: CartResponse, trackChange = true) => {
+    const prev = cartRef.current;
+    cartRef.current = next;
+    setCart(next);
+    if (!trackChange || next.items.length === 0) {
+      setLastCartUpdate(null);
+      return;
+    }
+    const summary = summarizeCartChange(prev, next);
+    if (summary) {
+      setLastCartUpdate(summary);
+    }
   }, []);
 
   const hydrateAll = useCallback(
@@ -161,7 +180,7 @@ export default function App() {
           api.getRecommendations(activeToken).catch(() => null),
         ]);
         setProfile(prof);
-        setCart(cartData);
+        applyCartUpdate(cartData, false);
         setOrders(orderList);
         setRecommendations(recs);
         if (orderList.length > 0) {
@@ -188,7 +207,7 @@ export default function App() {
         setHydrating(false);
       }
     },
-    [clearSession],
+    [clearSession, applyCartUpdate],
   );
 
   useEffect(() => {
@@ -223,8 +242,8 @@ export default function App() {
   const refreshCart = useCallback(async () => {
     if (!token) return;
     const latest = await api.getCart(token);
-    setCart(latest);
-  }, [token]);
+    applyCartUpdate(latest, true);
+  }, [token, applyCartUpdate]);
 
   const refreshOrders = useCallback(async () => {
     if (!token) return;
@@ -367,9 +386,9 @@ export default function App() {
         expected_version: cart?.version,
         replace_restaurant: replaceRestaurant,
       });
-      setCart(updated);
+      applyCartUpdate(updated, true);
     },
-    [token, cart?.version],
+    [token, cart?.version, applyCartUpdate],
   );
 
   const handleReorderDish = useCallback(
@@ -380,10 +399,10 @@ export default function App() {
         quantity,
         expected_version: cart?.version,
       });
-      setCart(updated);
+      applyCartUpdate(updated, true);
       setTab("menu");
     },
-    [token, cart?.version],
+    [token, cart?.version, applyCartUpdate],
   );
 
   const handleOpenPreview = useCallback(async () => {
@@ -392,7 +411,7 @@ export default function App() {
     setGlobalError(null);
     try {
       const freshCart = await api.getCart(token);
-      setCart(freshCart);
+      applyCartUpdate(freshCart, true);
       const quote = await api.previewOrder(token, freshCart.version);
       setShowCartSheet(false);
       setPreview(quote);
@@ -402,7 +421,7 @@ export default function App() {
     } finally {
       setPreviewBusy(false);
     }
-  }, [token, cart, refreshCart]);
+  }, [token, cart, refreshCart, applyCartUpdate]);
 
   const handleSessionChange = useCallback((session: AgentSessionResponse) => {
     setAgentSession(session);
@@ -463,10 +482,31 @@ export default function App() {
   }
 
   const cartCount = cart?.item_count ?? 0;
-  const showDesktopCartRail = tab !== "orders";
+  const showDesktopCartRail = tab !== "orders" && tab !== "cart";
+  const floatingBudgetCap =
+    cart?.constraints.active_budget ?? cart?.constraints.profile_budget ?? null;
+  const floatingOverBudget =
+    floatingBudgetCap !== null && cart !== null && cart.subtotal > floatingBudgetCap;
+  const latestCartItem =
+    cart && cart.items.length > 0 ? cart.items[cart.items.length - 1] : null;
+  const floatingCartSubtitle =
+    lastCartUpdate ??
+    (latestCartItem
+      ? cart?.restaurant_name
+        ? `${cart.restaurant_name} · ${latestCartItem.quantity} × ${latestCartItem.name}`
+        : `${latestCartItem.quantity} × ${latestCartItem.name}`
+      : "");
+  const showFloatingCart =
+    cart !== null &&
+    cart.items.length > 0 &&
+    tab !== "cart" &&
+    !showCartSheet &&
+    !showGenieDrawer &&
+    !preview &&
+    !showProfile;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${showFloatingCart ? " has-floating-cart" : ""}`}>
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
@@ -659,6 +699,19 @@ export default function App() {
               streamState={orderStreamState}
             />
           )}
+          {tab === "cart" && (
+            <CartDrawer
+              token={token}
+              cart={cart}
+              busy={previewBusy}
+              onRefreshCart={refreshCart}
+              onCartUpdated={(updated) => applyCartUpdate(updated, true)}
+              onOpenPreview={handleOpenPreview}
+              onGoToGenie={() => setTab("chat")}
+              onGoToMenu={() => setTab("menu")}
+              onEditProfile={() => setShowProfile(true)}
+            />
+          )}
         </div>
 
         {showDesktopCartRail && (
@@ -668,7 +721,7 @@ export default function App() {
               cart={cart}
               busy={previewBusy}
               onRefreshCart={refreshCart}
-              onCartUpdated={setCart}
+              onCartUpdated={(updated) => applyCartUpdate(updated, true)}
               onOpenPreview={handleOpenPreview}
               onGoToGenie={() => setTab("chat")}
               onGoToMenu={() => setTab("menu")}
@@ -677,6 +730,39 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {showFloatingCart && cart && (
+        <button
+          type="button"
+          className="floating-cart-preview"
+          onClick={() => {
+            setShowCartSheet(false);
+            setShowGenieDrawer(false);
+            setTab("cart");
+          }}
+          aria-label={`View cart: ${cartCount} ${cartCount === 1 ? "item" : "items"}, ${formatINR(cart.subtotal)}. ${floatingCartSubtitle}`}
+        >
+          <span className="floating-cart-info">
+            <span className="floating-cart-top">
+              <span className="floating-cart-count tabular">
+                {cartCount} {cartCount === 1 ? "item" : "items"}
+              </span>
+              <span className="floating-cart-sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="floating-cart-total tabular">{formatINR(cart.subtotal)}</span>
+              {floatingOverBudget && (
+                <span className="floating-cart-warn">Over cap</span>
+              )}
+            </span>
+            <span className="floating-cart-sub">{floatingCartSubtitle}</span>
+          </span>
+          <span className="floating-cart-cta">
+            <IconBag size={15} />
+            <span>View cart</span>
+          </span>
+        </button>
+      )}
 
       <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
         <button
@@ -734,10 +820,12 @@ export default function App() {
         </button>
         <button
           type="button"
-          className={`mobile-nav-btn ${showCartSheet ? "active" : ""}`}
+          className={`mobile-nav-btn ${tab === "cart" && !showCartSheet ? "active" : ""}`}
+          aria-current={tab === "cart" && !showCartSheet ? "page" : undefined}
           onClick={() => {
+            setShowCartSheet(false);
             setShowGenieDrawer(false);
-            setShowCartSheet(true);
+            setTab("cart");
           }}
           aria-label={`Open cart (${cartCount} ${cartCount === 1 ? "item" : "items"})`}
         >
@@ -775,7 +863,7 @@ export default function App() {
                 cart={cart}
                 busy={previewBusy}
                 onRefreshCart={refreshCart}
-                onCartUpdated={setCart}
+                onCartUpdated={(updated) => applyCartUpdate(updated, true)}
                 onOpenPreview={handleOpenPreview}
                 onGoToGenie={() => {
                   setShowCartSheet(false);

@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../../lib/api";
+import { summarizeCartChange } from "../../lib/format";
+import App from "../../App";
 import type {
   AgentSessionResponse,
   CartResponse,
@@ -2468,6 +2470,121 @@ describe("Delivery address on signup and profile", () => {
       expect(onSaved).toHaveBeenCalled();
       expect(onClose).toHaveBeenCalled();
     } finally {
+      unmount();
+    }
+  });
+});
+
+describe("Mobile & compact cart tab and floating preview", () => {
+  const makeCart = (
+    version: number,
+    items: CartResponse["items"],
+    restaurantName: string | null = "Royal Co 19",
+  ): CartResponse => ({
+    id: "cart_1",
+    version,
+    status: "ACTIVE",
+    restaurant_id: items.length > 0 ? "R019" : null,
+    restaurant_name: items.length > 0 ? restaurantName : null,
+    eta_minutes: items.length > 0 ? 32 : null,
+    is_eta_estimated: true,
+    item_count: items.reduce((s, i) => s + i.quantity, 0),
+    subtotal: items.reduce((s, i) => s + i.line_total, 0),
+    items,
+    warnings: [],
+    constraints: {
+      effective_diet: "veg",
+      effective_allergens: [],
+      profile_budget: 500,
+      active_budget: 500,
+      active_budget_strict: false,
+    },
+  });
+
+  const makeItem = (
+    id: string,
+    dishId: string,
+    name: string,
+    qty: number,
+    unitPrice: number,
+  ): CartResponse["items"][number] => ({
+    id,
+    dish_id: dishId,
+    restaurant_id: "R019",
+    name,
+    quantity: qty,
+    unit_price: unitPrice,
+    line_total: qty * unitPrice,
+    veg_type: "veg",
+    jain_friendly: false,
+    spice_level: 2,
+    prep_minutes: 18,
+    allergens: [],
+    allergens_known: true,
+    eligible: true,
+    metadata_warning: null,
+  });
+
+  it("summarizes add, qty change, swap, remove, and ignores initial/empty/no-op updates", () => {
+    const empty = makeCart(1, []);
+    const rice1 = makeCart(2, [makeItem("ci_1", "D1", "Fried Rice", 1, 228)]);
+    const rice2 = makeCart(3, [makeItem("ci_1", "D1", "Fried Rice", 2, 228)]);
+    const rice1Again = makeCart(4, [makeItem("ci_1", "D1", "Fried Rice", 1, 228)]);
+    const swapped = makeCart(5, [makeItem("ci_2", "D2", "Jeera Rice", 1, 210)]);
+    const twoItems = makeCart(6, [
+      makeItem("ci_2", "D2", "Jeera Rice", 1, 210),
+      makeItem("ci_3", "D3", "Dal Tadka", 1, 180),
+    ]);
+    const removedOne = makeCart(7, [makeItem("ci_2", "D2", "Jeera Rice", 1, 210)]);
+
+    expect(summarizeCartChange(null, rice1)).toBeNull();
+    expect(summarizeCartChange(rice1, rice1)).toBeNull();
+    expect(summarizeCartChange(rice1, empty)).toBeNull();
+    expect(summarizeCartChange(empty, rice1)).toBe("Added 1 × Fried Rice");
+    expect(summarizeCartChange(rice1, rice2)).toBe("Added +1 Fried Rice");
+    expect(summarizeCartChange(rice2, rice1Again)).toBe("Updated Fried Rice to 1×");
+    expect(summarizeCartChange(rice1Again, swapped)).toBe("Swapped to Jeera Rice");
+    expect(summarizeCartChange(swapped, twoItems)).toBe("Added 1 × Dal Tadka");
+    expect(summarizeCartChange(twoItems, removedOne)).toBe("Removed Dal Tadka");
+  });
+
+  it("hides floating preview when cart is empty, shows 1-line last update when non-empty, and opens Cart page", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("twiggy_genie_token", "tok_test");
+    const initialCart = makeCart(1, []);
+    const updatedCart = makeCart(2, [makeItem("ci_1", "D1", "Schezwan Fried Rice", 1, 228)]);
+
+    vi.spyOn(api, "getProfile").mockResolvedValue(BASE_PROFILE);
+    const getCartSpy = vi
+      .spyOn(api, "getCart")
+      .mockResolvedValueOnce(initialCart)
+      .mockResolvedValueOnce(updatedCart);
+    vi.spyOn(api, "listOrders").mockResolvedValue([]);
+    vi.spyOn(api, "getRecommendations").mockResolvedValue(null as never);
+
+    const { unmount } = render(<App />);
+    try {
+      await waitFor(() => expect(getCartSpy).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("button", { name: /View cart:/i })).not.toBeInTheDocument();
+
+      // Trigger cart sync (simulating add from Genie or Menu)
+      await user.click(screen.getByRole("button", { name: "Sync latest cart" }));
+      await waitFor(() => expect(getCartSpy).toHaveBeenCalledTimes(2));
+
+      const previewBtn = await screen.findByRole("button", { name: /View cart:/i });
+      expect(previewBtn).toHaveTextContent("1 item");
+      expect(previewBtn).toHaveTextContent("₹228");
+      expect(previewBtn).toHaveTextContent("Added 1 × Schezwan Fried Rice");
+
+      // Clicking floating preview opens full Cart page and hides floating preview
+      await user.click(previewBtn);
+      expect(screen.queryByRole("button", { name: /View cart:/i })).not.toBeInTheDocument();
+      const mobileNav = screen.getByRole("navigation", { name: "Mobile navigation" });
+      expect(mobileNav).toHaveTextContent("Cart");
+      const cartTabBtn = mobileNav.querySelector("button[aria-current='page']");
+      expect(cartTabBtn).toHaveTextContent("Cart");
+    } finally {
+      localStorage.removeItem("twiggy_genie_token");
       unmount();
     }
   });

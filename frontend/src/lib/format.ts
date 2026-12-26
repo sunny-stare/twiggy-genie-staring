@@ -1,4 +1,4 @@
-import type { DietType } from "../types/api";
+import type { CartResponse, DietType } from "../types/api";
 import { ALLERGEN_OPTIONS, DIET_OPTIONS, formatINR } from "./events";
 
 const DIET_LABELS = new Map<string, string>(DIET_OPTIONS.map((o) => [o.value, o.label]));
@@ -70,4 +70,76 @@ export function buildConstraintSummary(params: {
     parts.push(params.city);
   }
   return parts.join(" · ");
+}
+
+/**
+ * Produce a concise 1-line description of the most recent cart mutation
+ * for the mobile/compact floating cart preview. Returns null when unchanged
+ * or on initial hydration.
+ */
+export function summarizeCartChange(
+  prev: CartResponse | null,
+  next: CartResponse,
+): string | null {
+  if (!prev || prev.version === next.version || next.items.length === 0) {
+    return null;
+  }
+
+  const prevMap = new Map<string, { name: string; qty: number }>();
+  for (const item of prev.items) {
+    const existing = prevMap.get(item.dish_id);
+    prevMap.set(item.dish_id, {
+      name: item.name,
+      qty: (existing?.qty ?? 0) + item.quantity,
+    });
+  }
+  const nextMap = new Map<string, { name: string; qty: number }>();
+  for (const item of next.items) {
+    const existing = nextMap.get(item.dish_id);
+    nextMap.set(item.dish_id, {
+      name: item.name,
+      qty: (existing?.qty ?? 0) + item.quantity,
+    });
+  }
+
+  const added: Array<{ name: string; delta: number; qty: number }> = [];
+  const removed: Array<{ name: string; delta: number }> = [];
+  const changed: Array<{ name: string; prevQty: number; nextQty: number }> = [];
+
+  for (const [id, n] of nextMap) {
+    const p = prevMap.get(id);
+    if (!p) {
+      added.push({ name: n.name, delta: n.qty, qty: n.qty });
+    } else if (n.qty > p.qty) {
+      changed.push({ name: n.name, prevQty: p.qty, nextQty: n.qty });
+    } else if (n.qty < p.qty) {
+      changed.push({ name: n.name, prevQty: p.qty, nextQty: n.qty });
+    }
+  }
+  for (const [id, p] of prevMap) {
+    if (!nextMap.has(id)) {
+      removed.push({ name: p.name, delta: p.qty });
+    }
+  }
+
+  if (added.length === 1 && removed.length === 1 && changed.length === 0) {
+    return `Swapped to ${added[0].name}`;
+  }
+  if (added.length === 1 && removed.length === 0 && changed.length === 0) {
+    return `Added ${added[0].qty} × ${added[0].name}`;
+  }
+  if (added.length > 1) {
+    const target = next.restaurant_name ? ` from ${next.restaurant_name}` : "";
+    return `Added ${added.length} items${target}`;
+  }
+  if (changed.length === 1 && added.length === 0 && removed.length === 0) {
+    const c = changed[0];
+    return c.nextQty > c.prevQty
+      ? `Added +${c.nextQty - c.prevQty} ${c.name}`
+      : `Updated ${c.name} to ${c.nextQty}×`;
+  }
+  if (removed.length === 1 && added.length === 0 && changed.length === 0) {
+    return `Removed ${removed[0].name}`;
+  }
+  return `Updated cart · ${next.item_count} ${next.item_count === 1 ? "item" : "items"}`;
 }

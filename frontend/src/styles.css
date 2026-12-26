@@ -59,6 +59,7 @@
   --header-h-mobile: 52px;
   --constraint-h: 38px;
   --bottom-nav-h: 60px;
+  --floating-cart-h: 58px;
   --container-max: 1320px;
 
   /* Radii & Shadows */
@@ -550,6 +551,11 @@ button:disabled {
 
 /* Sticky Mobile Bottom Navigation */
 .mobile-bottom-nav {
+  display: none;
+}
+
+/* Floating cart preview bar (mobile & compact windows only) */
+.floating-cart-preview {
   display: none;
 }
 
@@ -1384,11 +1390,151 @@ button:disabled {
 
 /* Tablet & Compact Desktop */
 @media (max-width: 960px) {
+  .nav-tabs {
+    display: none;
+  }
   .workspace {
     grid-template-columns: 1fr;
+    padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 0.85rem);
+  }
+  .app-shell.has-floating-cart .workspace {
+    padding-bottom: calc(
+      var(--bottom-nav-h) + var(--floating-cart-h) + env(safe-area-inset-bottom) + 1.25rem
+    );
+  }
+  .workspace .cart-panel-desktop {
+    display: none;
   }
   .cart-panel {
     position: static;
+  }
+  .chat-card {
+    height: calc(
+      100dvh - var(--header-h) - var(--constraint-h) - var(--bottom-nav-h) -
+        env(safe-area-inset-bottom) - 1.6rem
+    );
+    min-height: 360px;
+  }
+  .app-shell.has-floating-cart .chat-card {
+    height: calc(
+      100dvh - var(--header-h) - var(--constraint-h) - var(--bottom-nav-h) -
+        var(--floating-cart-h) - env(safe-area-inset-bottom) - 2rem
+    );
+    min-height: 320px;
+  }
+  .mobile-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-bottom-nav);
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    height: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--bottom-nav-bg);
+    backdrop-filter: blur(12px);
+    border-top: 1px solid var(--border);
+  }
+  .mobile-nav-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.18rem;
+    font-size: 0.69rem;
+    font-weight: 600;
+    min-height: 48px;
+    padding: 0 0.15rem;
+    position: relative;
+    cursor: pointer;
+  }
+  .mobile-nav-btn.active {
+    color: var(--accent);
+  }
+  .mobile-nav-badge {
+    position: absolute;
+    top: 6px;
+    right: calc(50% - 19px);
+    min-width: 17px;
+    height: 17px;
+    padding: 0 0.28rem;
+    border-radius: var(--radius-full);
+    background: var(--grad-primary);
+    color: var(--accent-on);
+    font-size: 0.66rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .floating-cart-preview {
+    position: fixed;
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 0.5rem);
+    z-index: var(--z-bottom-nav);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: var(--floating-cart-h);
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 0.55rem 0.9rem;
+    border: none;
+    border-radius: var(--radius);
+    background: var(--grad-primary);
+    color: var(--accent-on);
+    box-shadow: var(--shadow-md);
+    text-align: left;
+    cursor: pointer;
+  }
+  .floating-cart-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 0.1rem;
+  }
+  .floating-cart-top {
+    display: flex;
+    align-items: center;
+    gap: 0.38rem;
+    font-size: 0.88rem;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .floating-cart-sep {
+    opacity: 0.75;
+  }
+  .floating-cart-warn {
+    font-size: 0.67rem;
+    font-weight: 700;
+    padding: 0.08rem 0.4rem;
+    border-radius: var(--radius-full);
+    background: rgba(0, 0, 0, 0.28);
+    color: var(--accent-on);
+  }
+  .floating-cart-sub {
+    font-size: 0.74rem;
+    line-height: 1.25;
+    opacity: 0.92;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .floating-cart-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.84rem;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .filters-bar {
     grid-template-columns: 1fr 1fr;
@@ -1437,12 +1583,16 @@ button:disabled {
     padding: 0.75rem;
     padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 0.85rem);
   }
-  .workspace .cart-panel-desktop {
-    display: none;
-  }
   .chat-card {
     height: calc(100dvh - var(--header-h-mobile) - var(--constraint-h) - var(--bottom-nav-h) - env(safe-area-inset-bottom) - 1.6rem);
-    min-height: 400px;
+    min-height: 360px;
+  }
+  .app-shell.has-floating-cart .chat-card {
+    height: calc(
+      100dvh - var(--header-h-mobile) - var(--constraint-h) - var(--bottom-nav-h) -
+        var(--floating-cart-h) - env(safe-area-inset-bottom) - 2rem
+    );
+    min-height: 310px;
   }
   .chat-composer {
     padding: 0.6rem 0.75rem 0.7rem;
@@ -1452,54 +1602,6 @@ button:disabled {
   }
   .msg {
     max-width: 92%;
-  }
-  .mobile-bottom-nav {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: var(--z-bottom-nav);
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    height: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
-    padding-bottom: env(safe-area-inset-bottom);
-    background: var(--bottom-nav-bg);
-    backdrop-filter: blur(12px);
-    border-top: 1px solid var(--border);
-  }
-  .mobile-nav-btn {
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.18rem;
-    font-size: 0.71rem;
-    font-weight: 600;
-    min-height: 48px;
-    position: relative;
-  }
-  .mobile-nav-btn.active {
-    color: var(--accent);
-  }
-  .mobile-nav-badge {
-    position: absolute;
-    top: 6px;
-    right: calc(50% - 19px);
-    min-width: 17px;
-    height: 17px;
-    padding: 0 0.28rem;
-    border-radius: var(--radius-full);
-    background: var(--grad-primary);
-    color: var(--accent-on);
-    font-size: 0.66rem;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-variant-numeric: tabular-nums;
   }
   .filters-bar {
     grid-template-columns: 1fr;
@@ -3378,6 +3480,8 @@ button:disabled {
   .mobile-nav,
   .order-list-card,
   .cart-panel-desktop,
+  .floating-cart-preview,
+  .mobile-bottom-nav,
   button {
     display: none !important;
   }

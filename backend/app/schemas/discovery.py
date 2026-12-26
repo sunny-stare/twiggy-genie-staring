@@ -91,6 +91,7 @@ class SearchRestaurantsResponse(BaseModel):
     conflict: str | None = None
     message: str | None = None
     safe_alternatives: list[SafeAlternativeItem] = Field(default_factory=list)
+    over_budget_matches: list[SafeAlternativeItem] = Field(default_factory=list)
     relaxed_filters: list[str] = Field(default_factory=list)
 
 

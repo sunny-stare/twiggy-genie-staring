@@ -106,6 +106,7 @@ export interface SearchRestaurantsResponse {
   conflict: string | null;
   message: string | null;
   safe_alternatives?: SafeAlternativeItem[];
+  over_budget_matches?: SafeAlternativeItem[];
   relaxed_filters?: string[];
 }
 
