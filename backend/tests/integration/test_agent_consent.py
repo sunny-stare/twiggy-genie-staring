@@ -131,6 +131,9 @@ def test_consent_classifier_cases() -> None:
     assert classify_user_consent("Yeah instead swap it for mild").kind == "edit_with_yes"
     assert classify_user_consent("No, cancel").kind == "decline"
     assert classify_user_consent("Show me spicy dosa").kind == "neutral"
+    assert classify_user_consent("Did you confirm my order?").kind == "neutral"
+    assert classify_user_consent("I already asked you to confirm the order").kind == "neutral"
+    assert classify_user_consent("Yes, please place my order.").kind == "bare_yes"
 
 
 async def test_bare_yes_without_preview_does_nothing(
@@ -179,33 +182,21 @@ async def test_same_turn_preview_and_place_blocked_and_yes_but_edit_routes_back(
 
     session = create_session(db_session, user)
     mcp = _TestClientMCPAdapter(client, tok)
-    step = 0
-
     async def preview_then_place_llm(
         messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
     ) -> LLMResponse:
-        nonlocal step
-        step += 1
-        if step == 1:
-            return _llm_msg(
-                tool_calls=[
-                    ToolCall(id="p1", name="view_cart", raw_arguments="{}", arguments={}),
-                    ToolCall(id="p2", name="preview_order", raw_arguments="{}", arguments={}),
-                ]
-            )
-        if step == 2:
-            # Sneaky LLM tries to place_order in the same turn as preview_order
-            return _llm_msg(
-                tool_calls=[
-                    ToolCall(
-                        id="p3",
-                        name="place_order",
-                        raw_arguments=json.dumps({"confirmation_id": "invented"}),
-                        arguments={"confirmation_id": "invented"},
-                    )
-                ]
-            )
-        return _llm_msg(content="Preview ready for 1x Paneer Biryani (₹228). Confirm?")
+        return _llm_msg(
+            tool_calls=[
+                ToolCall(id="p1", name="view_cart", raw_arguments="{}", arguments={}),
+                ToolCall(id="p2", name="preview_order", raw_arguments="{}", arguments={}),
+                ToolCall(
+                    id="p3",
+                    name="place_order",
+                    raw_arguments=json.dumps({"confirmation_id": "invented"}),
+                    arguments={"confirmation_id": "invented"},
+                ),
+            ]
+        )
 
     ctrl = AgentController(llm_fn=preview_then_place_llm)
     t1 = await ctrl.run_turn(db_session, session, mcp, "Preview my order")
@@ -433,9 +424,10 @@ async def test_place_order_schema_hidden_until_turn_consent_granted(
 
     t1 = await AgentController(llm_fn=preview_llm).run_turn(db_session, session, mcp, "Preview")
     assert t1.state == "PREVIEW_PENDING"
-    assert len(seen_t1_tools) == 2
+    assert len(seen_t1_tools) == 1
     assert "place_order" not in seen_t1_tools[0]
-    assert "place_order" not in seen_t1_tools[1]
+    assert "₹228 checkout preview" in t1.reply
+    assert "1 × Paneer Biryani" in t1.reply
 
     seen_t2_tools: list[str] = []
 
@@ -445,6 +437,42 @@ async def test_place_order_schema_hidden_until_turn_consent_granted(
         seen_t2_tools.extend(t["function"]["name"] for t in (tools or []))
         return _llm_msg(content="Ready to place.")
 
-    await AgentController(llm_fn=approve_llm).run_turn(db_session, session, mcp, "Yes")
+    controller = AgentController(llm_fn=approve_llm)
+    status_check = await controller.run_turn(
+        db_session, session, mcp, "Did you confirm my order?"
+    )
+    assert status_check.pending_confirmation_id == t1.pending_confirmation_id
+    assert "place_order" not in seen_t2_tools
+    assert db_session.query(Order).filter(Order.user_id == uid).count() == 0
+
+    seen_t2_tools.clear()
+    await controller.run_turn(db_session, session, mcp, "Yes")
     assert "place_order" in seen_t2_tools
+
+    replacement = await mcp.call_tool("preview_order", {})
+    assert replacement.ok
+    new_confirmation_id = replacement.data["confirmation_id"]
+    assert new_confirmation_id != t1.pending_confirmation_id
+
+    class ReplacementMCP(_TestClientMCPAdapter):
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> MCPToolResult:
+            if name == "preview_order":
+                return replacement
+            return await super().call_tool(name, arguments)
+
+    async def replacement_llm(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        arguments = {"confirmation_id": new_confirmation_id}
+        return _llm_msg(tool_calls=[
+            ToolCall("replacement", "preview_order", "{}", {}),
+            ToolCall("place", "place_order", json.dumps(arguments), arguments),
+        ])
+
+    replacement_turn = await AgentController(llm_fn=replacement_llm).run_turn(
+        db_session, session, ReplacementMCP(client, tok), "Yes"
+    )
+    assert replacement_turn.pending_confirmation_id == new_confirmation_id
+    assert replacement_turn.tool_runs[-1]["error_code"] == "CONFIRMATION_MISMATCH"
+    assert db_session.query(Order).filter(Order.user_id == uid).count() == 0
 

@@ -27,6 +27,17 @@ _YES_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+_APPROVAL_ACTION = (
+    r"(?:confirm|approve|place)(?: (?:it|(?:(?:the|this|my) )?order))?"
+    r"|confirmed|approved|proceed|go ahead|(?:confirm |order |place )?kar do"
+)
+_EXPLICIT_APPROVAL_RE = re.compile(
+    r"(?:(?:yes|yeah|yep|yup|haan|ha)(?:[\s,]+(?:please )?(?:" + _APPROVAL_ACTION + r"))?"
+    r"|(?:(?:please|i|ok|okay|sure) )?(?:" + _APPROVAL_ACTION + r"))"
+    r"(?:[\s,]+(?:please|thanks|thank you))?[.!]*",
+    re.IGNORECASE,
+)
+
 _EDIT_PATTERNS = re.compile(
     r"\b(but|except|instead|make it|change|add|remove|swap|replace|"
     r"less spicy|more spicy|mild|quantity|qty|another|different|extra|"
@@ -97,7 +108,7 @@ def classify_user_consent(text: str) -> ConsentClassification:
         return ConsentClassification(kind="neutral", raw_text=cleaned)
     if has_decline and not has_yes:
         return ConsentClassification(kind="decline", raw_text=cleaned)
-    if has_yes and not has_decline:
+    if not has_decline and _EXPLICIT_APPROVAL_RE.fullmatch(" ".join(cleaned.split())):
         return ConsentClassification(kind="bare_yes", raw_text=cleaned)
     if has_decline:
         return ConsentClassification(kind="decline", raw_text=cleaned)

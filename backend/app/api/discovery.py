@@ -34,8 +34,8 @@ def list_restaurants(
     max_price_lt: int | None = Query(default=None, ge=0),
     min_rating: float | None = Query(default=None, ge=0.0, le=5.0),
     max_eta: int | None = Query(default=None, ge=0),
-    min_spice: int | None = Query(default=None, ge=1, le=5),
-    max_spice: int | None = Query(default=None, ge=1, le=5),
+    min_spice: int | None = Query(default=None, ge=0, le=5),
+    max_spice: int | None = Query(default=None, ge=0, le=5),
     spicy: bool | None = None,
     limit: int = Query(default=20, ge=1, le=100),
 ) -> SearchRestaurantsResponse:

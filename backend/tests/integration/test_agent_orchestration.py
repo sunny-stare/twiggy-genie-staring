@@ -283,24 +283,17 @@ async def test_make_it_two_unambiguous_and_empty_cart_clarification(
     assert user2 is not None
     session2 = create_session(db_session, user2)
     mcp2 = _TestClientMCPAdapter(client, tok2)
-    empty_step = 0
-
     async def empty_llm(
         messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
     ) -> LLMResponse:
-        nonlocal empty_step
-        empty_step += 1
-        if empty_step == 1:
-            return _llm_msg(
-                tool_calls=[ToolCall(id="e1", name="view_cart", raw_arguments="{}", arguments={})]
-            )
-        return _llm_msg(content="Your cart is empty—which dish would you like two of?")
+        raise AssertionError("Empty-cart edits should clarify without a model call")
 
     res2 = await AgentController(llm_fn=empty_llm).run_turn(
         db_session, session2, mcp2, "Make it two"
     )
     assert res2.terminated_reason == "completed"
     assert "?" in res2.reply
+    assert res2.tool_runs == []
     cart2 = client.get("/api/cart", headers={"Authorization": f"Bearer {tok2}"}).json()
     assert cart2["items"] == []
 
@@ -542,7 +535,7 @@ def test_compact_search_restaurants_caps_payload_for_llm() -> None:
             for i in range(18)
         ],
     }
-    compacted = _compact_tool_result_for_llm("search_restaurants", big)
+    compacted = _compact_tool_result_for_llm("search_restaurants", big, [])
     assert len(compacted["restaurants"]) == 5
     assert compacted["truncated_restaurants"] == 13
     assert len(compacted["restaurants"][0]["matching_dishes"]) == 3
