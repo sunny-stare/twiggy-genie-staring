@@ -654,7 +654,9 @@ export function ChatPanel({
                       <span className="chat-history-title">{item.title}</span>
                       <span className="chat-history-meta">
                         <span className="badge badge-neutral">{item.state}</span>
-                        <span>{item.turn_count} turns</span>
+                        <span>
+                          {item.turn_count} {item.turn_count === 1 ? "turn" : "turns"}
+                        </span>
                         {item.has_order && <span className="badge badge-ok">Ordered</span>}
                       </span>
                     </button>

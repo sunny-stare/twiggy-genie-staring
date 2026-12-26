@@ -3135,7 +3135,12 @@ button:disabled {
   letter-spacing: 0.03em;
 }
 
-.fav-grid,
+.fav-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 290px));
+  gap: 0.55rem;
+}
+
 .combo-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
