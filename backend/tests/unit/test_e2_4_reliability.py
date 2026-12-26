@@ -8,7 +8,12 @@ from typing import Any
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.agent.controller import AgentController, _compact_tool_result_for_llm, create_session
+from app.agent.controller import (
+    AgentController,
+    _compact_tool_result_for_llm,
+    _no_match_reply,
+    create_session,
+)
 from app.agent.draft import parse_order_draft
 from app.agent.mcp_client import MCPToolResult
 from app.agent.policy import (
@@ -258,3 +263,156 @@ def test_e2b_soy_chinese_returns_safe_alternatives_only(
     assert resp.message is not None
     msg_l = resp.message.lower()
     assert "never suggest relaxing" in msg_l or "do not suggest relaxing" in msg_l
+
+
+def test_over_budget_matches_surface_closest_fried_rice_and_preserve_safety(
+    client: TestClient, db_session: Session
+) -> None:
+    if not DATASET_DIR.exists():
+        return
+    seed_from_dir(db_session, DATASET_DIR)
+
+    # Veg user in Bengaluru asking for fried rice under 200
+    tok = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+    )
+    assert tok.status_code == 200
+    user = db_session.query(User).order_by(User.created_at.desc()).first()
+    assert user is not None
+
+    resp = discovery_svc.search_restaurants(
+        db_session,
+        user,
+        SearchRestaurantsRequest(query="fried rice", max_price_lt=200),
+    )
+    assert resp.total_restaurants == 0
+    assert 1 <= len(resp.over_budget_matches) <= 3
+    prices = [float(item.price) for item in resp.over_budget_matches]
+    assert prices == sorted(prices)
+    assert all(p >= 200 for p in prices)
+    closest = resp.over_budget_matches[0]
+    assert "fried rice" in closest.name.lower()
+    assert closest.price == 228
+    assert closest.veg_type == "veg"
+    # Common typo "fry rice" resolves identically to "fried rice"
+    resp_typo = discovery_svc.search_restaurants(
+        db_session,
+        user,
+        SearchRestaurantsRequest(query="fry rice", max_price_lt=200),
+    )
+    assert resp_typo.over_budget_matches
+    assert resp_typo.over_budget_matches[0].dish_id == closest.dish_id
+    # Existing safe_alternatives invariant stays strictly within budget
+    assert all(float(alt.price) < 200 for alt in resp.safe_alternatives)
+    assert resp.message is not None
+    assert "over_budget_matches" in resp.message
+    assert "closest" in resp.message.lower()
+    assert "do not auto-add" in resp.message.lower()
+
+    # Soy-allergic user must NEVER see soy fried rice even as over_budget_matches
+    tok_soy = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": ["soy"], "city": "Bengaluru", "budget": 500},
+    )
+    assert tok_soy.status_code == 200
+    soy_user = db_session.query(User).order_by(User.created_at.desc()).first()
+    assert soy_user is not None
+    resp_soy = discovery_svc.search_restaurants(
+        db_session,
+        soy_user,
+        SearchRestaurantsRequest(query="fried rice", max_price_lt=200),
+    )
+    assert resp_soy.over_budget_matches == []
+
+
+def test_no_match_reply_leads_with_closest_over_budget_option() -> None:
+    over = [
+        {
+            "dish_id": "D9001",
+            "restaurant_name": "Royal Co 19",
+            "name": "Schezwan Fried Rice",
+            "price": 228,
+            "spice_level": 5,
+            "allergens": ["soy", "tree_nut"],
+            "eta_minutes": 59,
+        }
+    ]
+    alts = [
+        {
+            "dish_id": "D9002",
+            "restaurant_name": "Urban Junction 109",
+            "name": "Dabeli (Large)",
+            "price": 92,
+            "allergens": ["peanut"],
+        }
+    ]
+    en = _no_match_reply(alts, hinglish=False, over_budget=over)
+    assert "Schezwan Fried Rice" in en
+    assert "Dabeli" not in en
+    assert "₹228" in en
+    assert "spice level 5" in en
+    assert "soy, tree nut" in en
+    assert "59 min ETA" in en
+    assert "Would you like me to add this, or show more related items above the budget?" in en
+
+    en_two = _no_match_reply(alts, hinglish=False, quantity=2, over_budget=over)
+    assert "₹456" in en_two
+    assert "2 servings" in en_two
+
+    hi = _no_match_reply(alts, hinglish=True, over_budget=over)
+    assert "Schezwan Fried Rice" in hi
+    assert "Dabeli" not in hi
+    assert "₹228" in hi
+
+
+def test_over_budget_matches_respect_spice_and_eta_filters(
+    client: TestClient, db_session: Session
+) -> None:
+    if not DATASET_DIR.exists():
+        return
+    seed_from_dir(db_session, DATASET_DIR)
+    tok = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+    )
+    assert tok.status_code == 200
+    user = db_session.query(User).order_by(User.created_at.desc()).first()
+    assert user is not None
+
+    resp = discovery_svc.search_restaurants(
+        db_session,
+        user,
+        SearchRestaurantsRequest(query="fried rice", max_price_lt=200, max_spice=1),
+    )
+    assert all(item.spice_level <= 1 for item in resp.over_budget_matches)
+
+    resp_eta = discovery_svc.search_restaurants(
+        db_session,
+        user,
+        SearchRestaurantsRequest(query="fried rice", max_price_lt=200, max_eta=1),
+    )
+    assert resp_eta.over_budget_matches == []
+
+
+def test_over_budget_matches_empty_when_exact_match_exists(
+    client: TestClient, db_session: Session
+) -> None:
+    if not DATASET_DIR.exists():
+        return
+    seed_from_dir(db_session, DATASET_DIR)
+    tok = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+    )
+    assert tok.status_code == 200
+    user = db_session.query(User).order_by(User.created_at.desc()).first()
+    assert user is not None
+
+    resp = discovery_svc.search_restaurants(
+        db_session,
+        user,
+        SearchRestaurantsRequest(query="fried rice", max_price=300),
+    )
+    assert resp.total_restaurants > 0
+    assert resp.over_budget_matches == []

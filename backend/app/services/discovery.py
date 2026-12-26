@@ -55,10 +55,19 @@ _CATEGORY_QUERY_TERMS: dict[str, tuple[str, ...]] = {
     "sweets": _DESSERT_TERMS,
 }
 
+_QUERY_ALIASES: tuple[tuple[str, str], ...] = (
+    ("fry rice", "fried rice"),
+    ("fryed rice", "fried rice"),
+    ("fride rice", "fried rice"),
+)
+
 
 def dish_matches_query(dish_name_lower: str, query_term: str) -> bool:
     if query_term in dish_name_lower:
         return True
+    for alias, canonical in _QUERY_ALIASES:
+        if alias in query_term and query_term.replace(alias, canonical) in dish_name_lower:
+            return True
     category_terms = _CATEGORY_QUERY_TERMS.get(query_term)
     if category_terms:
         return any(term in dish_name_lower for term in category_terms)
@@ -175,6 +184,11 @@ def search_restaurants(
 
     results: list[RestaurantDiscoveryItem] = []
     total_dishes = 0
+    has_price_bound = max_price_paise is not None or max_price_lt_paise is not None
+    track_over_budget = has_price_bound and (
+        query_term is not None or (req.cuisine is not None and req.cuisine.strip() != "")
+    )
+    over_budget_candidates: list[SafeAlternativeItem] = []
 
     for rest in restaurants:
         dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
@@ -208,6 +222,30 @@ def search_restaurants(
                 max_price_paise=max_price_paise,
                 max_price_lt_paise=max_price_lt_paise,
             ):
+                if track_over_budget:
+                    if eff_min_spice is not None and dish.spice_level < eff_min_spice:
+                        continue
+                    if eff_max_spice is not None and dish.spice_level > eff_max_spice:
+                        continue
+                    eta_mins = travel_mins + dish.prep_minutes
+                    if req.max_eta is not None and eta_mins > req.max_eta:
+                        continue
+                    over_budget_candidates.append(
+                        SafeAlternativeItem(
+                            dish_id=dish.id,
+                            restaurant_id=rest.id,
+                            restaurant_name=rest.name,
+                            cuisine=rest.cuisine,
+                            name=dish.name,
+                            veg_type=dish.veg_type,
+                            jain_friendly=dish.jain_friendly,
+                            spice_level=dish.spice_level,
+                            price=paise_to_rupees_value(dish.price_paise),
+                            eta_minutes=eta_mins,
+                            rating=dish.rating,
+                            allergens=normalize_allergens([a.allergen for a in dish.allergens]),
+                        )
+                    )
                 continue
 
             if eff_min_spice is not None and dish.spice_level < eff_min_spice:
@@ -348,9 +386,53 @@ def search_restaurants(
             if len(safe_alternatives) >= 3:
                 break
 
+    over_budget_matches: list[SafeAlternativeItem] = []
+    if not limited and over_budget_candidates:
+        over_budget_candidates.sort(
+            key=lambda d: (float(d.price), -d.rating, d.eta_minutes, d.dish_id)
+        )
+        seen_ob_rests: set[str] = set()
+        for cand in over_budget_candidates:
+            if cand.restaurant_id in seen_ob_rests and len(over_budget_candidates) > 3:
+                continue
+            seen_ob_rests.add(cand.restaurant_id)
+            over_budget_matches.append(cand)
+            if len(over_budget_matches) >= 3:
+                break
+        if len(over_budget_matches) < 3:
+            chosen_ids = {d.dish_id for d in over_budget_matches}
+            for cand in over_budget_candidates:
+                if cand.dish_id in chosen_ids:
+                    continue
+                over_budget_matches.append(cand)
+                chosen_ids.add(cand.dish_id)
+                if len(over_budget_matches) >= 3:
+                    break
+
     empty_msg: str | None = None
     if not limited:
-        if safe_alternatives:
+        if over_budget_matches:
+            closest = over_budget_matches[0]
+            if req.max_price_lt is not None and (
+                req.max_price is None or req.max_price_lt <= req.max_price
+            ):
+                price_cap_txt = f"under ₹{req.max_price_lt}"
+            else:
+                price_cap_txt = f"within ₹{req.max_price}"
+            empty_msg = (
+                f"No eligible open-restaurant dishes match this request {price_cap_txt} "
+                f"in {user_city}. Matching eligible options exist above the budget — "
+                f"the closest is {closest.name} at {closest.restaurant_name} (₹{closest.price}). "
+                "Read-only over_budget_matches are sorted closest-to-budget first with ALL diet, "
+                "allergen, city, spice, and ETA limits preserved (only the price cap was relaxed). "
+                "In this FIRST reply: state plainly that none fit the requested budget, show the "
+                "closest matching option above the budget (exact price, spice level, allergens, "
+                "and ETA), and ask whether the user would like to add it or see more related "
+                "items above the budget. Do NOT lead with or bury the match under unrelated "
+                "within-budget items (e.g., snacks or desserts). Do NOT repeat the same search, "
+                "do NOT suggest relaxing diet or allergens, and do NOT auto-add any item."
+            )
+        elif safe_alternatives:
             relaxed_txt = "/".join(relaxed_filters)
             empty_msg = (
                 f"No exact open-restaurant dishes match these filters in {user_city}. "
@@ -377,6 +459,7 @@ def search_restaurants(
         total_dishes=limited_dish_count,
         message=empty_msg,
         safe_alternatives=safe_alternatives,
+        over_budget_matches=over_budget_matches,
         relaxed_filters=relaxed_filters if safe_alternatives else [],
     )
 

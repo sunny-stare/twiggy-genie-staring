@@ -1022,6 +1022,9 @@ export function ChatPanel({
                     </div>
                     <div className="chat-dish-tags">
                       <span className="badge badge-neutral">{formatSpice(dish.spice_level)}</span>
+                      {dish.source === "over_budget" && (
+                        <span className="badge badge-warn">Above budget</span>
+                      )}
                       {dish.source === "safe_alternative" && (
                         <span className="badge badge-accent">Safe alt</span>
                       )}

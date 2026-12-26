@@ -111,8 +111,13 @@ Directions & behavior:
   substitute silently. If unavailable or wrong city, say so plainly (no auto-add).
 - If the user names a restaurant, add only from an exact match for that restaurant.
   If the requested restaurant cannot be verified, ask before using another restaurant.
-- When a search returns 0 exact matches, share up to 3 alternatives from tool output and ask
-  which they prefer — NEVER auto-add an unrequested alternative.
+- When a search returns 0 exact matches because of a budget cap and includes matching dishes
+  just above the budget, say plainly none fit the budget, show the closest matching option
+  above budget (exact price, spice level, allergens, ETA), and ask whether the user would
+  like to add it or see more related items above the budget — do NOT lead with unrelated
+  dishes (such as snacks or desserts). When no matching above-budget option exists, share up
+  to 3 eligible alternatives from tool output and ask which they prefer. NEVER auto-add an
+  unrequested or over-budget item.
 - When recommending alternatives for multiple servings, verify the full quantity and show its
   total. If none fits, say so and ask if the user wants to change the dish or serving count.
 - Meal labels such as lunch or dinner are occasions, not literal dish queries. Search
@@ -124,8 +129,9 @@ Style & speed:
 - Compare using listed spice, price, or ETA. Spice levels use a scale of 0 to 5.
   Only describe flavor, texture, or ingredients if the catalogue actually states them.
 - Plain customer-facing language ONLY: NEVER mention tool names (`preview_order`, `add_to_cart`,
-  `search_restaurants`), `safe_alternatives`, `read-only`, `free-text`, `the system`, `conf_...`
-  IDs, raw error codes, or UTC timestamps (say "preview ready, valid 5 min" instead).
+  `search_restaurants`), `safe_alternatives`, `over_budget_matches`, `read-only`, `free-text`,
+  `the system`, `conf_...` IDs, raw error codes, or UTC timestamps (say "preview ready, valid
+  5 min" instead).
 - Avoid redundant searches: 1-2 targeted calls max when results exist."""
 
 _HINGLISH_CUE_RE = re.compile(
@@ -379,9 +385,38 @@ def _compact_tool_result_for_llm(
 
 
 def _no_match_reply(
-    alternatives: list[dict[str, Any]], *, hinglish: bool, quantity: int = 1
+    alternatives: list[dict[str, Any]],
+    *,
+    hinglish: bool,
+    quantity: int = 1,
+    over_budget: list[dict[str, Any]] | None = None,
 ) -> str:
     servings = f" for {quantity} servings" if quantity > 1 else ""
+    if over_budget:
+        closest = over_budget[0]
+        allergens = ", ".join(a.replace("_", " ") for a in closest.get("allergens", []))
+        total = round(closest["price"] * quantity, 2)
+        eta = closest.get("eta_minutes")
+        eta_txt = f", {eta} min ETA" if eta is not None else ""
+        spice = closest.get("spice_level")
+        spice_txt = f", spice level {spice}" if spice is not None else ""
+        if hinglish:
+            return (
+                f"Aapke budget mein koi exact dish nahi mili{servings}. "
+                f"Budget ke upar sabse kareeb option hai:\n"
+                f"- **{closest['name']}** at {closest['restaurant_name']} — "
+                f"₹{total}{servings}{spice_txt}, allergens listed: "
+                f"{allergens or 'none listed'}{eta_txt}.\n"
+                "Kya main ise add kar doon, ya budget ke upar aur related options dikhaoon?"
+            )
+        return (
+            f"No exact match fit your budget{servings}. "
+            f"The closest option above your budget is:\n"
+            f"- **{closest['name']}** at {closest['restaurant_name']} — "
+            f"₹{total}{servings}{spice_txt}, allergens listed: "
+            f"{allergens or 'none listed'}{eta_txt}.\n"
+            "Would you like me to add this, or show more related items above the budget?"
+        )
     if not alternatives:
         return (
             "Aapke filters mein koi dish nahi mili. Koi aur dish ya cuisine try karenge?"
@@ -995,8 +1030,9 @@ class AgentController:
 
         calls_used = 0
         seen_signatures: dict[str, int] = {}
-        zero_match_results: dict[str, list[dict[str, Any]]] = {}
+        zero_match_results: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
         last_safe_alternatives: list[dict[str, Any]] = []
+        last_over_budget_matches: list[dict[str, Any]] = []
         final_reply = ""
         terminated_reason = "completed"
 
@@ -1230,8 +1266,9 @@ class AgentController:
                     norm_sig = normalize_search_signature(tc.arguments)
                     if norm_sig in zero_match_results:
                         terminated_reason = "no_match_exhausted"
+                        alts, ob = zero_match_results[norm_sig]
                         final_reply = _no_match_reply(
-                            zero_match_results[norm_sig], hinglish=reply_hinglish
+                            alts, hinglish=reply_hinglish, over_budget=ob
                         )
                         loop_stopped = True
                         break
@@ -1449,9 +1486,14 @@ class AgentController:
                         rests_found = tool_res.data.get("restaurants")
                         if total_found == 0 or (isinstance(rests_found, list) and not rests_found):
                             norm_sig = normalize_search_signature(tc.arguments)
-                            alts = tool_res.data.get("safe_alternatives")
-                            last_safe_alternatives = alts if isinstance(alts, list) else []
-                            zero_match_results[norm_sig] = last_safe_alternatives
+                            raw_alts = tool_res.data.get("safe_alternatives")
+                            raw_ob = tool_res.data.get("over_budget_matches")
+                            last_safe_alternatives = raw_alts if isinstance(raw_alts, list) else []
+                            last_over_budget_matches = raw_ob if isinstance(raw_ob, list) else []
+                            zero_match_results[norm_sig] = (
+                                last_safe_alternatives,
+                                last_over_budget_matches,
+                            )
                     restriction_args = tc.arguments
                     if draft_tool is not None and tc.name == "search_restaurants":
                         # The derived per-serving search cap is not a total cart budget.
@@ -1501,12 +1543,14 @@ class AgentController:
                         if args is not None:
                             next_draft_tool = _draft_tool("add_to_cart", args)
                         else:
+                            raw_ob = tool_res.data.get("over_budget_matches")
                             final_reply = _no_match_reply(
                                 draft.affordable_alternatives(
                                     tool_res.data, live_cart.constraints
                                 ),
                                 hinglish=reply_hinglish,
                                 quantity=draft.quantity,
+                                over_budget=raw_ob if isinstance(raw_ob, list) else None,
                             )
                     elif tool_res.ok and tc.name == "add_to_cart":
                         next_draft_tool = _draft_tool(
@@ -1537,7 +1581,11 @@ class AgentController:
                 and calls_used < self.max_tool_calls_per_turn
             ):
                 terminated_reason = "no_match_exhausted"
-                final_reply = _no_match_reply(last_safe_alternatives, hinglish=reply_hinglish)
+                final_reply = _no_match_reply(
+                    last_safe_alternatives,
+                    hinglish=reply_hinglish,
+                    over_budget=last_over_budget_matches,
+                )
                 loop_stopped = True
 
             if loop_stopped:

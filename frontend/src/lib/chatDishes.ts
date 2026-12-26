@@ -11,7 +11,7 @@ export interface GroundedChatDish {
   veg_type: string;
   jain_friendly: boolean;
   allergens: string[];
-  source: "match" | "safe_alternative";
+  source: "match" | "safe_alternative" | "over_budget";
 }
 
 function asString(v: unknown, fallback = ""): string {
@@ -77,6 +77,27 @@ export function extractGroundedDishes(
           });
           if (out.length >= maxCards) return out;
         }
+      }
+      const overBudget = Array.isArray(res.over_budget_matches) ? res.over_budget_matches : [];
+      for (const raw of overBudget) {
+        if (!raw || typeof raw !== "object") continue;
+        const a = raw as Record<string, unknown>;
+        const price = asNumber(a.price);
+        if (price === null) continue;
+        pushDish({
+          dish_id: asString(a.dish_id ?? a.id),
+          restaurant_id: asString(a.restaurant_id),
+          restaurant_name: asString(a.restaurant_name, "Restaurant"),
+          name: asString(a.name),
+          price,
+          eta_minutes: asNumber(a.eta_minutes),
+          spice_level: asNumber(a.spice_level) ?? 1,
+          veg_type: asString(a.veg_type, "veg"),
+          jain_friendly: Boolean(a.jain_friendly),
+          allergens: asAllergens(a.allergens),
+          source: "over_budget",
+        });
+        if (out.length >= maxCards) return out;
       }
       const alts = Array.isArray(res.safe_alternatives) ? res.safe_alternatives : [];
       for (const raw of alts) {
