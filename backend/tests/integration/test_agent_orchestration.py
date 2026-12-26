@@ -573,3 +573,121 @@ async def test_empty_llm_reply_does_not_return_done(
     )
     assert res.terminated_reason == "truncated_empty_reply"
     assert res.reply != "Done."
+
+
+async def test_multiturn_agent_set_quantity_swap_and_remove_via_mcp(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_fixture(db_session)
+    tok, uid = _signup(client, email="multiturn-edit@example.com", allergens=["peanut"])
+    user = db_session.get(User, uid)
+    assert user is not None
+    session = create_session(db_session, user)
+    mcp = _TestClientMCPAdapter(client, tok)
+
+    def _tc(tc_id: str, name: str, args: dict[str, Any]) -> ToolCall:
+        return ToolCall(id=tc_id, name=name, arguments=args, raw_arguments=json.dumps(args))
+
+    # Scripted turns: (turn_calls, final_reply)
+    scripted: list[list[LLMResponse]] = [
+        # Turn 1: add D0001 x1 and preview
+        [
+            _llm_msg(tool_calls=[_tc("t1_a", "add_to_cart", {"dish_id": "D0001", "quantity": 1})]),
+            _llm_msg(tool_calls=[_tc("t1_p", "preview_order", {})]),
+        ],
+        # Turn 2: set exact quantity to 2 (invalidates old preview)
+        [
+            _llm_msg(
+                tool_calls=[
+                    _tc(
+                        "t2_q",
+                        "add_to_cart",
+                        {"dish_id": "D0001", "quantity": 2, "set_quantity": True},
+                    )
+                ]
+            ),
+            _llm_msg(content="Updated Mysore Masala Dosa quantity to 2."),
+        ],
+        # Turn 3: unsafe swap to peanut dish D0003 (blocked), then swap to D0002 keeping qty=2
+        [
+            _llm_msg(
+                tool_calls=[
+                    _tc(
+                        "t3_bad",
+                        "add_to_cart",
+                        {"dish_id": "D0003", "swap_dish_id": "D0001"},
+                    )
+                ]
+            ),
+            _llm_msg(
+                tool_calls=[
+                    _tc(
+                        "t3_ok",
+                        "add_to_cart",
+                        {"dish_id": "D0002", "swap_dish_id": "D0001"},
+                    )
+                ]
+            ),
+            _llm_msg(
+                content="Swapped to 2 Mild Plain Dosas since Peanut Chutney Idli has peanuts."
+            ),
+        ],
+        # Turn 4: remove D0002 -> cart empty, state returns to BROWSING
+        [
+            _llm_msg(
+                tool_calls=[
+                    _tc("t4_rm", "add_to_cart", {"dish_id": "D0002", "remove": True})
+                ]
+            ),
+            _llm_msg(content="Removed Mild Plain Dosa. Your cart is now empty."),
+        ],
+    ]
+    turn_idx = {"turn": 0, "step": 0}
+
+    async def scripted_llm(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        steps = scripted[turn_idx["turn"]]
+        resp = steps[turn_idx["step"]]
+        turn_idx["step"] += 1
+        return resp
+
+    ctrl = AgentController(llm_fn=scripted_llm)
+
+    # Turn 1
+    turn_idx["turn"], turn_idx["step"] = 0, 0
+    r1 = await ctrl.run_turn(db_session, session, mcp, "Add one Mysore Masala Dosa and preview")
+    assert r1.state == "PREVIEW_PENDING"
+    assert r1.pending_confirmation_id is not None
+
+    # Turn 2: set_quantity invalidates pending confirmation
+    turn_idx["turn"], turn_idx["step"] = 1, 0
+    r2 = await ctrl.run_turn(db_session, session, mcp, "Set it to 2")
+    assert r2.state == "CART_ACTIVE"
+    assert r2.pending_confirmation_id is None
+    cart = client.get("/api/cart", headers={"Authorization": f"Bearer {tok}"}).json()
+    assert cart["items"][0]["dish_id"] == "D0001"
+    assert cart["items"][0]["quantity"] == 2
+    assert cart["subtotal"] == 686
+
+    # Turn 3: unsafe swap refused, safe swap preserves qty=2
+    turn_idx["turn"], turn_idx["step"] = 2, 0
+    r3 = await ctrl.run_turn(db_session, session, mcp, "Swap it for D0003, or D0002 if peanut")
+    assert r3.state == "CART_ACTIVE"
+    assert r3.tool_runs[0]["status"] == "error"
+    assert r3.tool_runs[0]["error_code"] == "ALLERGEN_CONFLICT"
+    assert r3.tool_runs[1]["status"] == "ok"
+    cart = client.get("/api/cart", headers={"Authorization": f"Bearer {tok}"}).json()
+    assert len(cart["items"]) == 1
+    assert cart["items"][0]["dish_id"] == "D0002"
+    assert cart["items"][0]["quantity"] == 2
+    assert cart["subtotal"] == 360
+
+    # Turn 4: remove empties cart and transitions back to BROWSING
+    turn_idx["turn"], turn_idx["step"] = 3, 0
+    r4 = await ctrl.run_turn(db_session, session, mcp, "Remove the dosa")
+    assert r4.state == "BROWSING"
+    assert r4.pending_confirmation_id is None
+    assert "last_dish_id" not in r4.referenced_ids
+    cart = client.get("/api/cart", headers={"Authorization": f"Bearer {tok}"}).json()
+    assert cart["items"] == [] and cart["restaurant_id"] is None

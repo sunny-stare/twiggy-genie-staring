@@ -93,6 +93,9 @@ _TOOL_PARAM_SPECS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
             {
                 "dish_id",
                 "quantity",
+                "set_quantity",
+                "remove",
+                "swap_dish_id",
                 "expected_version",
                 "replace_restaurant",
                 "extra_diet",
@@ -159,10 +162,28 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
     missing = sorted(k for k in required if k not in arguments or arguments[k] in (None, ""))
     if missing:
         return False, f"Missing required argument(s) for {tool_name}: {', '.join(missing)}"
-    if tool_name == "add_to_cart" and "quantity" in arguments:
-        qty = arguments["quantity"]
-        if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1 or qty > 50:
-            return False, "quantity must be an integer between 1 and 50"
+    if tool_name == "add_to_cart":
+        if "set_quantity" in arguments and not isinstance(arguments["set_quantity"], bool):
+            return False, "set_quantity must be a boolean"
+        if "remove" in arguments and not isinstance(arguments["remove"], bool):
+            return False, "remove must be a boolean"
+        if "swap_dish_id" in arguments and arguments["swap_dish_id"] is not None:
+            swap_id = arguments["swap_dish_id"]
+            if not isinstance(swap_id, str) or not swap_id.strip():
+                return False, "swap_dish_id must be a non-empty string"
+        is_remove = bool(arguments.get("remove", False))
+        is_set = bool(arguments.get("set_quantity", False))
+        has_swap = arguments.get("swap_dish_id") is not None
+        if is_remove and has_swap:
+            return False, "Cannot combine remove=true with swap_dish_id"
+        if "quantity" in arguments:
+            qty = arguments["quantity"]
+            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0 or qty > 50:
+                return False, "quantity must be an integer between 0 and 50"
+            if qty == 0 and has_swap:
+                return False, "quantity must be >= 1 when swapping an item"
+            if qty == 0 and not (is_remove or is_set):
+                return False, "quantity must be >= 1 unless remove=true or set_quantity=true"
     return True, None
 
 
@@ -199,10 +220,23 @@ def extract_referenced_ids(
             refs["last_restaurant_id"] = str(rid)
     elif tool_name == "add_to_cart":
         did = arguments.get("dish_id")
-        if did:
+        is_remove = bool(arguments.get("remove")) or (
+            bool(arguments.get("set_quantity")) and arguments.get("quantity") == 0
+        )
+        if is_remove:
+            items = result.get("items")
+            if isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict):
+                rem_id = items[0].get("dish_id")
+                if rem_id:
+                    refs["last_dish_id"] = str(rem_id)
+            elif did and refs.get("last_dish_id") == str(did):
+                refs.pop("last_dish_id", None)
+        elif did:
             refs["last_dish_id"] = str(did)
         if result.get("restaurant_id"):
             refs["last_restaurant_id"] = str(result["restaurant_id"])
+        else:
+            refs.pop("last_restaurant_id", None)
         if isinstance(result.get("version"), int):
             refs["last_cart_version"] = result["version"]
     elif tool_name == "view_cart":
@@ -251,6 +285,9 @@ def next_state_after_tool(
             return "BROWSING", None
         return current_state, None
     if tool_name == "add_to_cart":
+        items = result.get("items")
+        if isinstance(items, list) and len(items) == 0:
+            return "BROWSING", None
         return "CART_ACTIVE", None
     if tool_name == "view_cart":
         items = result.get("items")

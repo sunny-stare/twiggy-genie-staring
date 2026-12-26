@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.identity import DietType
 
@@ -50,13 +50,26 @@ class CartResponse(BaseModel):
 
 class AddCartItemRequest(BaseModel):
     dish_id: str = Field(min_length=1, max_length=32)
-    quantity: int = Field(default=1, ge=1, le=50)
+    quantity: int = Field(default=1, ge=0, le=50)
+    set_quantity: bool = False
+    remove: bool = False
+    swap_dish_id: str | None = Field(default=None, min_length=1, max_length=32)
     expected_version: int | None = Field(default=None, ge=1)
     replace_restaurant: bool = False
     extra_diet: DietType | None = None
     extra_allergens: list[str] = Field(default_factory=list)
     max_budget: int | None = Field(default=None, ge=0)
     max_budget_lt: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_mode(self) -> AddCartItemRequest:
+        if self.remove and self.swap_dish_id is not None:
+            raise ValueError("Cannot combine remove=true with swap_dish_id")
+        if self.swap_dish_id is not None and self.quantity == 0:
+            raise ValueError("quantity must be >= 1 when swapping an item")
+        if self.quantity == 0 and not (self.remove or self.set_quantity):
+            raise ValueError("quantity must be >= 1 unless remove=true or set_quantity=true")
+        return self
 
 
 class UpdateCartItemRequest(BaseModel):

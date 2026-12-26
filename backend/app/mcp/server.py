@@ -187,8 +187,10 @@ def get_menu(restaurant_id: str) -> dict[str, Any]:
 @mcp_server.tool(
     name="add_to_cart",
     description=(
-        "Add a dish to the owner's persistent cart. Enforces independent write-time policy checks, "
-        "server-side repricing, spending authority, single-restaurant rule, and optimistic locking."
+        "Add, set exact quantity (set_quantity=true; quantity=0 removes), remove (remove=true), "
+        "or swap (swap_dish_id=<old_dish_id>) a dish in the owner's persistent cart. Enforces "
+        "independent write-time policy checks, server-side repricing, spending authority, "
+        "single-restaurant rule, and optimistic locking."
     ),
 )
 def add_to_cart(
@@ -200,12 +202,18 @@ def add_to_cart(
     extra_allergens: list[str] | None = None,
     max_budget: int | None = None,
     max_budget_lt: int | None = None,
+    set_quantity: bool = False,
+    remove: bool = False,
+    swap_dish_id: str | None = None,
 ) -> dict[str, Any]:
     db, user = _require_context()
     try:
         req = AddCartItemRequest(
             dish_id=dish_id,
             quantity=quantity,
+            set_quantity=set_quantity,
+            remove=remove,
+            swap_dish_id=swap_dish_id,
             expected_version=expected_version,
             replace_restaurant=replace_restaurant,
             extra_diet=_parse_diet(extra_diet),
