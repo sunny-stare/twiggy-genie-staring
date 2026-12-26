@@ -16,10 +16,12 @@ import type {
   SearchRestaurantsResponse,
 } from "../types/api";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { FavoritesComboBar } from "./FavoritesComboBar";
 import {
   IconArrowLeft,
   IconChevronDown,
   IconChevronUp,
+  IconHeart,
   IconSearch,
   IconSliders,
   IconSparkles,
@@ -81,7 +83,33 @@ export function DiscoveryPanel({
   const [busy, setBusy] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
   const [pendingReplace, setPendingReplace] = useState<PendingReplace | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
+  const [favoritesVersion, setFavoritesVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
+  const handleFavoritesLoaded = useCallback((ids: Set<string>) => {
+    setFavoriteIds(ids);
+  }, []);
+
+  async function toggleFavorite(dishId: string) {
+    const isFav = favoriteIds.has(dishId);
+    try {
+      if (isFav) {
+        await api.removeFavorite(token, dishId);
+        setFavoriteIds((prev) => {
+          const next = new Set(prev);
+          next.delete(dishId);
+          return next;
+        });
+      } else {
+        const list = await api.addFavorite(token, dishId);
+        setFavoriteIds(new Set(list.map((f) => f.dish_id)));
+      }
+      setFavoritesVersion((v) => v + 1);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update favorite.");
+    }
+  }
 
   useEffect(() => {
     setCity(profile.city);
@@ -386,6 +414,19 @@ export function DiscoveryPanel({
                     <div className="row" style={{ gap: "0.35rem" }}>
                       <button
                         type="button"
+                        className={`icon-btn fav-heart-btn${favoriteIds.has(dish.id) ? " active" : ""}`}
+                        aria-pressed={favoriteIds.has(dish.id)}
+                        aria-label={
+                          favoriteIds.has(dish.id)
+                            ? `Remove ${dish.name} from favorites`
+                            : `Save ${dish.name} to favorites`
+                        }
+                        onClick={() => void toggleFavorite(dish.id)}
+                      >
+                        <IconHeart size={14} filled={favoriteIds.has(dish.id)} />
+                      </button>
+                      <button
+                        type="button"
                         className="icon-btn icon-btn-genie-sm"
                         title={
                           dish.eligible
@@ -450,6 +491,14 @@ export function DiscoveryPanel({
       {!selectedMenu && results && (
         <>
           {recommendationsSlot}
+          <FavoritesComboBar
+            token={token}
+            profile={profile}
+            onAddDish={onAddDish}
+            onAskGenie={onAskGenie}
+            favoritesVersion={favoritesVersion}
+            onFavoritesLoaded={handleFavoritesLoaded}
+          />
 
           <div className="discovery-summary">
             <span className="badge badge-ok">
@@ -613,6 +662,19 @@ export function DiscoveryPanel({
                         <div className="dish-footer">
                           <strong className="tabular dish-price">{formatINR(d.price)}</strong>
                           <div className="row" style={{ gap: "0.35rem" }}>
+                            <button
+                              type="button"
+                              className={`icon-btn fav-heart-btn${favoriteIds.has(d.id) ? " active" : ""}`}
+                              aria-pressed={favoriteIds.has(d.id)}
+                              aria-label={
+                                favoriteIds.has(d.id)
+                                  ? `Remove ${d.name} from favorites`
+                                  : `Save ${d.name} to favorites`
+                              }
+                              onClick={() => void toggleFavorite(d.id)}
+                            >
+                              <IconHeart size={14} filled={favoriteIds.has(d.id)} />
+                            </button>
                             <button
                               type="button"
                               className="icon-btn icon-btn-genie-sm"

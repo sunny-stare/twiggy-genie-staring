@@ -1796,3 +1796,157 @@ describe("Batch A: Grounded chat dish cards & CartDrawer smart swap rescue", () 
     }
   });
 });
+
+describe("Batch B: Chat history switcher, Favorites & Complete Meal Combo builder", () => {
+  it("opens chat history, switches sessions, and deletes with confirmation", async () => {
+    const user = userEvent.setup();
+    const listSpy = vi.spyOn(api, "listAgentSessions").mockResolvedValue([
+      {
+        session_id: "ags_old",
+        title: "Spicy veg dinner under 300",
+        state: "ORDER_PLACED",
+        turn_count: 3,
+        pending_confirmation_id: null,
+        has_order: true,
+        created_at: "2026-12-26T00:00:00Z",
+        updated_at: "2026-12-26T00:05:00Z",
+      },
+    ]);
+    const getSpy = vi.spyOn(api, "getAgentSession").mockResolvedValue({
+      session_id: "ags_old",
+      state: "ORDER_PLACED",
+      turn_count: 3,
+      pending_confirmation_id: null,
+      active_restrictions: {},
+      referenced_ids: {},
+      messages: [{ id: "m1", turn_index: 1, role: "user", content: "Old chat msg" }],
+      tool_runs: [],
+    });
+    const delSpy = vi.spyOn(api, "deleteAgentSession").mockResolvedValue(undefined);
+    const onSessionChange = vi.fn();
+
+    try {
+      render(
+        <ChatPanel
+          token="tok"
+          profile={BASE_PROFILE}
+          session={null}
+          onSessionChange={onSessionChange}
+          onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+          onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+          onNewSession={vi.fn().mockResolvedValue(undefined)}
+          onGoToMenu={vi.fn()}
+        />,
+      );
+
+      await user.click(screen.getByRole("button", { name: "Chat history" }));
+      await waitFor(() => expect(listSpy).toHaveBeenCalledWith("tok", 20));
+      expect(screen.getByText("Spicy veg dinner under 300")).toBeInTheDocument();
+      expect(screen.getByText("Ordered")).toBeInTheDocument();
+
+      await user.click(screen.getByText("Spicy veg dinner under 300"));
+      await waitFor(() => expect(getSpy).toHaveBeenCalledWith("tok", "ags_old"));
+      expect(onSessionChange).toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Chat history" }));
+      await user.click(
+        screen.getByRole("button", { name: "Delete conversation Spicy veg dinner under 300" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+      await waitFor(() => expect(delSpy).toHaveBeenCalledWith("tok", "ags_old"));
+    } finally {
+      listSpy.mockRestore();
+      getSpy.mockRestore();
+      delSpy.mockRestore();
+    }
+  });
+
+  it("renders policy-flagged favorites and builds complete meal combos", async () => {
+    const user = userEvent.setup();
+    const { FavoritesComboBar } = await import("../FavoritesComboBar");
+    const favSpy = vi.spyOn(api, "listFavorites").mockResolvedValue([
+      {
+        dish_id: "D_PNUT",
+        restaurant_id: "R1",
+        restaurant_name: "Spice Garden",
+        cuisine: "Street Food",
+        city: "Bengaluru",
+        name: "Peanut Chaat",
+        veg_type: "veg",
+        jain_friendly: false,
+        spice_level: 3,
+        price: 120,
+        eta_minutes: 20,
+        allergens: ["peanut"],
+        eligible: false,
+        block_reason: "Contains excluded allergen: peanut",
+        saved_at: "2026-12-26T00:00:00Z",
+      },
+    ]);
+    const comboSpy = vi.spyOn(api, "getMealCombos").mockResolvedValue({
+      city: "Bengaluru",
+      budget_cap: 500,
+      combos: [
+        {
+          restaurant_id: "R1",
+          restaurant_name: "Spice Garden",
+          cuisine: "South Indian",
+          total: 300,
+          budget_remaining: 200,
+          eta_minutes: 22,
+          items: [
+            {
+              dish_id: "D1",
+              name: "Masala Dosa",
+              role: "Main",
+              veg_type: "veg",
+              jain_friendly: false,
+              spice_level: 4,
+              price: 220,
+              prep_minutes: 12,
+              allergens: [],
+            },
+            {
+              dish_id: "D2",
+              name: "Filter Coffee",
+              role: "Side / Treat",
+              veg_type: "veg",
+              jain_friendly: true,
+              spice_level: 1,
+              price: 80,
+              prep_minutes: 5,
+              allergens: [],
+            },
+          ],
+          summary: "Main + side for ₹300",
+        },
+      ],
+    });
+    const addSpy = vi.fn().mockResolvedValue(undefined);
+
+    try {
+      render(
+        <FavoritesComboBar
+          token="tok"
+          profile={BASE_PROFILE}
+          onAddDish={addSpy}
+          onAskGenie={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => expect(favSpy).toHaveBeenCalled());
+      expect(screen.getByText("Peanut Chaat")).toBeInTheDocument();
+      expect(screen.getByText("Contains excluded allergen: peanut")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: /Complete meal under ₹500/i }));
+      await waitFor(() => expect(comboSpy).toHaveBeenCalled());
+      expect(screen.getByText("Masala Dosa")).toBeInTheDocument();
+      expect(screen.getByText("Filter Coffee")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Add combo" }));
+      await waitFor(() => expect(addSpy).toHaveBeenCalledTimes(2));
+    } finally {
+      favSpy.mockRestore();
+      comboSpy.mockRestore();
+    }
+  });
+});

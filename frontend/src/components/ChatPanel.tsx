@@ -25,6 +25,7 @@ import { cancelSpeech, speakReply, type VoiceLang } from "../lib/voice";
 import { VoiceControl } from "./VoiceControl";
 import type {
   AgentSessionResponse,
+  AgentSessionSummary,
   AgentToolRunItem,
   OrderResponse,
   ProfileResponse,
@@ -37,11 +38,13 @@ import {
   IconCheck,
   IconClock,
   IconCompass,
+  IconHistory,
   IconPlus,
   IconReceipt,
   IconSend,
   IconShield,
   IconSparkles,
+  IconTrash,
   IconX,
 } from "./Icons";
 import { MarkdownMessage } from "./MarkdownMessage";
@@ -145,6 +148,13 @@ export function ChatPanel({
   const [addingDishId, setAddingDishId] = useState<string | null>(null);
   const [addedDishId, setAddedDishId] = useState<string | null>(null);
   const [dishConflict, setDishConflict] = useState<GroundedChatDish | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<AgentSessionSummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState<AgentSessionSummary | null>(
+    null,
+  );
+  const [deletingSession, setDeletingSession] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const messagesBoxRef = useRef<HTMLDivElement | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -422,6 +432,57 @@ export function ChatPanel({
     void sendText(input, true);
   }
 
+  async function toggleHistory() {
+    if (historyOpen) {
+      setHistoryOpen(false);
+      return;
+    }
+    setHistoryOpen(true);
+    setHistoryLoading(true);
+    try {
+      const list = await api.listAgentSessions(token, 20);
+      setHistoryItems(list);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not load chat history.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  async function switchSession(targetId: string) {
+    setError(null);
+    setHistoryOpen(false);
+    if (session?.session_id === targetId) return;
+    try {
+      cancelSpeech();
+      const loaded = await api.getAgentSession(token, targetId);
+      setLastTurnToolRuns(null);
+      setStreamingReply("");
+      setLiveToolActivity([]);
+      onSessionChange(loaded);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not open conversation.");
+    }
+  }
+
+  async function handleDeleteSession() {
+    if (!confirmDeleteSession) return;
+    const victim = confirmDeleteSession;
+    setDeletingSession(true);
+    try {
+      await api.deleteAgentSession(token, victim.session_id);
+      setHistoryItems((prev) => prev.filter((item) => item.session_id !== victim.session_id));
+      setConfirmDeleteSession(null);
+      if (session?.session_id === victim.session_id) {
+        await handleNewChat();
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not delete conversation.");
+    } finally {
+      setDeletingSession(false);
+    }
+  }
+
   async function handleNewChat() {
     setError(null);
     setInput("");
@@ -529,16 +590,89 @@ export function ChatPanel({
             </p>
           )}
         </div>
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() => void handleNewChat()}
-          disabled={busy}
-        >
-          <IconPlus size={14} />
-          New chat
-        </button>
+        <div className="row" style={{ gap: "0.35rem" }}>
+          <button
+            type="button"
+            className={`btn btn-sm${historyOpen ? " btn-primary" : ""}`}
+            onClick={() => void toggleHistory()}
+            disabled={busy}
+            aria-expanded={historyOpen}
+            aria-label="Chat history"
+          >
+            <IconHistory size={14} />
+            History
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void handleNewChat()}
+            disabled={busy}
+          >
+            <IconPlus size={14} />
+            New chat
+          </button>
+        </div>
       </div>
+
+      {historyOpen && (
+        <div className="chat-history-drawer" role="region" aria-label="Past conversations">
+          <div className="between" style={{ marginBottom: "0.35rem" }}>
+            <strong style={{ fontSize: "0.82rem" }}>Recent conversations</strong>
+            <button
+              type="button"
+              className="icon-btn icon-btn-ghost"
+              style={{ height: 24, padding: "0 0.25rem" }}
+              aria-label="Close chat history"
+              onClick={() => setHistoryOpen(false)}
+            >
+              <IconX size={13} />
+            </button>
+          </div>
+          {historyLoading ? (
+            <p className="muted" style={{ margin: 0, fontSize: "0.8rem" }}>
+              Loading history…
+            </p>
+          ) : historyItems.length === 0 ? (
+            <p className="muted" style={{ margin: 0, fontSize: "0.8rem" }}>
+              No saved conversations yet.
+            </p>
+          ) : (
+            <div className="chat-history-list">
+              {historyItems.map((item) => {
+                const isActive = item.session_id === session?.session_id;
+                return (
+                  <div
+                    key={item.session_id}
+                    className={`chat-history-item${isActive ? " active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="chat-history-pick"
+                      onClick={() => void switchSession(item.session_id)}
+                    >
+                      <span className="chat-history-title">{item.title}</span>
+                      <span className="chat-history-meta">
+                        <span className="badge badge-neutral">{item.state}</span>
+                        <span>{item.turn_count} turns</span>
+                        {item.has_order && <span className="badge badge-ok">Ordered</span>}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-ghost"
+                      style={{ height: 28, width: 28, padding: 0 }}
+                      aria-label={`Delete conversation ${item.title}`}
+                      onClick={() => setConfirmDeleteSession(item)}
+                    >
+                      <IconTrash size={13} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Throttled screen-reader announcement (start + every 15s, never every second) */}
       <span className="sr-only" role="status" aria-live="polite">
@@ -1056,6 +1190,18 @@ export function ChatPanel({
           busy={addingDishId === dishConflict.dish_id}
           onConfirm={() => handleQuickAddDish(dishConflict, true)}
           onCancel={() => setDishConflict(null)}
+        />
+      )}
+
+      {confirmDeleteSession && (
+        <ConfirmDialog
+          title="Delete conversation?"
+          description={`Remove "${confirmDeleteSession.title}" from your chat history? Your orders are never affected.`}
+          confirmLabel="Delete"
+          danger
+          busy={deletingSession}
+          onConfirm={handleDeleteSession}
+          onCancel={() => setConfirmDeleteSession(null)}
         />
       )}
     </section>
