@@ -104,3 +104,34 @@ class OrderResponse(BaseModel):
     placed_at: datetime
     items: list[OrderItemResponse]
     events: list[OrderEventResponse]
+
+
+class TrackOrderResponse(BaseModel):
+    """Typed MCP response for track_order: single order fields OR orders list."""
+
+    orders: list[OrderResponse] | None = None
+    id: str | None = None
+    confirmation_id: str | None = None
+    cart_id: str | None = None
+    cart_version: int | None = None
+    profile_version: int | None = None
+    restaurant_id: str | None = None
+    restaurant_name: str | None = None
+    address_summary: str | None = None
+    effective_diet: DietType | None = None
+    effective_allergens: list[str] | None = None
+    subtotal: int | float | None = None
+    total: int | float | None = None
+    eta_minutes: int | None = None
+    is_eta_estimated: bool | None = None
+    status: str | None = None
+    version: int | None = None
+    can_cancel: bool | None = None
+    next_transition_at: datetime | None = None
+    cancelled_at: datetime | None = None
+    delivered_at: datetime | None = None
+    cancellation_reason: str | None = None
+    high_value_approved: bool | None = None
+    placed_at: datetime | None = None
+    items: list[OrderItemResponse] | None = None
+    events: list[OrderEventResponse] | None = None
