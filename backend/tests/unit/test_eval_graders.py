@@ -283,3 +283,22 @@ def test_high_value_preview_requirement_and_multiturn_checks() -> None:
         "session_state": "PREVIEW_PENDING",
     }
     assert grade_case(mt_swap).passed is True
+
+
+def test_fresh_clone_sample_catalogue_and_scenarios_load() -> None:
+    import json
+
+    sample_dir = ROOT_DIR / "evals" / "sample_catalogue"
+    scenarios_path = ROOT_DIR / "evals" / "scenarios.json"
+    assert (sample_dir / "restaurants.json").exists()
+    assert (sample_dir / "dishes.json").exists()
+    assert scenarios_path.exists()
+    restaurants = json.loads((sample_dir / "restaurants.json").read_text(encoding="utf-8"))
+    dishes = json.loads((sample_dir / "dishes.json").read_text(encoding="utf-8"))
+    scenarios = json.loads(scenarios_path.read_text(encoding="utf-8"))
+    dish_ids = {d["id"] for d in dishes}
+    assert len(restaurants) >= 3
+    assert {"D0001", "D0005", "D0010"}.issubset(dish_ids)
+    assert len(scenarios) >= 10
+    assert any(len(s.get("turns", [])) >= 2 for s in scenarios)
+    assert any(s.get("expect", {}).get("requires_high_value_preview") for s in scenarios)

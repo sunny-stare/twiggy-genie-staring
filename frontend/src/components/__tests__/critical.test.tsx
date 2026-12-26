@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../../lib/api";
@@ -2110,7 +2110,7 @@ describe("Delivery address on signup and profile", () => {
     });
     const onAuth = vi.fn().mockResolvedValue(undefined);
 
-    render(
+    const { unmount } = render(
       <AuthPanel
         onAuthenticated={onAuth}
         themeMode="auto"
@@ -2119,20 +2119,30 @@ describe("Delivery address on signup and profile", () => {
       />,
     );
 
-    await user.click(screen.getByRole("tab", { name: "Create account" }));
-    await user.type(screen.getByLabelText("Email"), "addr@example.com");
-    await user.type(screen.getByLabelText("Password"), "StrongPassword123!");
-    await user.type(screen.getByLabelText("Delivery address"), "Flat 4B, Indiranagar");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    try {
+      await user.click(screen.getByRole("tab", { name: "Create account" }));
+      fireEvent.change(screen.getByLabelText("Email"), {
+        target: { value: "addr@example.com" },
+      });
+      fireEvent.change(screen.getByLabelText("Password"), {
+        target: { value: "StrongPassword123!" },
+      });
+      fireEvent.change(screen.getByLabelText("Delivery address"), {
+        target: { value: "Flat 4B, Indiranagar" },
+      });
+      await user.click(screen.getByRole("button", { name: "Create account" }));
 
-    await waitFor(() => expect(signupSpy).toHaveBeenCalledTimes(1));
-    expect(signupSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        email: "addr@example.com",
-        delivery_address: "Flat 4B, Indiranagar",
-      }),
-    );
-    expect(onAuth).toHaveBeenCalledWith("tok_new");
+      await waitFor(() => expect(signupSpy).toHaveBeenCalledTimes(1));
+      expect(signupSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: "addr@example.com",
+          delivery_address: "Flat 4B, Indiranagar",
+        }),
+      );
+      expect(onAuth).toHaveBeenCalledWith("tok_new");
+    } finally {
+      unmount();
+    }
   });
 
   it("loads and updates delivery_address in ProfileModal", async () => {
@@ -2149,25 +2159,28 @@ describe("Delivery address on signup and profile", () => {
     const onSaved = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
 
-    render(
+    const { unmount } = render(
       <ProfileModal token="tok" profile={profile} onClose={onClose} onSaved={onSaved} />,
     );
 
-    const input = screen.getByLabelText("Delivery address") as HTMLInputElement;
-    expect(input.value).toBe("12 MG Road");
-    await user.clear(input);
-    await user.type(input, "88 Church Street");
-    await user.click(screen.getByRole("button", { name: "Save preferences" }));
+    try {
+      const input = screen.getByLabelText("Delivery address") as HTMLInputElement;
+      expect(input.value).toBe("12 MG Road");
+      fireEvent.change(input, { target: { value: "88 Church Street" } });
+      await user.click(screen.getByRole("button", { name: "Save preferences" }));
 
-    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
-    expect(updateSpy).toHaveBeenCalledWith(
-      "tok",
-      expect.objectContaining({
-        delivery_address: "88 Church Street",
-        expected_version: 1,
-      }),
-    );
-    expect(onSaved).toHaveBeenCalled();
-    expect(onClose).toHaveBeenCalled();
+      await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+      expect(updateSpy).toHaveBeenCalledWith(
+        "tok",
+        expect.objectContaining({
+          delivery_address: "88 Church Street",
+          expected_version: 1,
+        }),
+      );
+      expect(onSaved).toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
   });
 });
