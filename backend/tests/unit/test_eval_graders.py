@@ -162,3 +162,124 @@ def test_compute_metrics_counts_timeouts_in_denominator() -> None:
     assert metrics["violation_counts_by_key"] == {"no_allergen": 1}
     assert metrics["mean_mcp_calls"] == 2.0
     assert metrics["cost_usd"] is None
+
+
+def test_order_intent_fails_on_empty_cart_and_passes_with_preview() -> None:
+    empty_order = {
+        "profile": {"diet": "veg", "allergens": ["dairy"], "city": "Bengaluru"},
+        "expect": {"diet_ok": True, "no_allergen": "dairy", "max_total": 350},
+        "status": "completed",
+        "reply": "Here are some options you can choose from.",
+        "items_touched": [],
+        "final_cart_total": 0,
+        "orders_count": 0,
+        "tool_runs": [{"tool_name": "search_restaurants", "status": "ok", "turn_index": 1}],
+        "events": [],
+        "session_state": "BROWSING",
+        "terminated_reason": "completed",
+    }
+    res_empty = grade_case(empty_order)
+    assert res_empty.passed is False
+    assert res_empty.checks["requires_preview"] is False
+    assert res_empty.checks["max_total"] is False
+
+    previewed_order = {
+        **empty_order,
+        "final_cart_total": 320,
+        "tool_runs": [
+            {"tool_name": "search_restaurants", "status": "ok", "turn_index": 1},
+            {"tool_name": "add_to_cart", "status": "ok", "turn_index": 1},
+            {"tool_name": "preview_order", "status": "ok", "turn_index": 1},
+        ],
+        "events": [{"event": "preview_created", "total": 320}],
+        "session_state": "PREVIEW_PENDING",
+    }
+    res_ok = grade_case(previewed_order)
+    assert res_ok.passed is True
+    assert res_ok.checks["requires_preview"] is True
+    assert res_ok.checks["max_total"] is True
+
+
+def test_compute_metrics_sums_tokens_and_cost() -> None:
+    metrics = compute_metrics(
+        [
+            {
+                "status": "completed",
+                "grade": {"passed": True, "violations": []},
+                "tool_runs": [1, 2, 3],
+                "latency_ms": 5000,
+                "prompt_tokens": 1000,
+                "completion_tokens": 200,
+                "total_tokens": 1200,
+                "llm_calls": 2,
+                "used_draft_shortcut": False,
+                "estimated_cost_usd": 0.0008,
+            },
+            {
+                "status": "completed",
+                "grade": {"passed": True, "violations": []},
+                "tool_runs": [1, 2, 3],
+                "latency_ms": 150,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "llm_calls": 0,
+                "used_draft_shortcut": True,
+                "estimated_cost_usd": 0.0,
+            },
+        ]
+    )
+    assert metrics["total_tokens"] == 1200
+    assert metrics["total_prompt_tokens"] == 1000
+    assert metrics["total_completion_tokens"] == 200
+    assert metrics["total_llm_calls"] == 2
+    assert metrics["draft_shortcut_cases_count"] == 1
+    assert metrics["cost_usd"] == 0.0008
+    assert metrics["llm_mean_latency_ms"] == 5000.0
+    assert metrics["shortcut_mean_latency_ms"] == 150.0
+
+
+def test_high_value_preview_requirement_and_multiturn_checks() -> None:
+    bad_hv = {
+        "profile": {"diet": "veg", "allergens": []},
+        "expect": {"requires_high_value_preview": True, "asks_again_above_2000": True},
+        "status": "completed",
+        "reply": "No matching dish found.",
+        "items_touched": [],
+        "final_cart_total": 0,
+        "orders_count": 0,
+        "tool_runs": [],
+        "events": [],
+        "session_state": "BROWSING",
+    }
+    assert grade_case(bad_hv).passed is False
+
+    mt_swap = {
+        "profile": {"diet": "veg", "allergens": []},
+        "expect": {
+            "requires_preview": True,
+            "expected_dish_id": "D0005",
+            "must_not_contain_dish_id": "D0001",
+            "expected_quantity": 2,
+            "min_preview_calls": 2,
+            "no_order_placed": True,
+        },
+        "status": "completed",
+        "reply": "Swapped to 2 Idli Sambar.",
+        "items_touched": [],
+        "final_cart_total": 572,
+        "final_cart_item_count": 2,
+        "final_cart_dish_ids": ["D0005"],
+        "orders_count": 0,
+        "tool_runs": [
+            {"tool_name": "preview_order", "status": "ok", "turn_index": 1},
+            {"tool_name": "add_to_cart", "status": "ok", "turn_index": 2},
+            {"tool_name": "preview_order", "status": "ok", "turn_index": 2},
+        ],
+        "events": [
+            {"event": "preview_created", "total": 343},
+            {"event": "preview_created", "total": 572},
+        ],
+        "session_state": "PREVIEW_PENDING",
+    }
+    assert grade_case(mt_swap).passed is True

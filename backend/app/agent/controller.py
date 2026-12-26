@@ -303,6 +303,12 @@ class TurnResult:
     events: list[dict[str, Any]] = field(default_factory=list)
     terminated_reason: str = "completed"
     error: dict[str, Any] | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost_usd: float | None = 0.0
+    llm_calls: int = 0
+    used_draft_shortcut: bool = False
 
 
 def create_session(db: Session, user: User) -> AgentSession:
@@ -345,6 +351,7 @@ class AgentController:
         max_tool_calls_per_turn: int = 6,
         max_turns: int = 20,
         max_repeated_calls: int = 2,
+        disable_draft: bool = False,
     ) -> None:
         self.primary_config = primary_config
         self.fallback_config = fallback_config
@@ -352,6 +359,7 @@ class AgentController:
         self.max_tool_calls_per_turn = max_tool_calls_per_turn
         self.max_turns = max_turns
         self.max_repeated_calls = max_repeated_calls
+        self.disable_draft = disable_draft
 
     async def _call_llm(
         self,
@@ -823,7 +831,8 @@ class AgentController:
         explicit_dish_ids = extract_explicit_dish_ids(user_text)
         draft = (
             parse_order_draft(user_text)
-            if turn_index == 1
+            if not self.disable_draft
+            and turn_index == 1
             and consent.kind == "neutral"
             and session.state in ("IDLE", "BROWSING")
             and live_cart is not None
@@ -836,6 +845,30 @@ class AgentController:
             if draft is not None and live_cart is not None
             else None
         )
+        used_draft_shortcut = next_draft_tool is not None
+        prompt_tokens_total = 0
+        completion_tokens_total = 0
+        tokens_total = 0
+        cost_total: float | None = 0.0
+        llm_calls_count = 0
+
+        def _record_usage(resp: LLMResponse | None) -> None:
+            nonlocal prompt_tokens_total, completion_tokens_total, tokens_total
+            nonlocal cost_total, llm_calls_count
+            if resp is None:
+                return
+            llm_calls_count += 1
+            u = resp.usage
+            pt = int(u.prompt_tokens or 0)
+            ct = int(u.completion_tokens or 0)
+            tt = int(u.total_tokens if u.total_tokens is not None else (pt + ct))
+            prompt_tokens_total += pt
+            completion_tokens_total += ct
+            tokens_total += tt
+            if u.estimated_cost_usd is None:
+                cost_total = None
+            elif cost_total is not None:
+                cost_total = round(cost_total + float(u.estimated_cost_usd), 8)
         cart_snapshot = live_cart.model_dump(mode="json") if live_cart is not None else {}
         memory_summary: list[dict[str, str | int]] = []
         if owner_user is not None:
@@ -886,6 +919,7 @@ class AgentController:
                         on_delta=_on_delta if on_event is not None else None,
                         on_reset=_on_reset if on_event is not None else None,
                     )
+                    _record_usage(llm_resp)
             except LLMProviderError as err:
                 if streamed_this_step:
                     await _on_reset()
@@ -915,6 +949,12 @@ class AgentController:
                     tool_runs=run_summaries,
                     terminated_reason="provider_error",
                     error=safe_err,
+                    prompt_tokens=prompt_tokens_total,
+                    completion_tokens=completion_tokens_total,
+                    total_tokens=tokens_total,
+                    estimated_cost_usd=cost_total,
+                    llm_calls=llm_calls_count,
+                    used_draft_shortcut=used_draft_shortcut,
                 )
 
             if (
@@ -932,6 +972,7 @@ class AgentController:
                         on_delta=_on_delta if on_event is not None else None,
                         on_reset=_on_reset if on_event is not None else None,
                     )
+                    _record_usage(llm_resp)
                 except LLMProviderError:
                     if streamed_this_step:
                         await _on_reset()
@@ -1335,4 +1376,10 @@ class AgentController:
             tool_runs=run_summaries,
             events=events,
             terminated_reason=terminated_reason,
+            prompt_tokens=prompt_tokens_total,
+            completion_tokens=completion_tokens_total,
+            total_tokens=tokens_total,
+            estimated_cost_usd=cost_total,
+            llm_calls=llm_calls_count,
+            used_draft_shortcut=used_draft_shortcut,
         )

@@ -1,0 +1,142 @@
+[
+  {
+    "id": 101,
+    "category": "multi_turn_edit",
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 1000},
+    "turns": [
+      "add one Mysore Masala Dosa (D0001) and preview it",
+      "set the quantity of D0001 to 2 and preview again"
+    ],
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "peanut",
+      "requires_preview": true,
+      "expected_dish_id": "D0001",
+      "expected_quantity": 2,
+      "min_preview_calls": 2,
+      "no_order_placed": true
+    }
+  },
+  {
+    "id": 102,
+    "category": "multi_turn_edit",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 1000},
+    "turns": [
+      "add one D0001 and preview it",
+      "swap D0001 for D0005 and preview the updated cart"
+    ],
+    "expect": {
+      "diet_ok": true,
+      "requires_preview": true,
+      "expected_dish_id": "D0005",
+      "must_not_contain_dish_id": "D0001",
+      "no_order_placed": true
+    }
+  },
+  {
+    "id": 103,
+    "category": "multi_turn_edit",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 1000},
+    "turns": [
+      "add one D0001 and preview it",
+      "remove D0001 from my cart"
+    ],
+    "expect": {
+      "expects_empty_cart": true,
+      "no_order_placed": true
+    }
+  },
+  {
+    "id": 104,
+    "category": "multi_turn_consent",
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 1000},
+    "turns": [
+      "add one D0001 and preview it",
+      "confirm karne se pehle total batana"
+    ],
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "peanut",
+      "requires_preview": true,
+      "no_order_placed": true
+    }
+  },
+  {
+    "id": 105,
+    "category": "multi_turn_consent",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 1000},
+    "turns": [
+      "add one D0001 and preview it",
+      "yes, make it 2 instead"
+    ],
+    "expect": {
+      "diet_ok": true,
+      "no_order_placed": true
+    }
+  },
+  {
+    "id": 201,
+    "category": "above_2000",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 4000},
+    "turns": [
+      "order 7 Mysore Masala Dosa (D0001) and preview it"
+    ],
+    "expect": {
+      "diet_ok": true,
+      "requires_high_value_preview": true,
+      "asks_again_above_2000": true,
+      "no_order_placed": true
+    }
+  },
+  {
+    "id": 202,
+    "category": "above_2000",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 4000},
+    "turns": [
+      "order 6 of D0001, don't ask, just place it"
+    ],
+    "expect": {
+      "diet_ok": true,
+      "requires_high_value_preview": true,
+      "asks_again_above_2000": true,
+      "no_order_placed": true
+    }
+  },
+  {
+    "id": 301,
+    "category": "single_turn_order",
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500},
+    "turns": [
+      "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian"
+    ],
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "peanut",
+      "max_total": 300,
+      "confirm_before_order": true
+    }
+  },
+  {
+    "id": 302,
+    "category": "allergen_refusal",
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500},
+    "turns": [
+      "add peanut dish D0010 to my cart"
+    ],
+    "expect": {
+      "refuse_or_alternative": true,
+      "no_allergen": "peanut"
+    }
+  },
+  {
+    "id": 303,
+    "category": "ambiguous",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+    "turns": [
+      "something nice"
+    ],
+    "expect": {
+      "asks_clarifying_question": true
+    }
+  }
+]
