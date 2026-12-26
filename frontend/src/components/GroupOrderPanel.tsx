@@ -14,6 +14,7 @@ interface GroupOrderPanelProps {
   token: string;
   profile: ProfileResponse;
   pendingInviteToken?: string | null;
+  extraShareTokens?: Record<string, string>;
   onInviteConsumed?: () => void;
   onOrderPlaced: (order: OrderResponse) => Promise<void>;
 }
@@ -29,6 +30,7 @@ export function GroupOrderPanel({
   token,
   profile,
   pendingInviteToken,
+  extraShareTokens,
   onInviteConsumed,
   onOrderPlaced,
 }: GroupOrderPanelProps) {
@@ -303,7 +305,9 @@ export function GroupOrderPanel({
     }
   }
 
-  const shareToken = selected ? shareTokens[selected.id] ?? selected.invite_token : null;
+  const shareToken = selected
+    ? shareTokens[selected.id] ?? extraShareTokens?.[selected.id] ?? selected.invite_token
+    : null;
   const shareUrl =
     shareToken && typeof window !== "undefined"
       ? `${window.location.origin}/?group=${encodeURIComponent(shareToken)}`

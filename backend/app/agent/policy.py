@@ -214,8 +214,14 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
                 return False, "quantity must be >= 1 unless remove=true or set_quantity=true"
     if tool_name == "manage_group_order":
         action = str(arguments.get("action", "")).strip()
-        if action not in {"list", "add", "set_quantity", "remove"}:
-            return False, "action must be one of: list, add, set_quantity, remove"
+        if action not in {"list", "create", "add", "set_quantity", "remove"}:
+            return False, "action must be one of: list, create, add, set_quantity, remove"
+        if action == "create" and "group_title" in arguments:
+            gt = arguments["group_title"]
+            if gt is not None and (
+                not isinstance(gt, str) or not gt.strip() or len(gt.strip()) > 120
+            ):
+                return False, "group_title must be a non-empty string up to 120 characters"
         if action in {"add", "set_quantity", "remove"}:
             did = arguments.get("dish_id")
             if not isinstance(did, str) or not did.strip():

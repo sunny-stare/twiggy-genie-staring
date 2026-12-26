@@ -456,6 +456,24 @@ export default function App() {
     return map;
   }, [cart]);
 
+  const chatCreatedShareTokens = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const run of agentSession?.tool_runs ?? []) {
+      if (run.tool_name !== "manage_group_order" || run.status !== "ok" || !run.result) continue;
+      if (run.result.action !== "create") continue;
+      const groupObj =
+        run.result.group && typeof run.result.group === "object"
+          ? (run.result.group as Record<string, unknown>)
+          : null;
+      const gid = typeof groupObj?.id === "string" ? groupObj.id : null;
+      const tok = typeof run.result.invite_token === "string" ? run.result.invite_token : null;
+      if (gid && tok) {
+        map[gid] = tok;
+      }
+    }
+    return map;
+  }, [agentSession?.tool_runs]);
+
   if (!token) {
     return (
       <AuthPanel
@@ -676,6 +694,7 @@ export default function App() {
               token={token}
               profile={profile}
               pendingInviteToken={pendingGroupInvite}
+              extraShareTokens={chatCreatedShareTokens}
               onInviteConsumed={handleGroupInviteConsumed}
               onOrderPlaced={handleOrderPlaced}
             />

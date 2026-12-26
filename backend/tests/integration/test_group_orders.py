@@ -622,3 +622,100 @@ def test_pending_preview_snapshot_includes_items_and_restaurant() -> None:
     assert snap["items"] == [
         {"dish_id": "D0001", "name": "Mysore Masala Dosa", "quantity": 2, "line_total": 686}
     ]
+
+
+async def test_genie_manage_group_order_create_and_share_link(
+    client: TestClient, db_session: Session
+) -> None:
+    from typing import Any
+
+    from app.agent.controller import AgentController, create_session
+    from app.agent.policy import validate_tool_arguments
+    from app.agent.providers import LLMResponse, LLMUsage, ToolCall
+    from app.models.identity import User
+    from tests.integration.test_agent_orchestration import _TestClientMCPAdapter
+
+    _seed_group_fixture(db_session)
+    host_tok = _mint(client, "veg", [], "Bengaluru", 5000)
+    hh = {"Authorization": f"Bearer {host_tok}"}
+    host_user = db_session.query(User).order_by(User.created_at.desc()).first()
+    assert host_user is not None
+
+    # /mcp contract stays at exact 8 tools
+    mcp_probe = client.get("/mcp", headers=hh).json()
+    assert len(mcp_probe["tools"]) == 8
+    assert "manage_group_order" not in mcp_probe["tools"]
+
+    session = create_session(db_session, host_user)
+    steps = [
+        LLMResponse(
+            provider="nvidia",
+            model="test",
+            content="",
+            tool_calls=[
+                ToolCall(
+                    id="c1",
+                    name="manage_group_order",
+                    raw_arguments='{"action": "create", "group_title": "super super"}',
+                    arguments={"action": "create", "group_title": "super super"},
+                )
+            ],
+            finish_reason="tool_calls",
+            latency_ms=1.0,
+            usage=LLMUsage(),
+        ),
+        LLMResponse(
+            provider="nvidia",
+            model="test",
+            content="Created super super with your shareable invite link.",
+            tool_calls=[],
+            finish_reason="stop",
+            latency_ms=1.0,
+            usage=LLMUsage(),
+        ),
+    ]
+    idx = {"i": 0}
+
+    async def fake_llm(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        resp = steps[idx["i"]]
+        idx["i"] += 1
+        return resp
+
+    res = await AgentController(llm_fn=fake_llm).run_turn(
+        db_session,
+        session,
+        _TestClientMCPAdapter(client, host_tok),
+        "make a new group for me name my group super super",
+    )
+    assert res.tool_runs[0]["status"] == "ok"
+    created_payload = res.tool_runs[0]["result"]
+    assert created_payload["action"] == "create"
+    assert created_payload["group"]["title"] == "super super"
+    assert created_payload["group"]["city"] == "Bengaluru"
+    assert created_payload["invite_token"]
+    assert f"/?group={created_payload['invite_token']}" in created_payload["share_url"]
+
+    # Confirm persisted in DB and a same-city friend can actually join with returned token
+    groups = client.get("/api/groups", headers=hh).json()
+    assert any(g["id"] == created_payload["group"]["id"] for g in groups)
+
+    friend_tok = _mint(client, "veg", ["peanut"], "Bengaluru", 2000)
+    joined = client.post(
+        "/api/groups/join",
+        headers={"Authorization": f"Bearer {friend_tok}"},
+        json={"invite_token": created_payload["invite_token"]},
+    )
+    assert joined.status_code == 200
+    assert joined.json()["title"] == "super super"
+
+    # Rejects empty/too-long group_title in validator
+    ok_empty, _ = validate_tool_arguments(
+        "manage_group_order", {"action": "create", "group_title": "   "}
+    )
+    assert ok_empty is False
+    ok_long, _ = validate_tool_arguments(
+        "manage_group_order", {"action": "create", "group_title": "x" * 121}
+    )
+    assert ok_long is False
