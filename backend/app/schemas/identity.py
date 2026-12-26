@@ -4,9 +4,18 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DietType = Literal["veg", "jain", "eggetarian", "nonveg"]
+
+SUPPORTED_CITIES: dict[str, str] = {
+    "bengaluru": "Bengaluru",
+    "mumbai": "Mumbai",
+    "delhi": "Delhi",
+    "hyderabad": "Hyderabad",
+    "chennai": "Chennai",
+    "pune": "Pune",
+}
 
 ALLERGEN_ALIASES: dict[str, str] = {
     "peanut": "peanut",
@@ -32,6 +41,9 @@ ALLERGEN_ALIASES: dict[str, str] = {
 }
 
 
+CANONICAL_ALLERGENS: frozenset[str] = frozenset(ALLERGEN_ALIASES.values())
+
+
 def normalize_allergens(items: list[str]) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
@@ -43,6 +55,36 @@ def normalize_allergens(items: list[str]) -> list[str]:
         if canonical not in seen:
             seen.add(canonical)
             result.append(canonical)
+    return sorted(result)
+
+
+def validate_known_city(raw: str) -> str:
+    canonical = SUPPORTED_CITIES.get(raw.strip().lower())
+    if canonical is None:
+        supported = ", ".join(SUPPORTED_CITIES.values())
+        raise ValueError(f"Unsupported city '{raw}'. Expected one of: {supported}")
+    return canonical
+
+
+def validate_known_allergens(items: list[str]) -> list[str]:
+    unknown: list[str] = []
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in items:
+        key = raw.strip().lower().replace("-", "_").replace(" ", "_")
+        canonical = ALLERGEN_ALIASES.get(key)
+        if not key or canonical is None:
+            unknown.append(raw)
+            continue
+        if canonical not in seen:
+            seen.add(canonical)
+            result.append(canonical)
+    if unknown:
+        allowed = ", ".join(sorted(CANONICAL_ALLERGENS))
+        raise ValueError(
+            f"Unknown allergen(s): {', '.join(repr(x) for x in unknown)}. "
+            f"Expected one of: {allowed}"
+        )
     return sorted(result)
 
 
@@ -67,10 +109,29 @@ class AuthResponse(BaseModel):
 
 
 class EvalTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     diet: DietType = "veg"
     allergens: list[str] = Field(default_factory=list)
     city: str = "Bengaluru"
     budget: int | None = Field(default=500, ge=0)
+
+    @field_validator("city")
+    @classmethod
+    def _check_city(cls, value: str) -> str:
+        return validate_known_city(value)
+
+    @field_validator("allergens")
+    @classmethod
+    def _check_allergens(cls, value: list[str]) -> list[str]:
+        return validate_known_allergens(value)
+
+    @field_validator("budget", mode="before")
+    @classmethod
+    def _reject_bool_budget(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("budget must be an integer or null")
+        return value
 
 
 class EvalTokenResponse(BaseModel):

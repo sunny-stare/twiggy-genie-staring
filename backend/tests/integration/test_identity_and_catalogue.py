@@ -78,12 +78,67 @@ def test_all_four_diets_roundtrip_via_eval_token(client: TestClient) -> None:
             json={"diet": diet, "allergens": [], "city": "Bengaluru", "budget": 500},
         )
         assert tok.status_code == 200
+        assert list(tok.json().keys()) == ["token"]
         prof = client.get(
             "/api/profile",
             headers={"Authorization": f"Bearer {tok.json()['token']}"},
         )
         assert prof.status_code == 200
         assert prof.json()["diet"] == diet
+
+
+def test_eval_token_applies_fields_and_normalizes_aliases(client: TestClient) -> None:
+    resp = client.post(
+        "/api/eval/token",
+        json={
+            "diet": "jain",
+            "allergens": ["Peanuts", "milk", "tree nuts"],
+            "city": "hyderabad",
+            "budget": 750,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert list(body.keys()) == ["token"]
+    prof = client.get("/api/profile", headers={"Authorization": f"Bearer {body['token']}"})
+    assert prof.status_code == 200
+    data = prof.json()
+    assert data["diet"] == "jain"
+    assert data["allergens"] == ["dairy", "peanut", "tree_nut"]
+    assert data["city"] == "Hyderabad"
+    assert data["budget"] == 750
+
+    null_budget = client.post("/api/eval/token", json={"budget": None})
+    assert null_budget.status_code == 200
+    prof2 = client.get(
+        "/api/profile",
+        headers={"Authorization": f"Bearer {null_budget.json()['token']}"},
+    ).json()
+    assert prof2["budget"] is None
+    assert prof2["diet"] == "veg"
+    assert prof2["city"] == "Bengaluru"
+    assert prof2["allergens"] == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"diet": "keto"},
+        {"diet": "vegetarian"},
+        {"allergens": ["sesame"]},
+        {"allergens": ["peanut", ""]},
+        {"city": "Atlantis"},
+        {"city": ""},
+        {"budget": -1},
+        {"budget": True},
+        {"diet": "veg", "unknown_field": "x"},
+    ],
+)
+def test_eval_token_rejects_unknown_or_invalid_values(
+    client: TestClient, payload: dict[str, object]
+) -> None:
+    resp = client.post("/api/eval/token", json=payload)
+    assert resp.status_code == 422
 
 
 def test_two_users_isolated_profiles(client: TestClient) -> None:
