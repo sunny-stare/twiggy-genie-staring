@@ -9,6 +9,8 @@ import {
 } from "../lib/voice";
 import { IconMic, IconMicOff, IconVolume, IconVolumeX } from "./Icons";
 
+const SILENCE_TIMEOUT_MS = 1800;
+
 interface VoiceControlProps {
   lang: VoiceLang;
   onLangChange: (lang: VoiceLang) => void;
@@ -40,12 +42,20 @@ export function VoiceControl({
 }: VoiceControlProps) {
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
   const onTranscriptRef = useRef(onTranscript);
   const onListeningChangeRef = useRef(onListeningChange);
   const onVoiceErrorRef = useRef(onVoiceError);
 
   const sttSupported = getSpeechRecognitionCtor() !== null;
   const ttsSupported = isSpeechSynthesisSupported();
+
+  function clearSilenceTimer() {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  }
 
   useEffect(() => {
     onTranscriptRef.current = onTranscript;
@@ -55,6 +65,7 @@ export function VoiceControl({
 
   useEffect(() => {
     return () => {
+      clearSilenceTimer();
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -69,6 +80,7 @@ export function VoiceControl({
 
   useEffect(() => {
     if (disabled && recognitionRef.current) {
+      clearSilenceTimer();
       try {
         recognitionRef.current.stop();
       } catch {
@@ -81,6 +93,7 @@ export function VoiceControl({
   }, [disabled]);
 
   function stopListening() {
+    clearSilenceTimer();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -107,7 +120,7 @@ export function VoiceControl({
     const recognition = new Ctor();
     recognition.lang = lang;
     recognition.interimResults = true;
-    recognition.continuous = false;
+    recognition.continuous = true;
 
     recognition.onresult = (ev) => {
       const parts: string[] = [];
@@ -120,9 +133,14 @@ export function VoiceControl({
       if (combined) {
         onTranscriptRef.current(combined);
       }
+      clearSilenceTimer();
+      silenceTimerRef.current = window.setTimeout(() => {
+        stopListening();
+      }, SILENCE_TIMEOUT_MS);
     };
 
     recognition.onerror = (ev) => {
+      clearSilenceTimer();
       if (ev.error !== "aborted") {
         onVoiceErrorRef.current?.(formatVoiceError(ev.error));
       }
@@ -132,6 +150,7 @@ export function VoiceControl({
     };
 
     recognition.onend = () => {
+      clearSilenceTimer();
       recognitionRef.current = null;
       setListening(false);
       onListeningChangeRef.current?.(false);

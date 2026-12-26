@@ -149,6 +149,9 @@ export function ChatPanel({
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const inputValueRef = useRef(input);
+  inputValueRef.current = input;
+  const voiceBaseInputRef = useRef<string | null>(null);
   const [addingDishId, setAddingDishId] = useState<string | null>(null);
   const [addedDishId, setAddedDishId] = useState<string | null>(null);
   const [dishConflict, setDishConflict] = useState<GroundedChatDish | null>(null);
@@ -1169,10 +1172,19 @@ export function ChatPanel({
             ttsEnabled={ttsEnabled}
             onToggleTts={() => setTtsEnabled((v) => !v)}
             onTranscript={(text) => {
-              setInput(text);
+              const base = voiceBaseInputRef.current ?? "";
+              const trimmed = text.trim();
+              setInput(base ? (trimmed ? `${base} ${trimmed}` : base) : trimmed);
               inputRef.current?.focus();
             }}
-            onListeningChange={setVoiceListening}
+            onListeningChange={(active) => {
+              if (active) {
+                voiceBaseInputRef.current = inputValueRef.current.trim();
+              } else {
+                voiceBaseInputRef.current = null;
+              }
+              setVoiceListening(active);
+            }}
             onVoiceError={setVoiceNotice}
             disabled={busy}
           />
