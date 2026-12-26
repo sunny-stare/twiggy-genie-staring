@@ -171,7 +171,8 @@ def _resolve_address(
         )
     )
     if addr is not None:
-        return addr.id, f"{addr.label}, {addr.city}", addr.lat, addr.lng, False
+        label = addr.address_line or addr.label
+        return addr.id, f"{label}, {addr.city}", addr.lat, addr.lng, False
 
     loc = resolve_user_location(db, user_id, city)
     if loc is None:

@@ -39,16 +39,33 @@ def test_signup_login_profile_roundtrip_and_revocation(client: TestClient) -> No
     assert body["allergens"] == ["dairy", "peanut"]
     assert body["city"] == "Pune"
     assert body["budget"] == 600
+    assert body["delivery_address"] is None
     assert body["version"] == 1
 
     upd = client.put(
         "/api/profile",
         headers=headers,
-        json={"diet": "eggetarian", "budget": 800, "expected_version": 1},
+        json={
+            "diet": "eggetarian",
+            "budget": 800,
+            "delivery_address": "12 MG Road, Camp",
+            "expected_version": 1,
+        },
     )
     assert upd.status_code == 200
     assert upd.json()["diet"] == "eggetarian"
+    assert upd.json()["delivery_address"] == "12 MG Road, Camp"
     assert upd.json()["version"] == 2
+
+    # Clearing delivery_address removes default address
+    cleared = client.put(
+        "/api/profile",
+        headers=headers,
+        json={"delivery_address": "", "expected_version": 2},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["delivery_address"] is None
+    assert cleared.json()["version"] == 3
 
     stale = client.put(
         "/api/profile",
@@ -139,6 +156,34 @@ def test_eval_token_rejects_unknown_or_invalid_values(
 ) -> None:
     resp = client.post("/api/eval/token", json=payload)
     assert resp.status_code == 422
+
+
+def test_signup_stores_delivery_address_and_updates_on_city_change(client: TestClient) -> None:
+    s = client.post(
+        "/api/auth/signup",
+        json={
+            "email": "addr@example.com",
+            "password": "StrongPassword123!",
+            "display_name": "Addr User",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+            "delivery_address": "Flat 4B, 100 Feet Rd, Indiranagar",
+        },
+    )
+    assert s.status_code == 201
+    headers = {"Authorization": f"Bearer {s.json()['token']}"}
+    prof = client.get("/api/profile", headers=headers).json()
+    assert prof["delivery_address"] == "Flat 4B, 100 Feet Rd, Indiranagar"
+
+    moved = client.put(
+        "/api/profile",
+        headers=headers,
+        json={"city": "Mumbai", "expected_version": prof["version"]},
+    ).json()
+    assert moved["city"] == "Mumbai"
+    assert moved["delivery_address"] == "Flat 4B, 100 Feet Rd, Indiranagar"
 
 
 def test_two_users_isolated_profiles(client: TestClient) -> None:

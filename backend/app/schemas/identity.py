@@ -96,6 +96,7 @@ class SignupRequest(BaseModel):
     allergens: list[str] = Field(default_factory=list)
     city: str = Field(default="Bengaluru", max_length=64)
     budget: int | None = Field(default=500, ge=0)
+    delivery_address: str | None = Field(default=None, max_length=255)
 
 
 class LoginRequest(BaseModel):
@@ -146,6 +147,7 @@ class ProfileResponse(BaseModel):
     allergens: list[str]
     city: str
     budget: int | None
+    delivery_address: str | None = None
     version: int
 
 
@@ -155,4 +157,5 @@ class ProfileUpdateRequest(BaseModel):
     allergens: list[str] | None = None
     city: str | None = Field(default=None, max_length=64)
     budget: int | None = Field(default=None, ge=0)
+    delivery_address: str | None = Field(default=None, max_length=255)
     expected_version: int | None = Field(default=None, ge=1)

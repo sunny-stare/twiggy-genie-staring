@@ -20,6 +20,7 @@ export interface SignupRequest {
   allergens: string[];
   city: string;
   budget: number | null;
+  delivery_address?: string | null;
 }
 
 export interface ProfileResponse {
@@ -30,6 +31,7 @@ export interface ProfileResponse {
   allergens: string[];
   city: string;
   budget: number | null;
+  delivery_address?: string | null;
   version: number;
 }
 
@@ -39,6 +41,7 @@ export interface ProfileUpdateRequest {
   allergens?: string[];
   city?: string;
   budget?: number | null;
+  delivery_address?: string | null;
   expected_version?: number;
 }
 
