@@ -13,6 +13,7 @@ from app.models.identity import User, UserSession
 from app.schemas.cart import (
     AddCartItemRequest,
     CartResponse,
+    CartSwapAlternativesResponse,
     SwapCartItemRequest,
     UpdateCartConstraintsRequest,
     UpdateCartItemRequest,
@@ -29,6 +30,16 @@ def get_cart(
 ) -> CartResponse:
     user, _ = us
     return cart_svc.get_cart(db, user)
+
+
+@router.delete("", response_model=CartResponse)
+def clear_cart(
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+    expected_version: int | None = Query(default=None, ge=1),
+) -> CartResponse:
+    user, _ = us
+    return cart_svc.clear_cart(db, user, expected_version=expected_version)
 
 
 @router.post("/items", response_model=CartResponse)
@@ -61,6 +72,18 @@ def delete_cart_item(
 ) -> CartResponse:
     user, _ = us
     return cart_svc.remove_item(db, user, item_id, expected_version=expected_version)
+
+
+@router.get("/items/{item_id}/alternatives", response_model=CartSwapAlternativesResponse)
+def get_cart_item_alternatives(
+    item_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+    goal: str = Query(default="cheaper", pattern="^(cheaper|milder|faster)$"),
+    limit: int = Query(default=5, ge=1, le=10),
+) -> CartSwapAlternativesResponse:
+    user, _ = us
+    return cart_svc.get_swap_alternatives(db, user, item_id, goal=goal, limit=limit)
 
 
 @router.post("/items/{item_id}/swap", response_model=CartResponse)

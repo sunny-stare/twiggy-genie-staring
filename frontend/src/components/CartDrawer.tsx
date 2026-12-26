@@ -1,8 +1,13 @@
 import { useMemo, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import { formatINR } from "../lib/events";
-import { formatEtaLabel, humanizeAllergen, humanizeDiet } from "../lib/format";
-import type { CartResponse, MenuDishItem } from "../types/api";
+import { formatEtaLabel, formatSpice, humanizeAllergen, humanizeDiet } from "../lib/format";
+import type {
+  CartResponse,
+  CartSwapAlternative,
+  SwapGoal,
+} from "../types/api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import {
   IconBag,
   IconCompass,
@@ -40,9 +45,12 @@ export function CartDrawer({
 }: CartDrawerProps) {
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [swapTarget, setSwapTarget] = useState<string | null>(null);
-  const [swapOptions, setSwapOptions] = useState<MenuDishItem[]>([]);
+  const [swapGoal, setSwapGoal] = useState<SwapGoal>("cheaper");
+  const [swapOptions, setSwapOptions] = useState<CartSwapAlternative[]>([]);
   const [swapQuery, setSwapQuery] = useState("");
   const [swapLoading, setSwapLoading] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleQty(itemId: string, nextQty: number) {
@@ -70,24 +78,56 @@ export function CartDrawer({
     }
   }
 
-  async function openSwap(itemId: string) {
-    if (!cart || !cart.restaurant_id) return;
-    if (swapTarget === itemId) {
-      setSwapTarget(null);
-      setSwapQuery("");
-      return;
-    }
+  async function loadSwapGoal(itemId: string, goal: SwapGoal) {
     setSwapLoading(true);
-    setSwapQuery("");
+    setSwapGoal(goal);
     setError(null);
     try {
-      const menu = await api.getMenu(token, cart.restaurant_id);
-      setSwapOptions(menu.dishes.filter((d) => d.eligible));
+      const resp = await api.getCartSwapAlternatives(token, itemId, goal, 6);
+      setSwapOptions(resp.alternatives);
       setSwapTarget(itemId);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not load swap options.");
     } finally {
       setSwapLoading(false);
+    }
+  }
+
+  async function openSwap(itemId: string, goal: SwapGoal = "cheaper") {
+    if (!cart || !cart.restaurant_id) return;
+    if (swapTarget === itemId && goal === swapGoal) {
+      setSwapTarget(null);
+      setSwapQuery("");
+      return;
+    }
+    setSwapQuery("");
+    await loadSwapGoal(itemId, goal);
+  }
+
+  async function handleClearCart() {
+    if (!cart) return;
+    setClearing(true);
+    setError(null);
+    try {
+      const updated = await api.clearCart(token, cart.version);
+      onCartUpdated(updated);
+      setSwapTarget(null);
+      setConfirmClear(false);
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.code === "STALE_CART_VERSION" ||
+          err.code === "CART_VERSION_CONFLICT" ||
+          err.code === "VERSION_CONFLICT")
+      ) {
+        setError("Cart changed in another tab. Synced latest state.");
+        await onRefreshCart();
+        setConfirmClear(false);
+      } else {
+        setError(err instanceof ApiError ? err.message : "Could not clear cart.");
+      }
+    } finally {
+      setClearing(false);
     }
   }
 
@@ -139,7 +179,21 @@ export function CartDrawer({
             <h2 style={{ margin: 0, fontSize: "1.02rem" }}>Your cart</h2>
           </div>
           {cart && (
-            <span className="badge badge-neutral mono">v{cart.version}</span>
+            <div className="row" style={{ gap: "0.35rem" }}>
+              {cart.items.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm cart-clear-btn"
+                  disabled={busy || clearing}
+                  onClick={() => setConfirmClear(true)}
+                  aria-label="Clear cart"
+                >
+                  <IconTrash size={12} />
+                  Clear
+                </button>
+              )}
+              <span className="badge badge-neutral mono">v{cart.version}</span>
+            </div>
           )}
         </div>
 
@@ -258,7 +312,7 @@ export function CartDrawer({
                     <div className="swap-picker">
                       <div className="between" style={{ marginBottom: "0.35rem" }}>
                         <span className="muted" style={{ fontSize: "0.78rem", fontWeight: 600 }}>
-                          Safe alternatives
+                          Smart safe swaps
                         </span>
                         <button
                           type="button"
@@ -269,6 +323,24 @@ export function CartDrawer({
                         >
                           <IconX size={13} />
                         </button>
+                      </div>
+                      <div className="swap-goals" role="group" aria-label="Swap ranking goal">
+                        {(["cheaper", "milder", "faster"] as const).map((goal) => (
+                          <button
+                            key={goal}
+                            type="button"
+                            className={`swap-goal-pill${swapGoal === goal ? " active" : ""}`}
+                            aria-pressed={swapGoal === goal}
+                            disabled={swapLoading}
+                            onClick={() => void loadSwapGoal(item.id, goal)}
+                          >
+                            {goal === "cheaper"
+                              ? "Cheaper"
+                              : goal === "milder"
+                                ? "Milder"
+                                : "Faster"}
+                          </button>
+                        ))}
                       </div>
                       <div className="search-input-wrap" style={{ marginBottom: "0.4rem" }}>
                         <IconSearch size={13} className="search-input-icon" />
@@ -281,25 +353,39 @@ export function CartDrawer({
                         />
                       </div>
                       <div className="swap-list">
-                        {filteredSwapOptions.filter((d) => d.id !== item.dish_id).length === 0 ? (
+                        {filteredSwapOptions.length === 0 ? (
                           <span className="muted" style={{ fontSize: "0.78rem" }}>
                             No safe alternatives match.
                           </span>
                         ) : (
-                          filteredSwapOptions
-                            .filter((d) => d.id !== item.dish_id)
-                            .map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                className="btn btn-sm between swap-option"
-                                disabled={mutatingId === item.id}
-                                onClick={() => applySwap(item.id, opt.id)}
-                              >
+                          filteredSwapOptions.map((opt) => (
+                            <button
+                              key={opt.dish_id}
+                              type="button"
+                              className="btn btn-sm swap-option swap-option-rich"
+                              disabled={mutatingId === item.id}
+                              onClick={() => applySwap(item.id, opt.dish_id)}
+                            >
+                              <div className="between" style={{ width: "100%", gap: "0.4rem" }}>
                                 <span className="swap-option-name">{opt.name}</span>
-                                <span className="tabular">{formatINR(opt.price)}</span>
-                              </button>
-                            ))
+                                <span className="tabular swap-option-price">
+                                  {formatINR(opt.price)}
+                                </span>
+                              </div>
+                              <div className="swap-option-meta">
+                                <span>{opt.reason}</span>
+                                <span>· {formatSpice(opt.spice_level)}</span>
+                                {opt.price_delta < 0 && (
+                                  <span className="swap-save-pill tabular">
+                                    −{formatINR(-opt.price_delta)}
+                                  </span>
+                                )}
+                                {overBudget && opt.fits_budget && (
+                                  <span className="swap-fit-pill">Fits cap</span>
+                                )}
+                              </div>
+                            </button>
+                          ))
                         )}
                       </div>
                     </div>
@@ -320,16 +406,32 @@ export function CartDrawer({
                     <strong>{formatINR(overBudgetDelta)}</strong> over your{" "}
                     <strong>{formatINR(budgetLimit)}</strong> budget cap.
                   </span>
-                  {onEditProfile && (
+                  <div className="row" style={{ gap: "0.4rem", flexWrap: "wrap" }}>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
-                      style={{ paddingLeft: 0, color: "var(--danger)" }}
-                      onClick={onEditProfile}
+                      className="btn btn-sm"
+                      disabled={swapLoading}
+                      onClick={() => {
+                        const priciest = [...cart.items].sort(
+                          (a, b) => b.line_total - a.line_total,
+                        )[0];
+                        if (priciest) void openSwap(priciest.id, "cheaper");
+                      }}
                     >
-                      Adjust budget cap
+                      <IconRepeat size={13} />
+                      Find cheaper swap
                     </button>
-                  )}
+                    {onEditProfile && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ paddingLeft: "0.3rem", color: "var(--danger)" }}
+                        onClick={onEditProfile}
+                      >
+                        Adjust budget cap
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -366,6 +468,18 @@ export function CartDrawer({
           Sync latest cart
         </button>
       </div>
+
+      {confirmClear && (
+        <ConfirmDialog
+          title="Clear your cart?"
+          description="This removes all items from your cart. You can keep browsing or ask Genie for fresh picks."
+          confirmLabel="Clear cart"
+          danger
+          busy={clearing}
+          onConfirm={handleClearCart}
+          onCancel={() => setConfirmClear(false)}
+        />
+      )}
     </aside>
   );
 }

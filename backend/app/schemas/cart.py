@@ -77,3 +77,36 @@ class UpdateCartConstraintsRequest(BaseModel):
     budget_strict: bool | None = None
     approve_budget_increase: bool = False
     expected_version: int | None = Field(default=None, ge=1)
+
+
+class CartSwapAlternative(BaseModel):
+    dish_id: str
+    name: str
+    veg_type: str
+    jain_friendly: bool
+    spice_level: int
+    price: int | float
+    prep_minutes: int
+    eta_minutes: int | None = None
+    allergens: list[str]
+    price_delta: int | float
+    spice_delta: int
+    eta_delta: int
+    projected_subtotal: int | float
+    fits_budget: bool
+    reason: str
+
+
+class CartSwapAlternativesResponse(BaseModel):
+    item_id: str
+    current_dish_id: str
+    current_name: str
+    current_price: int | float
+    current_spice_level: int
+    current_prep_minutes: int
+    restaurant_id: str
+    restaurant_name: str
+    goal: str
+    authorized_budget: int | float | None = None
+    current_subtotal: int | float
+    alternatives: list[CartSwapAlternative] = Field(default_factory=list)

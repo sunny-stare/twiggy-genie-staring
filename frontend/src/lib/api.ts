@@ -25,12 +25,19 @@ import { parseSseChunk } from "./events";
 export class ApiError extends Error {
   status: number;
   code: string | null;
+  detail: Record<string, unknown> | null;
 
-  constructor(status: number, message: string, code: string | null = null) {
+  constructor(
+    status: number,
+    message: string,
+    code: string | null = null,
+    detail: Record<string, unknown> | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -44,6 +51,7 @@ function extractError(status: number, payload: unknown): ApiError {
         status,
         typeof d.message === "string" ? d.message : `Request failed (${status})`,
         typeof d.code === "string" ? d.code : null,
+        d,
       );
     }
     if (typeof detail === "string") {
@@ -185,6 +193,24 @@ export const api = {
     return request<CartResponse>(`/api/cart/items/${encodeURIComponent(itemId)}${qs}`, token, {
       method: "DELETE",
     });
+  },
+  clearCart(token: string, expectedVersion?: number): Promise<CartResponse> {
+    const qs = expectedVersion !== undefined ? `?expected_version=${expectedVersion}` : "";
+    return request<CartResponse>(`/api/cart${qs}`, token, {
+      method: "DELETE",
+    });
+  },
+  getCartSwapAlternatives(
+    token: string,
+    itemId: string,
+    goal: "cheaper" | "milder" | "faster" = "cheaper",
+    limit = 5,
+  ): Promise<import("../types/api").CartSwapAlternativesResponse> {
+    const qs = new URLSearchParams({ goal, limit: String(limit) });
+    return request<import("../types/api").CartSwapAlternativesResponse>(
+      `/api/cart/items/${encodeURIComponent(itemId)}/alternatives?${qs.toString()}`,
+      token,
+    );
   },
   swapCartItem(
     token: string,

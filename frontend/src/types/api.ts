@@ -332,6 +332,41 @@ export interface CartResponse {
   warnings: string[];
 }
 
+export type SwapGoal = "cheaper" | "milder" | "faster";
+
+export interface CartSwapAlternative {
+  dish_id: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  price: number;
+  prep_minutes: number;
+  eta_minutes: number | null;
+  allergens: string[];
+  price_delta: number;
+  spice_delta: number;
+  eta_delta: number;
+  projected_subtotal: number;
+  fits_budget: boolean;
+  reason: string;
+}
+
+export interface CartSwapAlternativesResponse {
+  item_id: string;
+  current_dish_id: string;
+  current_name: string;
+  current_price: number;
+  current_spice_level: number;
+  current_prep_minutes: number;
+  restaurant_id: string;
+  restaurant_name: string;
+  goal: SwapGoal;
+  authorized_budget: number | null;
+  current_subtotal: number;
+  alternatives: CartSwapAlternative[];
+}
+
 export interface PreviewItemSnapshot {
   dish_id: string;
   name: string;
