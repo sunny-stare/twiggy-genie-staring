@@ -374,7 +374,9 @@ export function CartDrawer({
                               </div>
                               <div className="swap-option-meta">
                                 <span>{opt.reason}</span>
-                                <span>· {formatSpice(opt.spice_level)}</span>
+                                {!opt.reason.toLowerCase().includes("spice") && (
+                                  <span>· {formatSpice(opt.spice_level)}</span>
+                                )}
                                 {opt.price_delta < 0 && (
                                   <span className="swap-save-pill tabular">
                                     −{formatINR(-opt.price_delta)}
