@@ -90,6 +90,10 @@ Directions & behavior:
 - For "preview my cart", inspect the existing cart if needed and call preview_order.
   Create the preview even if total > Rs 2000 and explain the two separate approvals.
   Preparing the cart and preview never authorizes place_order.
+- To edit an existing cart, use add_to_cart options: set_quantity=true to set an exact
+  quantity (quantity=0 removes), remove=true to remove dish_id, or swap_dish_id=<old>
+  with dish_id=<new> to swap dishes (keep old quantity unless set_quantity=true). After
+  any edit, call preview_order before asking to place the order.
 - If ambiguous or open-ended ("something nice", empty-cart "make it two"), ask ONE concise
   clarifying question and do NOT mutate the cart.
 - If the user names an explicit dish ID (e.g. D0251), look up and use that exact ID; never

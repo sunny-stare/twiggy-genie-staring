@@ -505,3 +505,90 @@ def test_mcp_invalid_field_uses_contract_error_code(
     assert err is True
     assert rejected["code"] == "VALIDATION_ERROR"
     assert field in rejected["message"]
+
+
+def test_mcp_add_to_cart_set_quantity_swap_and_remove(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_mcp_fixture(db_session)
+    db_session.add(
+        Dish(
+            id="D703",
+            restaurant_id="R700",
+            name="Ragi Idli",
+            veg_type="veg",
+            jain_friendly=True,
+            spice_level=1,
+            price_paise=20000,
+            prep_minutes=10,
+            rating=4.4,
+            allergens_known=True,
+        )
+    )
+    db_session.commit()
+    token = _signup(client, email="mcp-edit@example.com", allergens=["peanut"])
+
+    # Add 2 x D700 (₹700)
+    err, cart = _call_tool(client, token, "add_to_cart", {"dish_id": "D700", "quantity": 2})
+    assert err is False
+    assert cart["item_count"] == 2 and cart["subtotal"] == 700
+
+    # Set exact quantity to 3 (not increment to 5!)
+    err, cart = _call_tool(
+        client, token, "add_to_cart", {"dish_id": "D700", "quantity": 3, "set_quantity": True}
+    )
+    assert err is False
+    assert cart["item_count"] == 3 and cart["subtotal"] == 1050
+
+    # Swap D700 -> allergen dish D701 must fail and preserve cart
+    err, bad_swap = _call_tool(
+        client, token, "add_to_cart", {"dish_id": "D701", "swap_dish_id": "D700"}
+    )
+    assert err is True
+    assert bad_swap["code"] == "ALLERGEN_CONFLICT"
+
+    # Swap D700 -> D703 keeping quantity=3 (₹600)
+    err, cart = _call_tool(
+        client, token, "add_to_cart", {"dish_id": "D703", "swap_dish_id": "D700"}
+    )
+    assert err is False
+    assert len(cart["items"]) == 1
+    assert cart["items"][0]["dish_id"] == "D703"
+    assert cart["items"][0]["quantity"] == 3
+    assert cart["subtotal"] == 600
+
+    # Swap D703 -> D700 and explicitly override quantity=1 via set_quantity=True
+    err, cart = _call_tool(
+        client,
+        token,
+        "add_to_cart",
+        {"dish_id": "D700", "swap_dish_id": "D703", "quantity": 1, "set_quantity": True},
+    )
+    assert err is False
+    assert cart["items"][0]["dish_id"] == "D700"
+    assert cart["items"][0]["quantity"] == 1
+    assert cart["subtotal"] == 350
+
+    # Invalid combo: remove=True + swap_dish_id
+    err, bad_combo = _call_tool(
+        client,
+        token,
+        "add_to_cart",
+        {"dish_id": "D700", "remove": True, "swap_dish_id": "D703"},
+    )
+    assert err is True
+    assert bad_combo["code"] == "VALIDATION_ERROR"
+
+    # Remove via remove=True empties cart and clears restaurant_id
+    err, cart = _call_tool(client, token, "add_to_cart", {"dish_id": "D700", "remove": True})
+    assert err is False
+    assert cart["items"] == [] and cart["restaurant_id"] is None
+
+    # Remove via set_quantity=True, quantity=0 also works
+    err, cart = _call_tool(client, token, "add_to_cart", {"dish_id": "D703", "quantity": 2})
+    assert err is False
+    err, cart = _call_tool(
+        client, token, "add_to_cart", {"dish_id": "D703", "quantity": 0, "set_quantity": True}
+    )
+    assert err is False
+    assert cart["items"] == [] and cart["restaurant_id"] is None

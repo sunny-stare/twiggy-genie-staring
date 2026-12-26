@@ -359,16 +359,14 @@ def get_cart(db: Session, user: User) -> CartResponse:
     return _build_cart_response(db, user, cart)
 
 
-def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
-    """Add dish to cart with independent write-time policy, restaurant, and budget checks."""
-    profile = identity_svc.get_profile(db, user)
-    cart = _load_or_create_cart(db, user.id, for_update=True)
-    loaded_version = cart.version
-    _check_expected_version(cart, req.expected_version)
-
-    eff_diet, eff_allergens, eff_budget_paise, eff_strict = _effective_constraints(cart, profile)
-
-    # Reject diet relaxation via request; allow tightening and persist
+def _apply_tightening_overrides(
+    eff_diet: DietType,
+    eff_allergens: list[str],
+    eff_budget_paise: int | None,
+    eff_strict: bool,
+    req: AddCartItemRequest,
+) -> tuple[DietType, list[str], int | None, bool, bool]:
+    """Apply diet/allergen/budget tightening from AddCartItemRequest; reject relaxations."""
     if req.extra_diet is not None:
         tightened, diet_conflict = resolve_effective_diet(eff_diet, req.extra_diet)
         if tightened is None:
@@ -378,14 +376,14 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
             )
         eff_diet = tightened
 
-    # Union extra allergens (cannot drop profile/active allergens)
     if req.extra_allergens:
         eff_allergens = normalize_allergens([*eff_allergens, *req.extra_allergens])
 
-    # Budget tightening check (cannot raise budget via add_item)
     new_budget_paise = eff_budget_paise
     new_budget_strict = eff_strict
+    budget_changed = False
     if req.max_budget is not None or req.max_budget_lt is not None:
+        budget_changed = True
         if req.max_budget is not None and req.max_budget_lt is not None:
             req_paise = min(req.max_budget * 100, req.max_budget_lt * 100)
             req_strict = req.max_budget_lt * 100 <= req.max_budget * 100
@@ -417,6 +415,141 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
                 )
         new_budget_paise = req_paise
         new_budget_strict = req_strict
+
+    return eff_diet, eff_allergens, new_budget_paise, new_budget_strict, budget_changed
+
+
+def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
+    """Add, set quantity, remove, or swap a dish in cart with independent write-time checks."""
+    profile = identity_svc.get_profile(db, user)
+    cart = _load_or_create_cart(db, user.id, for_update=True)
+    loaded_version = cart.version
+    _check_expected_version(cart, req.expected_version)
+
+    # Remove mode (explicit remove=True or set_quantity=True with quantity=0)
+    if req.remove or (req.set_quantity and req.quantity == 0):
+        target_id = req.dish_id.strip()
+        target = next((i for i in cart.items if i.dish_id == target_id), None)
+        if target is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "NOT_FOUND", "message": f"Dish {target_id} is not in the cart"},
+            )
+        return remove_item(db, user, target.id, expected_version=req.expected_version)
+
+    eff_diet, eff_allergens, eff_budget_paise, eff_strict = _effective_constraints(cart, profile)
+    eff_diet, eff_allergens, new_budget_paise, new_budget_strict, budget_changed = (
+        _apply_tightening_overrides(eff_diet, eff_allergens, eff_budget_paise, eff_strict, req)
+    )
+
+    # Swap mode: replace existing cart item matching swap_dish_id with dish_id
+    if req.swap_dish_id is not None:
+        old_dish_id = req.swap_dish_id.strip()
+        swap_target = next((i for i in cart.items if i.dish_id == old_dish_id), None)
+        if swap_target is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "NOT_FOUND",
+                    "message": f"Dish {old_dish_id} is not in the cart to swap",
+                },
+            )
+        new_dish, new_rest = _load_dish_with_restaurant(db, req.dish_id)
+        _require_eligible_dish(
+            new_dish, new_rest, city=profile.city, diet=eff_diet, allergens=eff_allergens
+        )
+        if (
+            cart.restaurant_id is not None
+            and new_rest.id != cart.restaurant_id
+            and not req.replace_restaurant
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "VALIDATION_ERROR",
+                    "message": (
+                        f"Swap dish {new_dish.id} belongs to restaurant {new_rest.id}, "
+                        f"expected cart restaurant {cart.restaurant_id}"
+                    ),
+                    "restaurant_conflict": True,
+                    "existing_restaurant_id": cart.restaurant_id,
+                    "requested_restaurant_id": new_rest.id,
+                },
+            )
+        new_qty = req.quantity if req.set_quantity else swap_target.quantity
+        other_items = (
+            []
+            if (cart.restaurant_id is not None and new_rest.id != cart.restaurant_id)
+            else [i for i in cart.items if i.id != swap_target.id]
+        )
+        merge_target = next((i for i in other_items if i.dish_id == new_dish.id), None)
+        dishes_map = _load_dishes_map(db, [i.dish_id for i in other_items])
+        projected_subtotal = new_dish.price_paise * new_qty
+        for item in other_items:
+            retained_dish = dishes_map.get(item.dish_id)
+            if retained_dish is None or retained_dish.restaurant is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "code": "VALIDATION_ERROR",
+                        "message": f"Dish {item.dish_id} is no longer available",
+                    },
+                )
+            _require_eligible_dish(
+                retained_dish,
+                retained_dish.restaurant,
+                city=profile.city,
+                diet=eff_diet,
+                allergens=eff_allergens,
+            )
+            projected_subtotal += retained_dish.price_paise * item.quantity
+        if not _is_within_budget(projected_subtotal, new_budget_paise, strict=new_budget_strict):
+            assert new_budget_paise is not None
+            _raise_budget_exceeded(projected_subtotal, new_budget_paise, strict=new_budget_strict)
+
+        now = _utcnow()
+        if cart.restaurant_id is not None and new_rest.id != cart.restaurant_id:
+            for old_item in list(cart.items):
+                db.delete(old_item)
+            db.flush()
+            db.add(
+                CartItem(
+                    id=f"ci_{uuid.uuid4().hex[:16]}",
+                    cart_id=cart.id,
+                    dish_id=new_dish.id,
+                    quantity=new_qty,
+                    unit_price_paise=new_dish.price_paise,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        elif merge_target is not None:
+            merge_target.quantity += new_qty
+            merge_target.unit_price_paise = new_dish.price_paise
+            merge_target.updated_at = now
+            db.delete(swap_target)
+        else:
+            swap_target.dish_id = new_dish.id
+            swap_target.quantity = new_qty
+            swap_target.unit_price_paise = new_dish.price_paise
+            swap_target.updated_at = now
+
+        _atomic_bump_version(
+            db,
+            cart.id,
+            loaded_version,
+            restaurant_id=new_rest.id,
+            active_diet=eff_diet if req.extra_diet is not None else ...,
+            active_allergens_json=(
+                json.dumps(eff_allergens) if req.extra_allergens else ...
+            ),
+            active_budget_paise=new_budget_paise if budget_changed else ...,
+            active_budget_strict=new_budget_strict if budget_changed else ...,
+        )
+        db.commit()
+        db.expire_all()
+        refreshed = _load_or_create_cart(db, user.id)
+        return _build_cart_response(db, user, refreshed)
 
     dish, restaurant = _load_dish_with_restaurant(db, req.dish_id)
 
@@ -456,7 +589,8 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
     projected_subtotal = dish.price_paise * req.quantity
     for item in existing_items:
         if item.dish_id == dish.id:
-            projected_subtotal += dish.price_paise * item.quantity
+            if not req.set_quantity:
+                projected_subtotal += dish.price_paise * item.quantity
             continue
         retained_dish = dishes_map.get(item.dish_id)
         if retained_dish is None or retained_dish.restaurant is None:
@@ -488,7 +622,9 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
         db.flush()
 
     if existing_item is not None:
-        existing_item.quantity += req.quantity
+        existing_item.quantity = req.quantity if req.set_quantity else (
+            existing_item.quantity + req.quantity
+        )
         existing_item.unit_price_paise = dish.price_paise
         existing_item.updated_at = now
     else:
@@ -513,16 +649,8 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
         active_allergens_json=(
             json.dumps(eff_allergens) if req.extra_allergens else ...
         ),
-        active_budget_paise=(
-            new_budget_paise
-            if (req.max_budget is not None or req.max_budget_lt is not None)
-            else ...
-        ),
-        active_budget_strict=(
-            new_budget_strict
-            if (req.max_budget is not None or req.max_budget_lt is not None)
-            else ...
-        ),
+        active_budget_paise=new_budget_paise if budget_changed else ...,
+        active_budget_strict=new_budget_strict if budget_changed else ...,
     )
     db.commit()
     db.expire_all()
