@@ -363,8 +363,19 @@ def add_group_item(
             detail={"code": "RESTAURANT_NOT_FOUND", "message": "Restaurant not found."},
         )
 
-    # Validate strictly against THIS MEMBER's own diet & allergens (privacy-preserving!)
+    # Validate strictly against THIS MEMBER's own city, diet & allergens (privacy-preserving!)
     profile = identity_svc.get_profile(db, user)
+    if profile.city.strip().lower() != group.city.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CITY_MISMATCH",
+                "message": (
+                    f"This group order is in {group.city}. "
+                    f"Your profile city is {profile.city}."
+                ),
+            },
+        )
     decision = evaluate_dish_eligibility(
         dish,
         rest,
@@ -427,6 +438,171 @@ def add_group_item(
     db.commit()
     loaded = _load_group_for_member(db, user, group.id)
     return _serialize_group(loaded, user)
+
+
+def set_group_item_quantity(
+    db: Session,
+    user: User,
+    group_id: str,
+    dish_id: str,
+    quantity: int,
+) -> GroupOrderView:
+    """Set exact quantity (0 removes) for THIS member's dish in an open same-city group."""
+    if quantity < 0 or quantity > 20:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "VALIDATION_ERROR", "message": "quantity must be between 0 and 20."},
+        )
+    group = _load_group_for_member(db, user, group_id)
+    _assert_open_and_unexpired(group)
+    member = next((m for m in group.members if m.user_id == user.id), None)
+    if member is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Not a member of this group order."},
+        )
+
+    clean_dish_id = dish_id.strip()
+    existing_item = next(
+        (it for it in group.items if it.user_id == user.id and it.dish_id == clean_dish_id),
+        None,
+    )
+    if quantity == 0:
+        if existing_item is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "NOT_FOUND",
+                    "message": f"You do not have dish {clean_dish_id} in this group order.",
+                },
+            )
+        return remove_group_item(db, user, group.id, existing_item.id)
+
+    profile = identity_svc.get_profile(db, user)
+    if profile.city.strip().lower() != group.city.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CITY_MISMATCH",
+                "message": (
+                    f"This group order is in {group.city}. "
+                    f"Your profile city is {profile.city}."
+                ),
+            },
+        )
+    dish = db.scalar(
+        select(Dish).options(selectinload(Dish.allergens)).where(Dish.id == clean_dish_id)
+    )
+    if dish is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "DISH_NOT_FOUND", "message": f"Dish {clean_dish_id} not found."},
+        )
+    rest = db.get(Restaurant, dish.restaurant_id)
+    if rest is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "RESTAURANT_NOT_FOUND", "message": "Restaurant not found."},
+        )
+    decision = evaluate_dish_eligibility(
+        dish,
+        rest,
+        user_city=group.city,
+        user_diet=profile.diet,
+        user_allergens=profile.allergens,
+    )
+    if not decision.eligible:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": decision.error_code or "INELIGIBLE_DISH",
+                "message": decision.reason or "Dish violates your active dietary/allergen policy.",
+            },
+        )
+    if group.restaurant_id is not None and group.restaurant_id != rest.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "RESTAURANT_CONFLICT",
+                "message": (
+                    f"Group order is locked to {group.restaurant_name}. "
+                    "Add items from the same restaurant."
+                ),
+            },
+        )
+    if group.restaurant_id is None:
+        group.restaurant_id = rest.id
+        group.restaurant_name = rest.name
+
+    if existing_item is not None:
+        existing_item.quantity = quantity
+        existing_item.unit_price_paise = dish.price_paise
+        existing_item.line_total_paise = quantity * dish.price_paise
+    else:
+        db.add(
+            GroupOrderItem(
+                id=_new_id("gi"),
+                group_id=group.id,
+                member_id=member.id,
+                user_id=user.id,
+                dish_id=dish.id,
+                dish_name=dish.name,
+                quantity=quantity,
+                unit_price_paise=dish.price_paise,
+                line_total_paise=dish.price_paise * quantity,
+                created_at=_utcnow(),
+            )
+        )
+    group.version += 1
+    group.updated_at = _utcnow()
+    db.commit()
+    loaded = _load_group_for_member(db, user, group.id)
+    return _serialize_group(loaded, user)
+
+
+def get_active_group_summaries_for_agent(db: Session, user: User) -> list[dict[str, Any]]:
+    """Return privacy-safe summaries of the user's open, unexpired groups (host or member)."""
+    member_group_ids = list(
+        db.scalars(
+            select(GroupOrderMember.group_id).where(GroupOrderMember.user_id == user.id)
+        ).all()
+    )
+    if not member_group_ids:
+        return []
+    now = _utcnow()
+    groups = list(
+        db.scalars(
+            select(GroupOrder)
+            .options(selectinload(GroupOrder.members), selectinload(GroupOrder.items))
+            .where(GroupOrder.id.in_(member_group_ids), GroupOrder.status == "OPEN")
+            .order_by(GroupOrder.created_at.desc())
+            .limit(10)
+        ).all()
+    )
+    out: list[dict[str, Any]] = []
+    for g in groups:
+        if _as_utc(g.expires_at) <= now:
+            continue
+        out.append(
+            {
+                "id": g.id,
+                "title": g.title,
+                "city": g.city,
+                "restaurant_id": g.restaurant_id,
+                "restaurant_name": g.restaurant_name,
+                "is_host": g.host_user_id == user.id,
+                "my_items": [
+                    {
+                        "dish_id": it.dish_id,
+                        "dish_name": it.dish_name,
+                        "quantity": it.quantity,
+                    }
+                    for it in g.items
+                    if it.user_id == user.id
+                ],
+            }
+        )
+    return out
 
 
 def remove_group_item(

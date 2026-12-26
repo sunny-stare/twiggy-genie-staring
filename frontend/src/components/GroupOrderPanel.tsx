@@ -143,17 +143,59 @@ export function GroupOrderPanel({
   async function handleSearchDishes(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    const needle = dishQuery.trim().toLowerCase();
+    const lockedRest = selected?.restaurant_id;
     try {
+      if (lockedRest) {
+        const menu = await api.getMenu(token, lockedRest);
+        const matching = menu.dishes
+          .filter((d) => d.eligible && (!needle || d.name.toLowerCase().includes(needle)))
+          .map((d) => ({
+            id: d.id,
+            restaurant_id: d.restaurant_id,
+            name: d.name,
+            veg_type: d.veg_type,
+            jain_friendly: d.jain_friendly,
+            spice_level: d.spice_level,
+            price: d.price,
+            prep_minutes: d.prep_minutes,
+            eta_minutes: d.eta_minutes ?? d.prep_minutes,
+            rating: d.rating,
+            allergens: d.allergens,
+            allergens_known: d.allergens_known,
+            eligible: d.eligible,
+            metadata_warning: d.metadata_warning,
+          }));
+        setSearchResults(
+          matching.length > 0
+            ? [
+                {
+                  id: menu.restaurant.id,
+                  name: menu.restaurant.name,
+                  city: menu.restaurant.city,
+                  cuisine: menu.restaurant.cuisine,
+                  rating: menu.restaurant.rating,
+                  open_hours: menu.restaurant.open_hours,
+                  is_open: menu.restaurant.is_open,
+                  price_band: menu.restaurant.price_band,
+                  distance_km: menu.restaurant.distance_km ?? 0,
+                  travel_minutes: menu.restaurant.travel_minutes ?? 0,
+                  min_eta_minutes: Math.min(...matching.map((m) => m.eta_minutes)),
+                  is_eta_estimated: menu.restaurant.is_eta_estimated,
+                  score: menu.restaurant.rating * 20,
+                  matching_dishes: matching,
+                },
+              ]
+            : [],
+        );
+        return;
+      }
       const res = await api.searchRestaurants(token, {
         city: profile.city,
         query: dishQuery.trim() || undefined,
         limit: 8,
       });
-      const lockedRest = selected?.restaurant_id;
-      const filtered = lockedRest
-        ? res.restaurants.filter((r) => r.id === lockedRest)
-        : res.restaurants;
-      setSearchResults(filtered);
+      setSearchResults(res.restaurants);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not search dishes.");
     }

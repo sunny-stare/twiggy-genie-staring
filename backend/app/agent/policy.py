@@ -20,10 +20,24 @@ AgentState = Literal[
 # or HIGH_VALUE_PENDING). In M3.3, an explicit user consent event further gates it.
 ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
     "IDLE": frozenset(
-        {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
+        {
+            "search_restaurants",
+            "get_menu",
+            "view_cart",
+            "add_to_cart",
+            "track_order",
+            "manage_group_order",
+        }
     ),
     "BROWSING": frozenset(
-        {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
+        {
+            "search_restaurants",
+            "get_menu",
+            "view_cart",
+            "add_to_cart",
+            "track_order",
+            "manage_group_order",
+        }
     ),
     "CART_ACTIVE": frozenset(
         {
@@ -33,6 +47,7 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "add_to_cart",
             "preview_order",
             "track_order",
+            "manage_group_order",
         }
     ),
     "PREVIEW_PENDING": frozenset(
@@ -44,6 +59,7 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "preview_order",
             "place_order",
             "track_order",
+            "manage_group_order",
         }
     ),
     "HIGH_VALUE_PENDING": frozenset(
@@ -57,10 +73,18 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "add_to_cart",
             "track_order",
             "cancel_order",
+            "manage_group_order",
         }
     ),
     "CANCELLED": frozenset(
-        {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
+        {
+            "search_restaurants",
+            "get_menu",
+            "view_cart",
+            "add_to_cart",
+            "track_order",
+            "manage_group_order",
+        }
     ),
 }
 
@@ -113,6 +137,10 @@ _TOOL_PARAM_SPECS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     ),
     "track_order": (frozenset(), frozenset({"order_id"})),
     "cancel_order": (frozenset({"order_id"}), frozenset({"order_id", "reason"})),
+    "manage_group_order": (
+        frozenset({"action"}),
+        frozenset({"action", "group_id", "group_title", "dish_id", "quantity"}),
+    ),
 }
 
 # Keys stripped from tool responses before sending back to LLM or storing in tool traces.
@@ -184,6 +212,20 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
                 return False, "quantity must be >= 1 when swapping an item"
             if qty == 0 and not (is_remove or is_set):
                 return False, "quantity must be >= 1 unless remove=true or set_quantity=true"
+    if tool_name == "manage_group_order":
+        action = str(arguments.get("action", "")).strip()
+        if action not in {"list", "add", "set_quantity", "remove"}:
+            return False, "action must be one of: list, add, set_quantity, remove"
+        if action in {"add", "set_quantity", "remove"}:
+            did = arguments.get("dish_id")
+            if not isinstance(did, str) or not did.strip():
+                return False, f"dish_id is required for manage_group_order action '{action}'"
+        if "quantity" in arguments:
+            qty = arguments["quantity"]
+            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0 or qty > 20:
+                return False, "quantity must be an integer between 0 and 20"
+            if action == "add" and qty == 0:
+                return False, "quantity must be >= 1 for action 'add'"
     return True, None
 
 
