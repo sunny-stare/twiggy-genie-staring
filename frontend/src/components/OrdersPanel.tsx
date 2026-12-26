@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useOrderEventStream, type OrderStreamState } from "../hooks/useOrderEventStream";
 import { api, ApiError } from "../lib/api";
 import {
@@ -6,11 +6,16 @@ import {
   ORDER_STEPS,
   reconcileOrderSnapshot,
   statusLabel,
+  TERMINAL_ORDER_STATUSES,
 } from "../lib/events";
+import { humanizeAllergen, humanizeDiet } from "../lib/format";
 import type { OrderResponse } from "../types/api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
+  IconCheck,
+  IconClock,
   IconCompass,
+  IconCopy,
   IconReceipt,
   IconRefresh,
   IconRepeat,
@@ -27,8 +32,43 @@ interface OrdersPanelProps {
   onReorderDish: (dishId: string, quantity: number) => Promise<void>;
   onGoToGenie: () => void;
   onGoToMenu: () => void;
+  onFindFaster?: (prompt: string) => void;
   streamState?: OrderStreamState;
   onRegisterStreamAbort?: (abortFn: ((graceful?: boolean) => void) | null) => void;
+}
+
+function formatReceiptText(order: OrderResponse): string {
+  const lines = [
+    `Twiggy Genie Receipt — ${order.id}`,
+    `Restaurant: ${order.restaurant_name}`,
+    `Status: ${statusLabel(order.status)} (v${order.version})`,
+    `Placed: ${new Date(order.placed_at).toLocaleString()}`,
+    `Policy: ${humanizeDiet(order.effective_diet)} | Excluded allergens: ${
+      order.effective_allergens.length > 0
+        ? order.effective_allergens.map(humanizeAllergen).join(", ")
+        : "none"
+    }`,
+    "",
+    "Items:",
+    ...order.items.map(
+      (i) => `  - ${i.quantity}x ${i.dish_name}: ${formatINR(i.line_total)}`,
+    ),
+    "",
+    `Total: ${formatINR(order.total)}`,
+    `Estimated ETA: ~${order.eta_minutes} min`,
+  ];
+  return lines.join("\n");
+}
+
+function formatEtaCountdown(order: OrderResponse, nowMs: number): string | null {
+  if (TERMINAL_ORDER_STATUSES.has(order.status)) return null;
+  const placedMs = new Date(order.placed_at).getTime();
+  if (!Number.isFinite(placedMs)) return null;
+  const targetMs = placedMs + order.eta_minutes * 60_000;
+  const remainingSec = Math.round((targetMs - nowMs) / 1000);
+  if (remainingSec <= 60) return "Arriving shortly";
+  const mins = Math.ceil(remainingSec / 60);
+  return `~${mins} min remaining`;
 }
 
 export function OrdersPanel({
@@ -41,17 +81,27 @@ export function OrdersPanel({
   onReorderDish,
   onGoToGenie,
   onGoToMenu,
+  onFindFaster,
   streamState: externalStreamState,
   onRegisterStreamAbort,
 }: OrdersPanelProps) {
   const [cancelling, setCancelling] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [cancelThenFindFaster, setCancelThenFindFaster] = useState(false);
+  const [copiedReceipt, setCopiedReceipt] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [reordering, setReordering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
   const selectedOrder =
     orders.find((o) => o.id === selectedOrderId) ?? orders[0] ?? null;
+
+  useEffect(() => {
+    if (!selectedOrder || TERMINAL_ORDER_STATUSES.has(selectedOrder.status)) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [selectedOrder]);
 
   const localStreamState = useOrderEventStream({
     token,
@@ -64,19 +114,46 @@ export function OrdersPanel({
 
   async function handleCancelConfirm() {
     if (!selectedOrder) return;
+    const handoff = cancelThenFindFaster;
+    const prevRest = selectedOrder.restaurant_name;
+    const targetEta = Math.max(15, selectedOrder.eta_minutes - 5);
     setCancelling(true);
     setError(null);
     setInfo(null);
     try {
-      const updated = await api.cancelOrder(token, selectedOrder.id, "Cancelled by user");
+      const updated = await api.cancelOrder(
+        token,
+        selectedOrder.id,
+        handoff ? "Cancelled to find faster alternative" : "Cancelled by user",
+      );
       onOrderUpdated(reconcileOrderSnapshot(selectedOrder, updated));
       setShowCancelConfirm(false);
+      setCancelThenFindFaster(false);
+      if (handoff && onFindFaster) {
+        onFindFaster(
+          `Find a faster safe alternative to ${prevRest} delivered in under ${targetEta} min.`,
+        );
+      }
     } catch (err) {
       setShowCancelConfirm(false);
+      setCancelThenFindFaster(false);
       setError(err instanceof ApiError ? err.message : "Could not cancel order.");
       await onRefreshOrders();
     } finally {
       setCancelling(false);
+    }
+  }
+
+  async function handleCopyReceipt() {
+    if (!selectedOrder) return;
+    const text = formatReceiptText(selectedOrder);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedReceipt(true);
+      setInfo("Receipt summary copied to clipboard.");
+      window.setTimeout(() => setCopiedReceipt(false), 2000);
+    } catch {
+      setInfo(text);
     }
   }
 
@@ -175,6 +252,12 @@ export function OrdersPanel({
               <div className="muted mono truncate-line">
                 {selectedOrder.id} · v{selectedOrder.version}
               </div>
+              {formatEtaCountdown(selectedOrder, nowMs) && (
+                <div className="eta-countdown tabular">
+                  <IconClock size={13} />
+                  <span>{formatEtaCountdown(selectedOrder, nowMs)}</span>
+                </div>
+              )}
             </div>
             <span
               className={`stream-pill ${streamState}`}
@@ -241,16 +324,35 @@ export function OrdersPanel({
             </div>
           </div>
 
-          <div className="row">
+          <div className="row" style={{ flexWrap: "wrap", gap: "0.4rem" }}>
             {selectedOrder.can_cancel && (
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                disabled={cancelling}
-                onClick={() => setShowCancelConfirm(true)}
-              >
-                {cancelling ? "Cancelling…" : "Cancel order"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={cancelling}
+                  onClick={() => {
+                    setCancelThenFindFaster(false);
+                    setShowCancelConfirm(true);
+                  }}
+                >
+                  {cancelling ? "Cancelling…" : "Cancel order"}
+                </button>
+                {onFindFaster && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={cancelling}
+                    onClick={() => {
+                      setCancelThenFindFaster(true);
+                      setShowCancelConfirm(true);
+                    }}
+                  >
+                    <IconSparkles size={13} />
+                    Cancel &amp; find faster
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"
@@ -260,6 +362,22 @@ export function OrdersPanel({
             >
               <IconRepeat size={14} />
               {reordering ? "Checking policy…" : "Reorder (policy checked)"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => void handleCopyReceipt()}
+            >
+              {copiedReceipt ? <IconCheck size={13} /> : <IconCopy size={13} />}
+              {copiedReceipt ? "Copied" : "Copy receipt"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => window.print()}
+            >
+              <IconReceipt size={13} />
+              Print receipt
             </button>
           </div>
 

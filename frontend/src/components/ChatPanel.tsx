@@ -34,6 +34,7 @@ import type {
 } from "../types/api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DaypartPoster } from "./DaypartPoster";
+import { SafetyShield } from "./SafetyShield";
 import {
   IconCheck,
   IconClock,
@@ -684,6 +685,12 @@ export function ChatPanel({
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {orderAnnouncement}
       </span>
+
+      <SafetyShield
+        profile={profile}
+        session={session}
+        toolRuns={session?.tool_runs ?? displayToolRuns}
+      />
 
       <div ref={messagesBoxRef} className="chat-messages">
         {visibleMessages.length === 0 && !pendingUserText && (

@@ -1950,3 +1950,137 @@ describe("Batch B: Chat history switcher, Favorites & Complete Meal Combo builde
     }
   });
 });
+
+describe("Batch C: Safety Shield & OrdersPanel ETA/Receipt/Find-Faster", () => {
+  it("expands SafetyShield with real ok/blocked counts and error codes", async () => {
+    const user = userEvent.setup();
+    const { SafetyShield } = await import("../SafetyShield");
+    const session: AgentSessionResponse = {
+      session_id: "ags_shield",
+      state: "PREVIEW_PENDING",
+      turn_count: 1,
+      pending_confirmation_id: "conf_1",
+      active_restrictions: {},
+      referenced_ids: {
+        pending_preview: { cart_version: 2, profile_version: 1, high_value_required: true },
+      },
+      messages: [],
+      tool_runs: [
+        { tool_name: "search_restaurants", arguments: {}, status: "ok" },
+        {
+          tool_name: "place_order",
+          arguments: {},
+          status: "blocked",
+          error_code: "CONSENT_REQUIRED",
+        },
+      ],
+    };
+
+    render(
+      <SafetyShield profile={BASE_PROFILE} session={session} toolRuns={session.tool_runs} />,
+    );
+    await user.click(screen.getByRole("button", { name: /Safety Shield/i }));
+    expect(screen.getByText("1 blocked")).toBeInTheDocument();
+    expect(screen.getByText("CONSENT_REQUIRED")).toBeInTheDocument();
+    expect(screen.getByText(/Bound Cart v2 · Profile v1 · 2-step HV/i)).toBeInTheDocument();
+  });
+
+  it("shows live ETA countdown, copies receipt, and triggers Cancel & find faster handoff", async () => {
+    const user = userEvent.setup();
+    const { OrdersPanel } = await import("../OrdersPanel");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const order = {
+      id: "ord_live_1",
+      confirmation_id: "conf_1",
+      cart_id: "cart_1",
+      cart_version: 1,
+      profile_version: 1,
+      restaurant_id: "R085",
+      restaurant_name: "Sweet Corner 85",
+      address_summary: "Bengaluru",
+      effective_diet: "veg" as const,
+      effective_allergens: ["peanut"],
+      subtotal: 272,
+      total: 272,
+      eta_minutes: 30,
+      is_eta_estimated: true,
+      status: "PLACED",
+      version: 1,
+      can_cancel: true,
+      next_transition_at: null,
+      cancelled_at: null,
+      delivered_at: null,
+      cancellation_reason: null,
+      high_value_approved: false,
+      placed_at: new Date().toISOString(),
+      items: [
+        {
+          id: "oi_1",
+          dish_id: "D2114",
+          dish_name: "Mysore Masala Dosa",
+          veg_type: "veg",
+          jain_friendly: false,
+          spice_level: 4,
+          quantity: 1,
+          unit_price: 272,
+          line_total: 272,
+          prep_minutes: 10,
+        },
+      ],
+      events: [
+        {
+          id: "ev_1",
+          seq: 1,
+          event_type: "status",
+          status: "PLACED",
+          message: "Order placed",
+          created_at: new Date().toISOString(),
+        },
+      ],
+    };
+    const cancelSpy = vi.spyOn(api, "cancelOrder").mockResolvedValue({
+      ...order,
+      status: "CANCELLED",
+      version: 2,
+      can_cancel: false,
+    });
+    const findFasterSpy = vi.fn();
+
+    try {
+      render(
+        <OrdersPanel
+          token="tok"
+          orders={[order]}
+          selectedOrderId="ord_live_1"
+          onSelectOrder={vi.fn()}
+          onOrderUpdated={vi.fn()}
+          onRefreshOrders={vi.fn().mockResolvedValue(undefined)}
+          onReorderDish={vi.fn().mockResolvedValue(undefined)}
+          onGoToGenie={vi.fn()}
+          onGoToMenu={vi.fn()}
+          onFindFaster={findFasterSpy}
+          streamState="live"
+        />,
+      );
+
+      expect(screen.getByText(/min remaining/i)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Copy receipt" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      expect(writeText.mock.calls[0][0]).toContain("Twiggy Genie Receipt — ord_live_1");
+
+      await user.click(screen.getByRole("button", { name: /Cancel & find faster/i }));
+      const cancelButtons = screen.getAllByRole("button", { name: "Cancel order" });
+      await user.click(cancelButtons[cancelButtons.length - 1]);
+      await waitFor(() => expect(cancelSpy).toHaveBeenCalledTimes(1));
+      expect(findFasterSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Find a faster safe alternative to Sweet Corner 85"),
+      );
+    } finally {
+      cancelSpy.mockRestore();
+    }
+  });
+});

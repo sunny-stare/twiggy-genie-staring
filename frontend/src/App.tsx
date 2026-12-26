@@ -643,6 +643,10 @@ export default function App() {
               onReorderDish={handleReorderDish}
               onGoToGenie={() => setTab("chat")}
               onGoToMenu={() => setTab("menu")}
+              onFindFaster={(prompt) => {
+                setTab("chat");
+                handleAskGenie(prompt);
+              }}
               streamState={orderStreamState}
             />
           )}
