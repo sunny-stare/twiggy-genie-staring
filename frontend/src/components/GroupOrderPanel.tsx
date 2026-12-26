@@ -207,12 +207,32 @@ export function GroupOrderPanel({
     }
   }
 
+  async function handleApproveHighValue() {
+    if (!selected || !preview) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const approved = await api.approveGroupCheckout(token, selected.id, preview.confirmation_id);
+      setPreview(approved);
+      setHvConfirmed(approved.high_value_approved);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not approve high-value group order.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCheckout() {
     if (!selected || !preview) return;
     setBusy(true);
     setError(null);
     try {
-      const order = await api.checkoutGroup(token, selected.id, preview.version, hvConfirmed);
+      const order = await api.checkoutGroup(
+        token,
+        selected.id,
+        preview.confirmation_id,
+        preview.version,
+      );
       setPreview(null);
       setHvConfirmed(false);
       await refreshGroups();
@@ -506,15 +526,30 @@ export function GroupOrderPanel({
                   Exceeds your host budget ({formatINR(preview.host_budget ?? 0)}).
                 </p>
               )}
-              {preview.high_value_required && (
-                <label className="group-hv-check">
-                  <input
-                    type="checkbox"
-                    checked={hvConfirmed}
-                    onChange={(e) => setHvConfirmed(e.target.checked)}
-                  />
-                  I approve this high-value group order (&gt; ₹2,000) as host payer.
-                </label>
+              {preview.high_value_required && !preview.high_value_approved && (
+                <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+                  <label className="group-hv-check">
+                    <input
+                      type="checkbox"
+                      checked={hvConfirmed}
+                      onChange={(e) => setHvConfirmed(e.target.checked)}
+                    />
+                    I approve this high-value group order (&gt; ₹2,000) as host payer.
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy || !hvConfirmed || !preview.within_host_budget}
+                    onClick={() => void handleApproveHighValue()}
+                  >
+                    Approve above ₹2,000
+                  </button>
+                </div>
+              )}
+              {preview.high_value_required && preview.high_value_approved && (
+                <p className="banner banner-ok" style={{ margin: "0.25rem 0" }}>
+                  High-value approval recorded on server.
+                </p>
               )}
               <button
                 type="button"
@@ -522,7 +557,7 @@ export function GroupOrderPanel({
                 disabled={
                   busy ||
                   !preview.within_host_budget ||
-                  (preview.high_value_required && !hvConfirmed)
+                  (preview.high_value_required && !preview.high_value_approved)
                 }
                 onClick={() => void handleCheckout()}
               >

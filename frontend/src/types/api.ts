@@ -243,6 +243,7 @@ export interface GroupOrderView {
 }
 
 export interface GroupCheckoutPreviewResponse {
+  confirmation_id: string;
   group_id: string;
   version: number;
   restaurant_name: string;
@@ -250,8 +251,11 @@ export interface GroupCheckoutPreviewResponse {
   item_count: number;
   eta_minutes: number;
   high_value_required: boolean;
+  high_value_approved: boolean;
+  approval_url?: string | null;
   within_host_budget: boolean;
   host_budget: number | null;
+  expires_at: string;
 }
 
 export interface RestaurantInfo {

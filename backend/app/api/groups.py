@@ -91,6 +91,20 @@ def preview_checkout(
 
 
 @router.post(
+    "/{group_id}/confirmations/{confirmation_id}/approve",
+    response_model=grp_svc.GroupCheckoutPreviewResponse,
+)
+def approve_checkout(
+    group_id: str,
+    confirmation_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> grp_svc.GroupCheckoutPreviewResponse:
+    user, _ = us
+    return grp_svc.approve_group_checkout(db, user, group_id, confirmation_id)
+
+
+@router.post(
     "/{group_id}/checkout",
     response_model=OrderResponse,
     status_code=status.HTTP_201_CREATED,

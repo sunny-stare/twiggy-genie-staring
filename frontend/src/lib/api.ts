@@ -313,11 +313,22 @@ export const api = {
       { method: "POST" },
     );
   },
+  approveGroupCheckout(
+    token: string,
+    groupId: string,
+    confirmationId: string,
+  ): Promise<GroupCheckoutPreviewResponse> {
+    return request<GroupCheckoutPreviewResponse>(
+      `/api/groups/${encodeURIComponent(groupId)}/confirmations/${encodeURIComponent(confirmationId)}/approve`,
+      token,
+      { method: "POST" },
+    );
+  },
   checkoutGroup(
     token: string,
     groupId: string,
+    confirmationId: string,
     expectedVersion: number,
-    highValueApproved: boolean,
   ): Promise<OrderResponse> {
     return request<OrderResponse>(
       `/api/groups/${encodeURIComponent(groupId)}/checkout`,
@@ -325,8 +336,8 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify({
+          confirmation_id: confirmationId,
           expected_version: expectedVersion,
-          high_value_approved: highValueApproved,
         }),
       },
     );

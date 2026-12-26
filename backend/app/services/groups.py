@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session, selectinload
 
@@ -61,8 +61,10 @@ class AddGroupItemRequest(BaseModel):
 
 
 class GroupCheckoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_id: str = Field(..., min_length=1, max_length=64)
     expected_version: int = Field(..., ge=1)
-    high_value_approved: bool = False
 
 
 class GroupMemberView(BaseModel):
@@ -104,6 +106,7 @@ class GroupOrderView(BaseModel):
 
 
 class GroupCheckoutPreviewResponse(BaseModel):
+    confirmation_id: str
     group_id: str
     version: int
     restaurant_name: str
@@ -111,8 +114,11 @@ class GroupCheckoutPreviewResponse(BaseModel):
     item_count: int
     eta_minutes: int
     high_value_required: bool
+    high_value_approved: bool = False
+    approval_url: str | None = None
     within_host_budget: bool
     host_budget: int | float | None
+    expires_at: str
 
 
 def _utcnow() -> datetime:
@@ -456,6 +462,69 @@ def remove_group_item(
     return _serialize_group(loaded, user)
 
 
+def _group_conf_prefix(group_id: str) -> str:
+    return f"Group:{group_id} "
+
+
+def _load_and_validate_group_confirmation(
+    db: Session,
+    host: User,
+    group: GroupOrder,
+    confirmation_id: str,
+) -> OrderConfirmation:
+    conf = db.scalar(
+        select(OrderConfirmation).where(
+            OrderConfirmation.id == confirmation_id.strip(),
+            OrderConfirmation.user_id == host.id,
+        )
+    )
+    if conf is None or not conf.address_summary.startswith(_group_conf_prefix(group.id)):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "CONFIRMATION_INVALID",
+                "message": "Group checkout confirmation not found.",
+            },
+        )
+    if conf.status == "consumed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_CONSUMED",
+                "message": "Group checkout confirmation has already been used.",
+            },
+        )
+    if conf.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_EXPIRED"
+                if conf.status == "expired"
+                else "CONFIRMATION_INVALID",
+                "message": f"Group checkout confirmation is not usable (status={conf.status}).",
+            },
+        )
+    if _as_utc(conf.expires_at) <= _utcnow():
+        conf.status = "expired"
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_EXPIRED",
+                "message": "Group checkout confirmation has expired. Preview again.",
+            },
+        )
+    if conf.cart_version != group.version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "GROUP_VERSION_CONFLICT",
+                "message": "Group cart changed since preview — please preview again.",
+            },
+        )
+    return conf
+
+
 def _recompute_group_totals(
     db: Session,
     group: GroupOrder,
@@ -474,21 +543,81 @@ def _recompute_group_totals(
                 "message": "Group restaurant is closed and cannot accept orders.",
             },
         )
+    members_by_id = {m.id: m for m in group.members}
     resolved: list[tuple[GroupOrderItem, Dish]] = []
     total_paise = 0
     max_prep = 0
+    profile_cache: dict[str, Any] = {}
     for it in group.items:
-        dish = db.get(Dish, it.dish_id)
+        dish = db.scalar(
+            select(Dish)
+            .options(selectinload(Dish.allergens))
+            .where(Dish.id == it.dish_id)
+        )
         if dish is None or dish.restaurant_id != rest.id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={"code": "DISH_UNAVAILABLE", "message": f"{it.dish_name} is unavailable."},
+            )
+        # Recheck each member's current diet and allergens against live dish metadata.
+        member = members_by_id.get(it.member_id)
+        member_uid = member.user_id if member is not None else it.user_id
+        member_profile = profile_cache.get(member_uid)
+        if member_profile is None:
+            member_user = db.get(User, member_uid)
+            if member_user is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "MEMBER_NOT_FOUND",
+                        "message": f"Member for {it.dish_name} is no longer available.",
+                    },
+                )
+            member_profile = identity_svc.get_profile(db, member_user)
+            profile_cache[member_uid] = member_profile
+        decision = evaluate_dish_eligibility(
+            dish,
+            rest,
+            user_city=group.city,
+            user_diet=member_profile.diet,
+            user_allergens=member_profile.allergens,
+        )
+        if not decision.eligible:
+            # Privacy-safe error: never leak another member's diet, allergens, or email.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": decision.error_code or "MEMBER_ITEM_INELIGIBLE",
+                    "message": (
+                        f"'{it.dish_name}' is no longer eligible under its member's current "
+                        "profile. Remove or replace it before checkout."
+                    ),
+                    "item_id": it.id,
+                    "dish_id": dish.id,
+                },
             )
         line_total = dish.price_paise * it.quantity
         total_paise += line_total
         max_prep = max(max_prep, dish.prep_minutes)
         resolved.append((it, dish))
     return rest, resolved, total_paise, max_prep
+
+
+def _get_or_create_host_cart(db: Session, host: User, now: datetime) -> Cart:
+    host_cart = db.scalar(select(Cart).where(Cart.user_id == host.id))
+    if host_cart is None:
+        host_cart = Cart(
+            id=_new_id("cart"),
+            user_id=host.id,
+            restaurant_id=None,
+            status="active",
+            version=1,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(host_cart)
+        db.flush()
+    return host_cart
 
 
 def preview_group_checkout(
@@ -508,18 +637,115 @@ def preview_group_checkout(
     budget_paise = host_profile.budget * 100 if host_profile.budget is not None else None
     loc = resolve_user_location(db, host.id, group.city)
     travel = 15
+    is_est = True
+    if loc is not None:
+        is_est = loc[2]
+        travel = compute_travel_minutes(round(haversine_km(loc[0], loc[1], rest.lat, rest.lng), 3))
+    eta_minutes = travel + max_prep
+    high_value_required = total_paise > _HIGH_VALUE_THRESHOLD_PAISE
+    now = _utcnow()
+    host_cart = _get_or_create_host_cart(db, host, now)
+    expires_at = now + timedelta(minutes=5)
+    conf = OrderConfirmation(
+        id=_new_id("conf"),
+        user_id=host.id,
+        cart_id=host_cart.id,
+        cart_version=group.version,
+        profile_version=host_profile.version,
+        restaurant_id=rest.id,
+        restaurant_name=rest.name,
+        address_summary=f"{_group_conf_prefix(group.id)}{group.city}",
+        effective_diet=host_profile.diet,
+        effective_allergens_json=json.dumps(host_profile.allergens),
+        subtotal_paise=total_paise,
+        total_paise=total_paise,
+        eta_minutes=eta_minutes,
+        is_eta_estimated=is_est,
+        high_value_required=high_value_required,
+        high_value_approved_at=None,
+        status="pending",
+        items_snapshot_json=json.dumps(
+            [{"dish_id": dish.id, "qty": it.quantity} for it, dish in resolved]
+        ),
+        expires_at=expires_at,
+        consumed_at=None,
+        created_at=now,
+    )
+    db.add(conf)
+    db.commit()
+    db.refresh(conf)
+    return GroupCheckoutPreviewResponse(
+        confirmation_id=conf.id,
+        group_id=group.id,
+        version=group.version,
+        restaurant_name=rest.name,
+        total=paise_to_rupees_value(total_paise),
+        item_count=sum(it.quantity for it, _ in resolved),
+        eta_minutes=eta_minutes,
+        high_value_required=high_value_required,
+        high_value_approved=False,
+        approval_url=(
+            f"/api/groups/{group.id}/confirmations/{conf.id}/approve"
+            if high_value_required
+            else None
+        ),
+        within_host_budget=budget_paise is None or total_paise <= budget_paise,
+        host_budget=host_profile.budget,
+        expires_at=_as_utc(expires_at).isoformat(),
+    )
+
+
+def approve_group_checkout(
+    db: Session,
+    host: User,
+    group_id: str,
+    confirmation_id: str,
+) -> GroupCheckoutPreviewResponse:
+    """Explicit host-only second approval for group quotes strictly above ₹2,000."""
+    group = _load_group_for_member(db, host, group_id)
+    if group.host_user_id != host.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "HOST_ONLY", "message": "Only the group host can approve checkout."},
+        )
+    _assert_open_and_unexpired(group)
+    conf = _load_and_validate_group_confirmation(db, host, group, confirmation_id)
+    rest, resolved, total_paise, max_prep = _recompute_group_totals(db, group)
+    host_profile = identity_svc.get_profile(db, host)
+    if host_profile.version != conf.profile_version or total_paise != conf.total_paise:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_INVALID",
+                "message": "Group quote or host profile changed — please preview again.",
+            },
+        )
+    now = _utcnow()
+    if conf.high_value_required and conf.high_value_approved_at is None:
+        conf.high_value_approved_at = now
+        db.commit()
+        db.refresh(conf)
+    budget_paise = host_profile.budget * 100 if host_profile.budget is not None else None
+    loc = resolve_user_location(db, host.id, group.city)
+    travel = 15
     if loc is not None:
         travel = compute_travel_minutes(round(haversine_km(loc[0], loc[1], rest.lat, rest.lng), 3))
     return GroupCheckoutPreviewResponse(
+        confirmation_id=conf.id,
         group_id=group.id,
         version=group.version,
         restaurant_name=rest.name,
         total=paise_to_rupees_value(total_paise),
         item_count=sum(it.quantity for it, _ in resolved),
         eta_minutes=travel + max_prep,
-        high_value_required=total_paise > _HIGH_VALUE_THRESHOLD_PAISE,
+        high_value_required=conf.high_value_required,
+        high_value_approved=conf.high_value_approved_at is not None,
+        approval_url=f"/api/groups/{group.id}/confirmations/{conf.id}/approve"
+        if conf.high_value_required
+        else None,
         within_host_budget=budget_paise is None or total_paise <= budget_paise,
         host_budget=host_profile.budget,
+        expires_at=_as_utc(conf.expires_at).isoformat(),
     )
 
 
@@ -545,8 +771,27 @@ def checkout_group(
             },
         )
 
-    rest, resolved, total_paise, max_prep = _recompute_group_totals(db, group)
+    conf = _load_and_validate_group_confirmation(db, host, group, req.confirmation_id)
     host_profile = identity_svc.get_profile(db, host)
+    if host_profile.version != conf.profile_version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_INVALID",
+                "message": "Host profile changed since preview — please preview again.",
+            },
+        )
+
+    rest, resolved, total_paise, max_prep = _recompute_group_totals(db, group)
+    if total_paise != conf.total_paise:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_INVALID",
+                "message": "Prices changed since preview — please preview again.",
+            },
+        )
+
     budget_paise = host_profile.budget * 100 if host_profile.budget is not None else None
     if budget_paise is not None and total_paise > budget_paise:
         raise HTTPException(
@@ -560,17 +805,41 @@ def checkout_group(
             },
         )
 
-    high_value_required = total_paise > _HIGH_VALUE_THRESHOLD_PAISE
-    if high_value_required and not req.high_value_approved:
+    high_value_required = conf.high_value_required or total_paise > _HIGH_VALUE_THRESHOLD_PAISE
+    if high_value_required and conf.high_value_approved_at is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
                 "code": "HIGH_VALUE_APPROVAL_REQUIRED",
                 "message": "Group total exceeds ₹2,000; explicit second approval required.",
+                "confirmation_id": conf.id,
+                "approval_url": f"/api/groups/{group.id}/confirmations/{conf.id}/approve",
             },
         )
 
     now = _utcnow()
+    # Atomically consume server-issued confirmation first.
+    conf_res = cast(
+        CursorResult[Any],
+        db.execute(
+            update(OrderConfirmation)
+            .where(
+                OrderConfirmation.id == conf.id,
+                OrderConfirmation.status == "pending",
+            )
+            .values(status="consumed", consumed_at=now)
+        ),
+    )
+    if conf_res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_CONSUMED",
+                "message": "Group checkout confirmation has already been used.",
+            },
+        )
+
     # Atomic CAS flip prevents double-checkout race!
     res = cast(
         CursorResult[Any],
@@ -584,8 +853,7 @@ def checkout_group(
             .values(status="CHECKED_OUT", version=req.expected_version + 1, updated_at=now)
         ),
     )
-    updated_rows = res.rowcount
-    if updated_rows != 1:
+    if res.rowcount != 1:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -603,55 +871,12 @@ def checkout_group(
         travel = compute_travel_minutes(round(haversine_km(loc[0], loc[1], rest.lat, rest.lng), 3))
     eta_minutes = travel + max_prep
 
-    # Reuse host's single Cart row (unique on user_id) without altering personal cart items.
-    host_cart = db.scalar(select(Cart).where(Cart.user_id == host.id))
-    if host_cart is None:
-        host_cart = Cart(
-            id=_new_id("cart"),
-            user_id=host.id,
-            restaurant_id=None,
-            status="active",
-            version=1,
-            created_at=now,
-            updated_at=now,
-        )
-        db.add(host_cart)
-        db.flush()
-
-    conf = OrderConfirmation(
-        id=_new_id("conf"),
-        user_id=host.id,
-        cart_id=host_cart.id,
-        cart_version=host_cart.version,
-        profile_version=host_profile.version,
-        restaurant_id=rest.id,
-        restaurant_name=rest.name,
-        address_summary=group.city,
-        effective_diet=host_profile.diet,
-        effective_allergens_json=json.dumps(host_profile.allergens),
-        subtotal_paise=total_paise,
-        total_paise=total_paise,
-        eta_minutes=eta_minutes,
-        is_eta_estimated=is_est,
-        high_value_required=high_value_required,
-        high_value_approved_at=now if high_value_required else None,
-        status="consumed",
-        items_snapshot_json=json.dumps(
-            [{"dish_id": dish.id, "qty": it.quantity} for it, dish in resolved]
-        ),
-        expires_at=now + timedelta(minutes=5),
-        consumed_at=now,
-        created_at=now,
-    )
-    db.add(conf)
-    db.flush()
-
     order = Order(
         id=_new_id("ord"),
         user_id=host.id,
         confirmation_id=conf.id,
-        cart_id=host_cart.id,
-        cart_version=host_cart.version,
+        cart_id=conf.cart_id,
+        cart_version=group.version,
         profile_version=host_profile.version,
         restaurant_id=rest.id,
         restaurant_name=rest.name,
