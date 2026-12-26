@@ -31,6 +31,7 @@ from app.services import identity as identity_svc
 from app.services.policy import (
     compute_cart_eta_minutes,
     evaluate_dish_eligibility,
+    evaluate_serving_window,
     haversine_km,
     paise_to_rupees_value,
     resolve_effective_diet,
@@ -88,22 +89,42 @@ def _raise_budget_exceeded(
     *,
     strict: bool,
     message: str | None = None,
+    unit_price_paise: int | None = None,
+    requested_quantity: int | None = None,
+    other_items_paise: int = 0,
 ) -> None:
     op = "<" if strict else "<="
+    detail: dict[str, object] = {
+        "code": "BUDGET_EXCEEDED",
+        "message": message
+        or (
+            f"Projected cart total ₹{paise_to_rupees_value(subtotal_paise)} "
+            f"exceeds authorized limit ({op} ₹{paise_to_rupees_value(budget_paise)})"
+        ),
+        "projected_total": paise_to_rupees_value(subtotal_paise),
+        "authorized_budget": paise_to_rupees_value(budget_paise),
+        "budget_strict": strict,
+        "proposed_budget": paise_to_rupees_value(subtotal_paise),
+    }
+    if unit_price_paise is not None and unit_price_paise > 0:
+        cap = budget_paise - (1 if strict else 0)
+        remaining = max(0, cap - other_items_paise)
+        max_qty = remaining // unit_price_paise
+        detail["unit_price"] = paise_to_rupees_value(unit_price_paise)
+        detail["max_affordable_quantity"] = max_qty
+        if requested_quantity is not None:
+            detail["requested_quantity"] = requested_quantity
+            if max_qty >= 1:
+                detail["suggestion"] = (
+                    f"Only {max_qty} × at ₹{paise_to_rupees_value(unit_price_paise)} fits "
+                    f"within your ₹{paise_to_rupees_value(budget_paise)} budget "
+                    f"(requested {requested_quantity} = "
+                    f"₹{paise_to_rupees_value(subtotal_paise)}). Ask the user whether to add "
+                    f"{max_qty} instead or pick a cheaper option."
+                )
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
-        detail={
-            "code": "BUDGET_EXCEEDED",
-            "message": message
-            or (
-                f"Projected cart total ₹{paise_to_rupees_value(subtotal_paise)} "
-                f"exceeds authorized limit ({op} ₹{paise_to_rupees_value(budget_paise)})"
-            ),
-            "projected_total": paise_to_rupees_value(subtotal_paise),
-            "authorized_budget": paise_to_rupees_value(budget_paise),
-            "budget_strict": strict,
-            "proposed_budget": paise_to_rupees_value(subtotal_paise),
-        },
+        detail=detail,
     )
 
 
@@ -329,6 +350,16 @@ def _build_cart_response(db: Session, user: User, cart: Cart) -> CartResponse:
             dist_km = haversine_km(origin_lat, origin_lng, restaurant_obj.lat, restaurant_obj.lng)
             eta_minutes = compute_cart_eta_minutes(dist_km, prep_minutes_list)
 
+    serving_status: str | None = None
+    closing_warning: str | None = None
+    if restaurant_obj is not None:
+        serving = evaluate_serving_window(restaurant_obj, eta_minutes=eta_minutes)
+        serving_status = serving.serving_status
+        if serving.serving_status in ("CLOSING_SOON", "CLOSED_FOR_HOURS", "CLOSED_MANUAL"):
+            closing_warning = serving.closing_warning
+            if serving.serving_status == "CLOSING_SOON" and closing_warning:
+                warnings.append(closing_warning)
+
     return CartResponse(
         id=cart.id,
         restaurant_id=cart.restaurant_id,
@@ -340,6 +371,8 @@ def _build_cart_response(db: Session, user: User, cart: Cart) -> CartResponse:
         subtotal=paise_to_rupees_value(subtotal_paise),
         eta_minutes=eta_minutes,
         is_eta_estimated=is_eta_estimated,
+        serving_status=serving_status,
+        closing_warning=closing_warning,
         constraints=CartConstraintsResponse(
             effective_diet=eff_diet,
             effective_allergens=eff_allergens,
@@ -612,7 +645,18 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
 
     if not _is_within_budget(projected_subtotal, new_budget_paise, strict=new_budget_strict):
         assert new_budget_paise is not None
-        _raise_budget_exceeded(projected_subtotal, new_budget_paise, strict=new_budget_strict)
+        requested_qty = req.quantity if req.set_quantity else (
+            (existing_item.quantity if existing_item is not None else 0) + req.quantity
+        )
+        other_paise = projected_subtotal - (dish.price_paise * requested_qty)
+        _raise_budget_exceeded(
+            projected_subtotal,
+            new_budget_paise,
+            strict=new_budget_strict,
+            unit_price_paise=dish.price_paise,
+            requested_quantity=requested_qty,
+            other_items_paise=max(0, other_paise),
+        )
 
     # Atomic mutation with optimistic version bump
     now = _utcnow()

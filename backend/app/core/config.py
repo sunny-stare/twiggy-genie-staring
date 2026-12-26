@@ -24,13 +24,14 @@ class Settings(BaseSettings):
 
     mcp_path: str = "/mcp"
     mcp_internal_url: str = ""
-    mcp_max_tool_calls_per_turn: int = 6
+    mcp_max_tool_calls_per_turn: int = 12
 
-    # M3.1 LLM provider settings (primary + optional fallback)
+    # M3.1 LLM provider settings (primary + optional fallback or ordered chain)
     llm_provider: str = ""
     llm_model: str = ""
     llm_fallback_provider: str = ""
     llm_fallback_model: str = ""
+    llm_fallback_chain: str = ""
     llm_timeout_seconds: float = 20.0
     llm_max_retries: int = 0
     gemini_api_key: str = ""
@@ -44,6 +45,11 @@ class Settings(BaseSettings):
     order_deliver_delay_seconds: int = 60
     lifecycle_worker_enabled: bool = True
     lifecycle_worker_poll_seconds: float = 5.0
+
+    # Shop serving clock cycle (IST, handles normal & overnight windows)
+    enforce_serving_hours: bool = True
+    closing_soon_minutes: int = 30
+    serving_clock_iso: str = ""
 
     @property
     def cors_origins(self) -> list[str]:

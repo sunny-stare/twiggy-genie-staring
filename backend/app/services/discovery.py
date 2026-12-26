@@ -25,6 +25,7 @@ from app.services.policy import (
     check_price_bounds,
     compute_travel_minutes,
     evaluate_dish_eligibility,
+    evaluate_serving_window,
     haversine_km,
     paise_to_rupees_value,
     resolve_effective_diet,
@@ -189,6 +190,8 @@ def search_restaurants(
         query_term is not None or (req.cuisine is not None and req.cuisine.strip() != "")
     )
     over_budget_candidates: list[SafeAlternativeItem] = []
+    closed_for_hours_info: list[tuple[int, str, str, str]] = []
+    policy_blocked_info: list[str] = []
 
     for rest in restaurants:
         dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
@@ -198,6 +201,24 @@ def search_restaurants(
             and query_term not in _CATEGORY_QUERY_TERMS
             and query_term in rest.name.lower()
         )
+
+        rest_serving = evaluate_serving_window(rest)
+        if rest_serving.serving_status == "CLOSED_FOR_HOURS":
+            rest_matches_filter = (
+                query_term is None
+                or rest_name_matches
+                or any(dish_matches_query(d.name.lower(), query_term) for d in rest.dishes)
+            )
+            if rest_matches_filter and rest_serving.opens_at:
+                closed_for_hours_info.append(
+                    (
+                        rest_serving.minutes_until_open or 0,
+                        rest.name,
+                        rest_serving.open_hours,
+                        rest_serving.opens_at,
+                    )
+                )
+            continue
 
         eligible_dishes: list[DishSummary] = []
         for dish in rest.dishes:
@@ -211,6 +232,15 @@ def search_restaurants(
                 extra_allergens=req.allergens,
             )
             if not decision.eligible:
+                if (
+                    query_term is not None
+                    and decision.error_code in ("ALLERGEN_CONFLICT", "INELIGIBLE_DIET")
+                    and (rest_name_matches or dish_matches_query(dish.name.lower(), query_term))
+                    and len(policy_blocked_info) < 3
+                ):
+                    msg_item = f"{dish.name} at {rest.name} ({decision.reason})"
+                    if msg_item not in policy_blocked_info:
+                        policy_blocked_info.append(msg_item)
                 continue
 
             if query_term is not None and not rest_name_matches:
@@ -244,6 +274,7 @@ def search_restaurants(
                             eta_minutes=eta_mins,
                             rating=dish.rating,
                             allergens=normalize_allergens([a.allergen for a in dish.allergens]),
+                            open_hours=rest.open_hours,
                         )
                     )
                 continue
@@ -258,6 +289,7 @@ def search_restaurants(
                 continue
 
             dish_allergens = normalize_allergens([a.allergen for a in dish.allergens])
+            dish_serving = evaluate_serving_window(rest, eta_minutes=eta_mins)
             eligible_dishes.append(
                 DishSummary(
                     id=dish.id,
@@ -271,6 +303,11 @@ def search_restaurants(
                     eta_minutes=eta_mins,
                     rating=dish.rating,
                     allergens=dish_allergens,
+                    open_hours=rest.open_hours,
+                    serving_status=dish_serving.serving_status,
+                    closes_at=dish_serving.closes_at,
+                    minutes_until_close=dish_serving.minutes_until_close,
+                    closing_warning=dish_serving.closing_warning,
                     allergens_known=dish.allergens_known,
                     eligible=True,
                     metadata_warning=decision.metadata_warning,
@@ -287,6 +324,7 @@ def search_restaurants(
         min_eta = min(d.eta_minutes for d in eligible_dishes)
         best_dish_rating = max(d.rating for d in eligible_dishes)
         score = _compute_restaurant_score(rest.rating, min_eta, best_dish_rating)
+        serving = evaluate_serving_window(rest, eta_minutes=min_eta)
         total_dishes += len(eligible_dishes)
 
         # Restaurant description intentionally excluded (untrusted catalogue text)
@@ -298,8 +336,14 @@ def search_restaurants(
                 cuisine=rest.cuisine,
                 rating=rest.rating,
                 open_hours=rest.open_hours,
-                is_open=rest.is_open,
+                is_open=rest.is_open and serving.is_serving,
                 price_band=rest.price_band,
+                serving_status=serving.serving_status,
+                closes_at=serving.closes_at,
+                opens_at=serving.opens_at,
+                minutes_until_close=serving.minutes_until_close,
+                minutes_until_open=serving.minutes_until_open,
+                closing_warning=serving.closing_warning,
                 distance_km=dist_km,
                 travel_minutes=travel_mins,
                 min_eta_minutes=min_eta,
@@ -409,6 +453,16 @@ def search_restaurants(
                 if len(over_budget_matches) >= 3:
                     break
 
+    rest_by_id = {r.id: r for r in restaurants}
+    for ob_item in over_budget_matches:
+        rest_obj = rest_by_id.get(ob_item.restaurant_id)
+        if rest_obj is not None:
+            sc = evaluate_serving_window(rest_obj, eta_minutes=ob_item.eta_minutes)
+            ob_item.serving_status = sc.serving_status
+            ob_item.closes_at = sc.closes_at
+            ob_item.minutes_until_close = sc.minutes_until_close
+            ob_item.closing_warning = sc.closing_warning
+
     empty_msg: str | None = None
     if not limited:
         if over_budget_matches:
@@ -431,6 +485,28 @@ def search_restaurants(
                 "items above the budget. Do NOT lead with or bury the match under unrelated "
                 "within-budget items (e.g., snacks or desserts). Do NOT repeat the same search, "
                 "do NOT suggest relaxing diet or allergens, and do NOT auto-add any item."
+            )
+        elif policy_blocked_info:
+            blocked_txt = "; ".join(policy_blocked_info)
+            empty_msg = (
+                f"Requested dish(es) exist in open shops in {user_city} but are BLOCKED by "
+                f"your immutable diet/allergen rules: {blocked_txt}. "
+                "Explain this conflict plainly, do NOT retry this search, do NOT add any blocked "
+                "dish, and never suggest relaxing diet or allergens."
+            )
+            if safe_alternatives:
+                empty_msg += (
+                    " Safe read-only alternatives within all rules are provided in "
+                    "safe_alternatives (only offer them if helpful)."
+                )
+        elif closed_for_hours_info and not safe_alternatives:
+            closed_for_hours_info.sort(key=lambda row: (row[0], row[1]))
+            mins, cname, chours, copens = closed_for_hours_info[0]
+            empty_msg = (
+                f"All matching restaurants in {user_city} are currently closed for serving "
+                f"hours. Earliest reopening: {cname} (hours {chours} IST) opens at {copens} IST "
+                f"(in {mins} min). Do NOT repeat the search and do NOT add any item; tell the "
+                "user plainly when it reopens."
             )
         elif safe_alternatives:
             relaxed_txt = "/".join(relaxed_filters)
@@ -523,6 +599,7 @@ def get_restaurant_menu(
             )
         )
 
+    serving_info = evaluate_serving_window(rest)
     return MenuResponse(
         restaurant=RestaurantInfo(
             id=rest.id,
@@ -531,8 +608,14 @@ def get_restaurant_menu(
             cuisine=rest.cuisine,
             rating=rest.rating,
             open_hours=rest.open_hours,
-            is_open=rest.is_open,
+            is_open=rest.is_open and serving_info.is_serving,
             price_band=rest.price_band,
+            serving_status=serving_info.serving_status,
+            closes_at=serving_info.closes_at,
+            opens_at=serving_info.opens_at,
+            minutes_until_close=serving_info.minutes_until_close,
+            minutes_until_open=serving_info.minutes_until_open,
+            closing_warning=serving_info.closing_warning,
             distance_km=dist_km,
             travel_minutes=travel_mins,
             is_eta_estimated=is_estimated,

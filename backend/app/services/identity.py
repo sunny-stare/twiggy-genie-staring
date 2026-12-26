@@ -20,9 +20,11 @@ from app.core.security import (
 )
 from app.models.identity import User, UserAddress, UserAllergen, UserProfile, UserSession
 from app.schemas.identity import (
+    CreateAddressRequest,
     EvalTokenRequest,
     ProfileResponse,
     ProfileUpdateRequest,
+    SavedAddressResponse,
     SignupRequest,
     normalize_allergens,
 )
@@ -97,18 +99,170 @@ def _upsert_default_address(
     )
 
 
-def _get_default_address_line(db: Session, user_id: str) -> str | None:
+def _get_default_address(db: Session, user_id: str, city: str) -> UserAddress | None:
     addr = db.scalar(
+        select(UserAddress).where(
+            UserAddress.user_id == user_id,
+            UserAddress.is_default.is_(True),
+            UserAddress.city == city,
+        )
+    )
+    if addr is not None:
+        return addr
+    return db.scalar(
         select(UserAddress).where(
             UserAddress.user_id == user_id,
             UserAddress.is_default.is_(True),
         )
     )
+
+
+def _get_default_address_line(db: Session, user_id: str, city: str) -> str | None:
+    addr = _get_default_address(db, user_id, city)
     if addr is None:
         return None
-    if addr.address_line:
-        return addr.address_line
-    return addr.label
+    return addr.address_line or addr.label
+
+
+def list_addresses(
+    db: Session, user: User, *, city_only: bool = True
+) -> list[SavedAddressResponse]:
+    profile = db.get(UserProfile, user.id)
+    stmt = select(UserAddress).where(UserAddress.user_id == user.id)
+    if city_only and profile is not None:
+        stmt = stmt.where(UserAddress.city == profile.city)
+    rows = list(db.scalars(stmt.order_by(UserAddress.is_default.desc(), UserAddress.label)).all())
+    return [
+        SavedAddressResponse(
+            id=r.id,
+            label=r.label,
+            address_line=r.address_line,
+            city=r.city,
+            is_default=r.is_default,
+        )
+        for r in rows
+    ]
+
+
+def _bump_profile_version(db: Session, user_id: str) -> None:
+    profile = db.get(UserProfile, user_id)
+    if profile is not None:
+        profile.version += 1
+
+
+def add_address(
+    db: Session, user: User, req: CreateAddressRequest
+) -> SavedAddressResponse:
+    profile = db.get(UserProfile, user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Profile not found"},
+        )
+    label = req.label.strip()
+    line = req.address_line.strip()
+    if not label or not line:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "VALIDATION_ERROR", "message": "Label and address line are required"},
+        )
+    city = profile.city.strip()
+    existing_same_city = list(
+        db.scalars(
+            select(UserAddress).where(UserAddress.user_id == user.id, UserAddress.city == city)
+        ).all()
+    )
+    make_default = req.set_default or not any(a.is_default for a in existing_same_city)
+    if make_default:
+        for a in db.scalars(select(UserAddress).where(UserAddress.user_id == user.id)).all():
+            a.is_default = False
+    lat, lng = CITY_COORDS.get(city.lower(), (12.9716, 77.5946))
+    addr = UserAddress(
+        id=f"addr-{uuid.uuid4().hex[:16]}",
+        user_id=user.id,
+        label=label,
+        address_line=line,
+        city=city,
+        lat=lat,
+        lng=lng,
+        is_default=make_default,
+    )
+    db.add(addr)
+    if make_default:
+        _bump_profile_version(db, user.id)
+    db.commit()
+    db.refresh(addr)
+    return SavedAddressResponse(
+        id=addr.id,
+        label=addr.label,
+        address_line=addr.address_line,
+        city=addr.city,
+        is_default=addr.is_default,
+    )
+
+
+def select_default_address(db: Session, user: User, address_id: str) -> SavedAddressResponse:
+    profile = db.get(UserProfile, user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Profile not found"},
+        )
+    target = db.get(UserAddress, address_id.strip())
+    if target is None or target.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": f"Address '{address_id}' not found"},
+        )
+    if target.city.strip().lower() != profile.city.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CITY_MISMATCH",
+                "message": (
+                    f"Address '{target.label}' is in {target.city}, "
+                    f"outside profile city {profile.city}"
+                ),
+            },
+        )
+    for row in db.scalars(select(UserAddress).where(UserAddress.user_id == user.id)).all():
+        row.is_default = row.id == target.id
+    _bump_profile_version(db, user.id)
+    db.commit()
+    db.refresh(target)
+    return SavedAddressResponse(
+        id=target.id,
+        label=target.label,
+        address_line=target.address_line,
+        city=target.city,
+        is_default=target.is_default,
+    )
+
+
+def delete_address(db: Session, user: User, address_id: str) -> list[SavedAddressResponse]:
+    profile = db.get(UserProfile, user.id)
+    target = db.get(UserAddress, address_id.strip())
+    if target is None or target.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": f"Address '{address_id}' not found"},
+        )
+    was_default = target.is_default
+    city = target.city
+    db.delete(target)
+    db.flush()
+    if was_default:
+        replacement = db.scalar(
+            select(UserAddress).where(
+                UserAddress.user_id == user.id,
+                UserAddress.city == (profile.city if profile is not None else city),
+            )
+        )
+        if replacement is not None:
+            replacement.is_default = True
+        _bump_profile_version(db, user.id)
+    db.commit()
+    return list_addresses(db, user, city_only=True)
 
 
 def signup_user(db: Session, req: SignupRequest) -> tuple[User, str]:
@@ -254,6 +408,7 @@ def get_profile(db: Session, user: User) -> ProfileResponse:
             .order_by(UserAllergen.allergen)
         )
     )
+    default_addr = _get_default_address(db, user.id, profile.city)
     return ProfileResponse(
         user_id=user.id,
         email=user.email,
@@ -262,7 +417,11 @@ def get_profile(db: Session, user: User) -> ProfileResponse:
         allergens=allergens,
         city=profile.city,
         budget=_paise_to_rupees(profile.budget_paise),
-        delivery_address=_get_default_address_line(db, user.id),
+        delivery_address=(
+            (default_addr.address_line or default_addr.label) if default_addr is not None else None
+        ),
+        delivery_address_label=default_addr.label if default_addr is not None else None,
+        delivery_address_id=default_addr.id if default_addr is not None else None,
         version=profile.version,
     )
 

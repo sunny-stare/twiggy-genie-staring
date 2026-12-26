@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { api, ApiError } from "../lib/api";
 import { ALLERGEN_OPTIONS, CITY_OPTIONS, DIET_OPTIONS } from "../lib/events";
-import type { DietType, ProfileResponse } from "../types/api";
-import { IconShield, IconX } from "./Icons";
+import type { DietType, ProfileResponse, SavedAddressResponse } from "../types/api";
+import { IconPlus, IconShield, IconTrash, IconX } from "./Icons";
 
 interface ProfileModalProps {
   token: string;
@@ -18,13 +18,105 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
   const [allergens, setAllergens] = useState<string[]>(profile.allergens);
   const [city, setCity] = useState(profile.city);
   const [budget, setBudget] = useState(profile.budget !== null ? String(profile.budget) : "");
-  const [deliveryAddress, setDeliveryAddress] = useState(profile.delivery_address ?? "");
+  const [addresses, setAddresses] = useState<SavedAddressResponse[]>([]);
+  const [selectedAddressId, setSelectedAddressId] = useState<string>(
+    profile.delivery_address_id ?? "",
+  );
+  const [showAddAddress, setShowAddAddress] = useState(false);
+  const [newAddrLabel, setNewAddrLabel] = useState("");
+  const [newAddrLine, setNewAddrLine] = useState("");
+  const [addrBusy, setAddrBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useDialogFocus<HTMLDivElement>({
     disabled: busy,
     onEscape: onClose,
   });
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .listAddresses(token)
+      .then((list) => {
+        if (!active) return;
+        setAddresses(list);
+        const def = list.find((a) => a.is_default) ?? list[0];
+        if (def) setSelectedAddressId(def.id);
+      })
+      .catch(() => {
+        // non-blocking
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  async function handleSelectAddress(addrId: string) {
+    setSelectedAddressId(addrId);
+    if (!addrId) return;
+    setAddrBusy(true);
+    setError(null);
+    try {
+      await api.selectDefaultAddress(token, addrId);
+      const fresh = await api.getProfile(token);
+      setAddresses((prev) => prev.map((a) => ({ ...a, is_default: a.id === addrId })));
+      await onSaved(fresh);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not switch address.");
+    } finally {
+      setAddrBusy(false);
+    }
+  }
+
+  async function handleAddAddress() {
+    const label = newAddrLabel.trim();
+    const line = newAddrLine.trim();
+    if (!label || !line) {
+      setError("Enter both an address label and street address.");
+      return;
+    }
+    setAddrBusy(true);
+    setError(null);
+    try {
+      const created = await api.createAddress(token, {
+        label,
+        address_line: line,
+        set_default: true,
+      });
+      const updatedList = [
+        created,
+        ...addresses.map((a) => ({ ...a, is_default: false })),
+      ];
+      setAddresses(updatedList);
+      setSelectedAddressId(created.id);
+      setNewAddrLabel("");
+      setNewAddrLine("");
+      setShowAddAddress(false);
+      const fresh = await api.getProfile(token);
+      await onSaved(fresh);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not add address.");
+    } finally {
+      setAddrBusy(false);
+    }
+  }
+
+  async function handleDeleteAddress(addrId: string) {
+    setAddrBusy(true);
+    setError(null);
+    try {
+      const remaining = await api.deleteAddress(token, addrId);
+      setAddresses(remaining);
+      const def = remaining.find((a) => a.is_default) ?? remaining[0];
+      setSelectedAddressId(def ? def.id : "");
+      const fresh = await api.getProfile(token);
+      await onSaved(fresh);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not delete address.");
+    } finally {
+      setAddrBusy(false);
+    }
+  }
 
   function toggleAllergen(value: string) {
     setAllergens((prev) =>
@@ -43,7 +135,6 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
         allergens,
         city,
         budget: budget.trim() === "" ? null : Number(budget),
-        delivery_address: deliveryAddress.trim() || null,
         expected_version: profile.version,
       });
       await onSaved(updated);
@@ -59,7 +150,6 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
           setAllergens(fresh.allergens);
           setCity(fresh.city);
           setBudget(fresh.budget !== null ? String(fresh.budget) : "");
-          setDeliveryAddress(fresh.delivery_address ?? "");
         } catch {
           // keep conflict message
         }
@@ -175,17 +265,104 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
           </div>
 
           <div className="field">
-            <label htmlFor="prof-address">Delivery address</label>
-            <input
-              id="prof-address"
-              className="input"
-              type="text"
-              maxLength={255}
-              autoComplete="street-address"
-              value={deliveryAddress}
-              onChange={(e) => setDeliveryAddress(e.target.value)}
-              placeholder="Flat 4B, 100 Feet Rd, Indiranagar"
-            />
+            <label htmlFor="prof-address">Delivery address ({city})</label>
+            <div className="row" style={{ gap: "0.4rem", alignItems: "stretch" }}>
+              <select
+                id="prof-address"
+                className="select"
+                style={{ flex: 1, minWidth: 0 }}
+                value={selectedAddressId}
+                disabled={busy || addrBusy || addresses.length === 0}
+                onChange={(e) => void handleSelectAddress(e.target.value)}
+                aria-label="Delivery address"
+              >
+                {addresses.length === 0 ? (
+                  <option value="">
+                    {profile.delivery_address
+                      ? profile.delivery_address
+                      : `No saved address in ${city} — tap + to add`}
+                  </option>
+                ) : (
+                  addresses.map((addr) => (
+                    <option key={addr.id} value={addr.id}>
+                      {addr.label}
+                      {addr.address_line ? ` — ${addr.address_line}` : ""}
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-label="Add new delivery address"
+                title="Add new address"
+                disabled={busy || addrBusy}
+                onClick={() => setShowAddAddress((v) => !v)}
+              >
+                <IconPlus size={15} />
+              </button>
+              {selectedAddressId && addresses.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  aria-label="Delete selected address"
+                  title="Delete selected address"
+                  disabled={busy || addrBusy}
+                  onClick={() => void handleDeleteAddress(selectedAddressId)}
+                >
+                  <IconTrash size={14} />
+                </button>
+              )}
+            </div>
+            {showAddAddress && (
+              <div
+                className="card"
+                style={{
+                  marginTop: "0.45rem",
+                  padding: "0.65rem",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                }}
+              >
+                <input
+                  className="input"
+                  type="text"
+                  maxLength={64}
+                  placeholder="Label (e.g. Home, Office, Gym)"
+                  aria-label="New address label"
+                  value={newAddrLabel}
+                  onChange={(e) => setNewAddrLabel(e.target.value)}
+                />
+                <input
+                  className="input"
+                  type="text"
+                  maxLength={255}
+                  placeholder="Flat 4B, 100 Feet Rd, Indiranagar"
+                  aria-label="New address line"
+                  value={newAddrLine}
+                  onChange={(e) => setNewAddrLine(e.target.value)}
+                />
+                <div className="row" style={{ gap: "0.4rem", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={addrBusy}
+                    onClick={() => setShowAddAddress(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={addrBusy}
+                    onClick={() => void handleAddAddress()}
+                  >
+                    {addrBusy ? "Saving…" : "Save address"}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="field">

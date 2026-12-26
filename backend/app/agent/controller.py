@@ -31,6 +31,7 @@ from app.agent.consent import (
 )
 from app.agent.draft import parse_order_draft
 from app.agent.mcp_client import MCPToolClient, MCPToolResult
+from app.agent.planner import TurnPlan, analyze_turn_request
 from app.agent.policy import (
     allowed_tools_for_state,
     extract_explicit_dish_ids,
@@ -60,6 +61,7 @@ from app.services import checkout as checkout_svc
 from app.services import groups as groups_svc
 from app.services import identity as identity_svc
 from app.services import preferences as pref_svc
+from app.services.policy import current_serving_datetime
 
 SYSTEM_PROMPT = """You are Twiggy Genie, a sharp, warm food assistant for 6 Indian cities.
 You can ONLY inspect and modify commerce state via the provided MCP tools.
@@ -99,10 +101,10 @@ Directions & behavior:
   quantity (quantity=0 removes), remove=true to remove dish_id, or swap_dish_id=<old>
   with dish_id=<new> to swap dishes (keep old quantity unless set_quantity=true). After
   any edit, call preview_order before asking to place the order.
-- To create or manage an open group order (whether created or joined), use
-  manage_group_order (action=list|create|add|set_quantity|remove, using group_title to
-  create or group_id/group_title to match). Never claim a group was created unless
-  action=create succeeded. On create, share the exact returned `share_url` immediately
+- To create, cancel, or manage an open group order (whether created or joined), use
+  manage_group_order (action=list|create|cancel|add|set_quantity|remove, using group_title
+  to create or group_id/group_title to match). Never claim a group was created or cancelled
+  unless that action succeeded. On create, share the exact returned `share_url` immediately
   (invite links are shown once at creation; no dish is required before sharing). For
   personal cart use add_to_cart. When the user asks for BOTH (e.g., "place this in the
   cart and also save/update this in my ABC group order"), call BOTH add_to_cart and
@@ -110,6 +112,17 @@ Directions & behavior:
   each member's own diet/allergens, and never be placed/approved in chat. Whenever
   confirming or summarizing a group-order item change, explicitly show
   `{quantity} × {dish_name}`.
+- To view, add, switch, or delete saved same-city delivery addresses, use manage_address
+  (action=list|add|select|delete). Switching delivery address invalidates stale checkout
+  previews — always change address BEFORE calling preview_order.
+- For compound multi-step requests: read the Preflight request plan, execute EVERY unblocked
+  step in order, and do NOT stop early when one step hits a blocker (e.g., BUDGET_EXCEEDED
+  on 2 servings). Never silently downgrade a requested quantity (e.g. 2 -> 1); report the
+  exact blocker, `max_affordable_quantity`, and cheaper matching options, and ask whether
+  to adjust quantity or dish. Organize multi-step replies clearly into: Completed actions,
+  Blocked / needs your choice, and Ready next step.
+- Shop serving clock: surface any `closing_warning` (CLOSING_SOON or ETA past close) and
+  report the reopening time if a restaurant is closed for serving hours.
 - If ambiguous or open-ended ("something nice", empty-cart "make it two"), ask ONE concise
   clarifying question and do NOT mutate the cart.
 - If the user names an explicit dish ID (e.g. D0251), look up and use that exact ID; never
@@ -155,16 +168,17 @@ _GROUP_ORDER_TOOL_SCHEMA: dict[str, Any] = {
         "name": "manage_group_order",
         "description": (
             "List, create a new open same-city group order (returning its one-time shareable "
-            "invite link; no dish required first), or add, set exact quantity (0 removes), or "
-            "remove THIS user's dish in an active open same-city group order (whether the user "
-            "created or joined it). Never places or approves group checkout."
+            "invite link; no dish required first), cancel a host-owned open group order, or "
+            "add, set exact quantity (0 removes), or remove THIS user's dish in an active open "
+            "same-city group order (whether the user created or joined it). Never places or "
+            "approves group checkout."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "create", "add", "set_quantity", "remove"],
+                    "enum": ["list", "create", "cancel", "add", "set_quantity", "remove"],
                 },
                 "group_id": {"type": "string"},
                 "group_title": {"type": "string"},
@@ -176,6 +190,133 @@ _GROUP_ORDER_TOOL_SCHEMA: dict[str, Any] = {
         },
     },
 }
+
+_ADDRESS_TOOL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "manage_address",
+        "description": (
+            "List, add, select as default, or delete saved same-city delivery addresses for "
+            "THIS authenticated user. Selecting or changing default invalidates stale checkout "
+            "previews (call before preview_order)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "add", "select", "delete"],
+                },
+                "address_id": {"type": "string"},
+                "label": {"type": "string"},
+                "address_line": {"type": "string"},
+                "set_default": {"type": "boolean"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+def _execute_address_tool(
+    db: Session,
+    owner_user: User | None,
+    arguments: dict[str, Any],
+) -> tuple[bool, dict[str, Any], str | None, float]:
+    from fastapi import HTTPException
+
+    started = time.monotonic()
+    if owner_user is None:
+        return (
+            False,
+            {"code": "UNAUTHORIZED", "message": "Authenticated user required."},
+            "UNAUTHORIZED",
+            (time.monotonic() - started) * 1000.0,
+        )
+    action = str(arguments.get("action", "")).strip()
+    try:
+        if action == "list":
+            rows = [a.model_dump() for a in identity_svc.list_addresses(db, owner_user)]
+            return True, {"addresses": rows}, None, (time.monotonic() - started) * 1000.0
+        if action == "add":
+            created = identity_svc.add_address(
+                db,
+                owner_user,
+                identity_svc.CreateAddressRequest(
+                    label=str(arguments.get("label", "")).strip(),
+                    address_line=str(arguments.get("address_line", "")).strip(),
+                    set_default=bool(arguments.get("set_default", True)),
+                ),
+            )
+            return (
+                True,
+                {"action": "add", "address": created.model_dump()},
+                None,
+                (time.monotonic() - started) * 1000.0,
+            )
+        saved = identity_svc.list_addresses(db, owner_user, city_only=True)
+        addr_id = str(arguments.get("address_id") or "").strip()
+        label_q = str(arguments.get("label") or "").strip().lower()
+        target = None
+        if addr_id:
+            target = next((a for a in saved if a.id == addr_id), None)
+        elif label_q:
+            exact = [a for a in saved if a.label.strip().lower() == label_q]
+            if len(exact) == 1:
+                target = exact[0]
+            else:
+                partial = [
+                    a
+                    for a in saved
+                    if label_q in a.label.strip().lower()
+                    or label_q in (a.address_line or "").lower()
+                ]
+                if len(partial) == 1:
+                    target = partial[0]
+        if target is None:
+            return (
+                False,
+                {
+                    "code": "NOT_FOUND",
+                    "message": "No matching saved address found in your city.",
+                    "saved_addresses": [a.model_dump() for a in saved],
+                },
+                "NOT_FOUND",
+                (time.monotonic() - started) * 1000.0,
+            )
+        if action == "select":
+            selected = identity_svc.select_default_address(db, owner_user, target.id)
+            return (
+                True,
+                {
+                    "action": "select",
+                    "address": selected.model_dump(),
+                    "note": "Default address updated; stale checkout previews invalidated.",
+                },
+                None,
+                (time.monotonic() - started) * 1000.0,
+            )
+        if action == "delete":
+            remaining = [
+                a.model_dump() for a in identity_svc.delete_address(db, owner_user, target.id)
+            ]
+            return (
+                True,
+                {"action": "delete", "deleted_id": target.id, "addresses": remaining},
+                None,
+                (time.monotonic() - started) * 1000.0,
+            )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+        code = str(detail.get("code", "ADDRESS_ERROR"))
+        return False, {**detail, "code": code}, code, (time.monotonic() - started) * 1000.0
+    return (
+        False,
+        {"code": "VALIDATION_ERROR", "message": f"Unsupported address action '{action}'"},
+        "VALIDATION_ERROR",
+        (time.monotonic() - started) * 1000.0,
+    )
 
 
 def _resolve_target_group(
@@ -302,6 +443,21 @@ def _execute_group_order_tool(
     dish_id = str(arguments.get("dish_id", "")).strip()
     qty = int(arguments.get("quantity", 1))
     try:
+        if action == "cancel":
+            cancelled = groups_svc.cancel_group(db, owner_user, str(target["id"]))
+            return (
+                True,
+                {
+                    "action": "cancel",
+                    "group": {
+                        "id": cancelled.id,
+                        "title": cancelled.title,
+                        "status": cancelled.status,
+                    },
+                },
+                None,
+                (time.monotonic() - started) * 1000.0,
+            )
         if action == "add":
             groups_svc.add_group_item(
                 db,
@@ -433,6 +589,7 @@ def _no_match_reply(
     hinglish: bool,
     quantity: int = 1,
     over_budget: list[dict[str, Any]] | None = None,
+    reason_hint: str | None = None,
 ) -> str:
     servings = f" for {quantity} servings" if quantity > 1 else ""
     if over_budget:
@@ -460,7 +617,12 @@ def _no_match_reply(
             f"{allergens or 'none listed'}{eta_txt}.\n"
             "Would you like me to add this, or show more related items above the budget?"
         )
+    if reason_hint and ("closed for serving hours" in reason_hint.lower()):
+        cleaned_hint = reason_hint.split(" Do NOT")[0].strip()
+        return cleaned_hint
     if not alternatives:
+        if reason_hint and "BLOCKED by your immutable" in reason_hint:
+            return reason_hint.split(" Do NOT")[0].strip()
         return (
             "Aapke filters mein koi dish nahi mili. Koi aur dish ya cuisine try karenge?"
             if hinglish
@@ -583,14 +745,20 @@ class AgentController:
         *,
         primary_config: ProviderConfig | None = None,
         fallback_config: ProviderConfig | None = None,
+        fallback_configs: list[ProviderConfig] | None = None,
         llm_fn: LLMCallable | None = None,
-        max_tool_calls_per_turn: int = 6,
+        max_tool_calls_per_turn: int = 12,
         max_turns: int = 20,
         max_repeated_calls: int = 2,
         disable_draft: bool = False,
     ) -> None:
         self.primary_config = primary_config
         self.fallback_config = fallback_config
+        self.fallback_configs: list[ProviderConfig] = (
+            list(fallback_configs)
+            if fallback_configs is not None
+            else ([fallback_config] if fallback_config is not None else [])
+        )
         self._llm_fn = llm_fn
         self.max_tool_calls_per_turn = max_tool_calls_per_turn
         self.max_turns = max_turns
@@ -620,7 +788,7 @@ class AgentController:
         if on_delta is not None:
             return await chat_completion_stream_with_fallback(
                 self.primary_config,
-                self.fallback_config,
+                self.fallback_configs,
                 messages,
                 tools=tools,
                 tool_choice="auto",
@@ -631,7 +799,7 @@ class AgentController:
             )
         return await chat_completion_with_fallback(
             self.primary_config,
-            self.fallback_config,
+            self.fallback_configs,
             messages,
             tools=tools,
             tool_choice="auto",
@@ -646,6 +814,8 @@ class AgentController:
         explicit_dish_ids: list[str] | None = None,
         memory_summary: list[dict[str, str | int]] | None = None,
         active_groups: list[dict[str, Any]] | None = None,
+        saved_addresses: list[dict[str, Any]] | None = None,
+        turn_plan: TurnPlan | None = None,
         reply_hinglish: bool = False,
         edit_invalidated_preview: bool = False,
     ) -> list[dict[str, Any]]:
@@ -662,6 +832,15 @@ class AgentController:
                 " Active open group orders (same-city, host or joined member; privacy-safe): "
                 f"{json.dumps(active_groups)}."
             )
+        if saved_addresses:
+            context_note += (
+                " Saved same-city delivery addresses: "
+                f"{json.dumps(saved_addresses)}."
+            )
+        if turn_plan is not None:
+            plan_block = turn_plan.to_prompt_block()
+            if plan_block:
+                context_note += f"\n\n{plan_block}"
         if memory_summary:
             context_note += (
                 f" Past-order memory (read-only soft preference; never auto-add): "
@@ -1064,18 +1243,46 @@ class AgentController:
             )
 
         active_groups: list[dict[str, Any]] = []
+        saved_addresses: list[dict[str, Any]] = []
         if owner_user is not None:
-            all_schemas = [*all_schemas, _GROUP_ORDER_TOOL_SCHEMA]
+            all_schemas = [*all_schemas, _GROUP_ORDER_TOOL_SCHEMA, _ADDRESS_TOOL_SCHEMA]
             try:
                 active_groups = groups_svc.get_active_group_summaries_for_agent(db, owner_user)
             except Exception:
                 active_groups = []
+            try:
+                saved_addresses = [
+                    a.model_dump() for a in identity_svc.list_addresses(db, owner_user)
+                ]
+            except Exception:
+                saved_addresses = []
+
+        profile_budget = (
+            int(live_cart.constraints.active_budget)
+            if live_cart is not None and live_cart.constraints.active_budget is not None
+            else (
+                int(restrictions["budget"])
+                if isinstance(restrictions.get("budget"), (int, float))
+                else None
+            )
+        )
+        turn_plan = analyze_turn_request(
+            user_text,
+            profile_budget=profile_budget,
+            active_groups=active_groups,
+            saved_addresses=saved_addresses,
+            serving_clock_ist=current_serving_datetime().strftime("%H:%M"),
+        )
+        had_blocker_this_turn = False
 
         calls_used = 0
         seen_signatures: dict[str, int] = {}
-        zero_match_results: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+        zero_match_results: dict[
+            str, tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]
+        ] = {}
         last_safe_alternatives: list[dict[str, Any]] = []
         last_over_budget_matches: list[dict[str, Any]] = []
+        last_no_match_message: str | None = None
         final_reply = ""
         terminated_reason = "completed"
 
@@ -1084,6 +1291,9 @@ class AgentController:
             parse_order_draft(user_text)
             if not self.disable_draft
             and not _GROUP_INTENT_RE.search(user_text)
+            and not turn_plan.is_compound
+            and not turn_plan.has_group_action
+            and not turn_plan.has_address_action
             and turn_index == 1
             and consent.kind == "neutral"
             and session.state in ("IDLE", "BROWSING")
@@ -1146,6 +1356,8 @@ class AgentController:
                 explicit_dish_ids=explicit_dish_ids,
                 memory_summary=memory_summary,
                 active_groups=active_groups,
+                saved_addresses=saved_addresses,
+                turn_plan=turn_plan,
                 reply_hinglish=reply_hinglish,
                 edit_invalidated_preview=edit_invalidated_preview,
             )
@@ -1212,23 +1424,34 @@ class AgentController:
 
             if (
                 llm_resp is not None and not llm_resp.tool_calls and not llm_resp.content.strip()
-                and self.fallback_config is not None and self._llm_fn is None
-                and llm_resp.provider != self.fallback_config.provider
+                and self.fallback_configs and self._llm_fn is None
             ):
-                if streamed_this_step:
-                    await _on_reset()
-                fallback = AgentController(primary_config=self.fallback_config)
-                try:
-                    llm_resp = await fallback._call_llm(
-                        messages,
-                        filtered_schemas,
-                        on_delta=_on_delta if on_event is not None else None,
-                        on_reset=_on_reset if on_event is not None else None,
-                    )
-                    _record_usage(llm_resp)
-                except LLMProviderError:
+                next_fb = next(
+                    (
+                        cfg
+                        for cfg in self.fallback_configs
+                        if (cfg.provider, cfg.model) != (llm_resp.provider, llm_resp.model)
+                    ),
+                    None,
+                )
+                if next_fb is not None:
                     if streamed_this_step:
                         await _on_reset()
+                    fallback = AgentController(
+                        primary_config=next_fb,
+                        fallback_configs=[c for c in self.fallback_configs if c is not next_fb],
+                    )
+                    try:
+                        llm_resp = await fallback._call_llm(
+                            messages,
+                            filtered_schemas,
+                            on_delta=_on_delta if on_event is not None else None,
+                            on_reset=_on_reset if on_event is not None else None,
+                        )
+                        _record_usage(llm_resp)
+                    except LLMProviderError:
+                        if streamed_this_step:
+                            await _on_reset()
 
             if llm_resp is not None and not llm_resp.tool_calls:
                 stripped = llm_resp.content.strip()
@@ -1307,11 +1530,14 @@ class AgentController:
 
                 if tc.name == "search_restaurants":
                     norm_sig = normalize_search_signature(tc.arguments)
-                    if norm_sig in zero_match_results:
+                    if norm_sig in zero_match_results and not turn_plan.is_compound:
                         terminated_reason = "no_match_exhausted"
-                        alts, ob = zero_match_results[norm_sig]
+                        alts, ob, hint = zero_match_results[norm_sig]
                         final_reply = _no_match_reply(
-                            alts, hinglish=reply_hinglish, over_budget=ob
+                            alts,
+                            hinglish=reply_hinglish,
+                            over_budget=ob,
+                            reason_hint=hint,
                         )
                         loop_stopped = True
                         break
@@ -1490,8 +1716,29 @@ class AgentController:
                         active_groups = groups_svc.get_active_group_summaries_for_agent(
                             db, owner_user
                         )
+                elif tc.name == "manage_address":
+                    a_ok, a_data, a_err, a_ms = _execute_address_tool(
+                        db, owner_user, tc.arguments
+                    )
+                    tool_res = MCPToolResult(
+                        ok=a_ok,
+                        data=sanitize_payload(a_data),
+                        error_code=a_err,
+                        latency_ms=a_ms,
+                    )
+                    if a_ok and owner_user is not None:
+                        saved_addresses = [
+                            a.model_dump() for a in identity_svc.list_addresses(db, owner_user)
+                        ]
+                        if tc.arguments.get("action") in ("add", "select", "delete"):
+                            session.pending_confirmation_id = None
+                            refs.pop("pending_preview", None)
+                            if session.state in ("PREVIEW_PENDING", "HIGH_VALUE_PENDING"):
+                                session.state = "CART_ACTIVE"
                 else:
                     tool_res = await mcp_client.call_tool(tc.name, tc.arguments)
+                if not tool_res.ok:
+                    had_blocker_this_turn = True
                 recorded_run = self._record_tool_run(
                     db,
                     session,
@@ -1531,11 +1778,14 @@ class AgentController:
                             norm_sig = normalize_search_signature(tc.arguments)
                             raw_alts = tool_res.data.get("safe_alternatives")
                             raw_ob = tool_res.data.get("over_budget_matches")
+                            raw_msg = tool_res.data.get("message")
                             last_safe_alternatives = raw_alts if isinstance(raw_alts, list) else []
                             last_over_budget_matches = raw_ob if isinstance(raw_ob, list) else []
+                            last_no_match_message = raw_msg if isinstance(raw_msg, str) else None
                             zero_match_results[norm_sig] = (
                                 last_safe_alternatives,
                                 last_over_budget_matches,
+                                last_no_match_message,
                             )
                     restriction_args = tc.arguments
                     if draft_tool is not None and tc.name == "search_restaurants":
@@ -1610,7 +1860,12 @@ class AgentController:
             db.commit()
             db.refresh(session)
 
-            if quote is not None and session.pending_confirmation_id == quote["confirmation_id"]:
+            if (
+                quote is not None
+                and session.pending_confirmation_id == quote["confirmation_id"]
+                and not turn_plan.is_compound
+                and not had_blocker_this_turn
+            ):
                 cart_items = (
                     cart_snapshot["items"]
                     if cart_snapshot.get("version") == quote["cart_version"] else []
@@ -1628,6 +1883,7 @@ class AgentController:
                     last_safe_alternatives,
                     hinglish=reply_hinglish,
                     over_budget=last_over_budget_matches,
+                    reason_hint=last_no_match_message,
                 )
                 loop_stopped = True
 

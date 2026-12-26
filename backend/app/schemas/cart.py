@@ -44,6 +44,8 @@ class CartResponse(BaseModel):
     subtotal: int | float
     eta_minutes: int | None = None
     is_eta_estimated: bool = True
+    serving_status: str | None = None
+    closing_warning: str | None = None
     constraints: CartConstraintsResponse
     warnings: list[str] = Field(default_factory=list)
 

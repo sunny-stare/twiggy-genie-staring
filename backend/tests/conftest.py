@@ -17,6 +17,8 @@ from app.core.database import Base, get_db
 from app.main import app
 
 settings.lifecycle_worker_enabled = False
+# Pin IST clock to 19:00 so both 10:00-23:00 and 18:00-02:00 windows are open in default tests.
+settings.serving_clock_iso = "2026-12-27T19:00:00+05:30"
 
 
 @pytest.fixture(autouse=True)

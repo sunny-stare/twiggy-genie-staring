@@ -2435,15 +2435,29 @@ describe("Delivery address on signup and profile", () => {
     }
   });
 
-  it("loads and updates delivery_address in ProfileModal", async () => {
+  it("loads saved delivery addresses dropdown and adds a new address with +", async () => {
     const user = userEvent.setup();
     const profile: ProfileResponse = {
       ...BASE_PROFILE,
       delivery_address: "12 MG Road",
+      delivery_address_label: "Home",
+      delivery_address_id: "addr_home",
     };
-    const updateSpy = vi.spyOn(api, "updateProfile").mockResolvedValue({
+    vi.spyOn(api, "listAddresses").mockResolvedValue([
+      { id: "addr_home", label: "Home", address_line: "12 MG Road", city: "Bengaluru", is_default: true },
+    ]);
+    const createAddrSpy = vi.spyOn(api, "createAddress").mockResolvedValue({
+      id: "addr_office",
+      label: "Office",
+      address_line: "88 Church Street",
+      city: "Bengaluru",
+      is_default: true,
+    });
+    vi.spyOn(api, "getProfile").mockResolvedValue({
       ...profile,
       delivery_address: "88 Church Street",
+      delivery_address_label: "Office",
+      delivery_address_id: "addr_office",
       version: 2,
     });
     const onSaved = vi.fn().mockResolvedValue(undefined);
@@ -2454,21 +2468,25 @@ describe("Delivery address on signup and profile", () => {
     );
 
     try {
-      const input = screen.getByLabelText("Delivery address") as HTMLInputElement;
-      expect(input.value).toBe("12 MG Road");
-      fireEvent.change(input, { target: { value: "88 Church Street" } });
-      await user.click(screen.getByRole("button", { name: "Save preferences" }));
+      const select = (await screen.findByLabelText("Delivery address")) as HTMLSelectElement;
+      expect(select).toHaveTextContent("Home — 12 MG Road");
 
-      await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
-      expect(updateSpy).toHaveBeenCalledWith(
-        "tok",
-        expect.objectContaining({
-          delivery_address: "88 Church Street",
-          expected_version: 1,
-        }),
-      );
+      await user.click(screen.getByRole("button", { name: "Add new delivery address" }));
+      fireEvent.change(screen.getByLabelText("New address label"), {
+        target: { value: "Office" },
+      });
+      fireEvent.change(screen.getByLabelText("New address line"), {
+        target: { value: "88 Church Street" },
+      });
+      await user.click(screen.getByRole("button", { name: "Save address" }));
+
+      await waitFor(() => expect(createAddrSpy).toHaveBeenCalledTimes(1));
+      expect(createAddrSpy).toHaveBeenCalledWith("tok", {
+        label: "Office",
+        address_line: "88 Church Street",
+        set_default: true,
+      });
       expect(onSaved).toHaveBeenCalled();
-      expect(onClose).toHaveBeenCalled();
     } finally {
       unmount();
     }

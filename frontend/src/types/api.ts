@@ -32,7 +32,23 @@ export interface ProfileResponse {
   city: string;
   budget: number | null;
   delivery_address?: string | null;
+  delivery_address_label?: string | null;
+  delivery_address_id?: string | null;
   version: number;
+}
+
+export interface SavedAddressResponse {
+  id: string;
+  label: string;
+  address_line: string | null;
+  city: string;
+  is_default: boolean;
+}
+
+export interface CreateAddressRequest {
+  label: string;
+  address_line: string;
+  set_default?: boolean;
 }
 
 export interface ProfileUpdateRequest {
@@ -71,6 +87,12 @@ export interface RestaurantDiscoveryItem {
   open_hours: string;
   is_open: boolean;
   price_band: string;
+  serving_status?: string;
+  closes_at?: string | null;
+  opens_at?: string | null;
+  minutes_until_close?: number | null;
+  minutes_until_open?: number | null;
+  closing_warning?: string | null;
   distance_km: number;
   travel_minutes: number;
   min_eta_minutes: number;
@@ -92,6 +114,11 @@ export interface SafeAlternativeItem {
   eta_minutes: number;
   rating: number;
   allergens: string[];
+  open_hours?: string;
+  serving_status?: string;
+  closes_at?: string | null;
+  minutes_until_close?: number | null;
+  closing_warning?: string | null;
 }
 
 export interface SearchRestaurantsResponse {
@@ -336,6 +363,8 @@ export interface CartResponse {
   subtotal: number;
   eta_minutes: number | null;
   is_eta_estimated: boolean;
+  serving_status?: string | null;
+  closing_warning?: string | null;
   constraints: CartConstraintsResponse;
   warnings: string[];
 }

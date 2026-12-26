@@ -621,7 +621,25 @@ export function DiscoveryPanel({
                         </span>
                         <span>·</span>
                         <span className="tabular">{r.distance_km.toFixed(1)} km</span>
+                        {r.serving_status === "CLOSING_SOON" ? (
+                          <>
+                            <span>·</span>
+                            <span className="badge badge-warn">
+                              Closes in {r.minutes_until_close ?? "?"}m
+                            </span>
+                          </>
+                        ) : r.closes_at ? (
+                          <>
+                            <span>·</span>
+                            <span className="tabular">Open till {r.closes_at}</span>
+                          </>
+                        ) : null}
                       </p>
+                      {r.closing_warning && (
+                        <p className="muted" style={{ margin: "0.2rem 0 0", fontSize: "0.78rem" }}>
+                          {r.closing_warning}
+                        </p>
+                      )}
                     </div>
                     <div className="row">
                       <button

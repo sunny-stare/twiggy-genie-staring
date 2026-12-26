@@ -4,6 +4,7 @@ import type {
   AgentToolRunItem,
   AgentTurnResponse,
   AuthResponse,
+  CreateAddressRequest,
   CartResponse,
   DietType,
   EvalTokenRequest,
@@ -15,6 +16,7 @@ import type {
   PreviewOrderResponse,
   ProfileResponse,
   ProfileUpdateRequest,
+  SavedAddressResponse,
   RecommendationsResponse,
   SearchRestaurantsResponse,
   SignupRequest,
@@ -131,6 +133,29 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(body),
     });
+  },
+  listAddresses(token: string): Promise<SavedAddressResponse[]> {
+    return request<SavedAddressResponse[]>("/api/addresses", token);
+  },
+  createAddress(token: string, body: CreateAddressRequest): Promise<SavedAddressResponse> {
+    return request<SavedAddressResponse>("/api/addresses", token, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+  selectDefaultAddress(token: string, addressId: string): Promise<SavedAddressResponse> {
+    return request<SavedAddressResponse>(
+      `/api/addresses/${encodeURIComponent(addressId)}/default`,
+      token,
+      { method: "POST" },
+    );
+  },
+  deleteAddress(token: string, addressId: string): Promise<SavedAddressResponse[]> {
+    return request<SavedAddressResponse[]>(
+      `/api/addresses/${encodeURIComponent(addressId)}`,
+      token,
+      { method: "DELETE" },
+    );
   },
   searchRestaurants(
     token: string,

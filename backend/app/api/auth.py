@@ -15,11 +15,13 @@ from app.core.database import get_db
 from app.models.identity import User, UserSession
 from app.schemas.identity import (
     AuthResponse,
+    CreateAddressRequest,
     EvalTokenRequest,
     EvalTokenResponse,
     LoginRequest,
     ProfileResponse,
     ProfileUpdateRequest,
+    SavedAddressResponse,
     SignupRequest,
 )
 from app.services import identity as identity_svc
@@ -94,3 +96,42 @@ def write_profile(
 ) -> ProfileResponse:
     user, _ = us
     return identity_svc.update_profile(db, user, req)
+
+
+@router.get("/addresses", response_model=list[SavedAddressResponse])
+def list_addresses(
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[SavedAddressResponse]:
+    user, _ = us
+    return identity_svc.list_addresses(db, user, city_only=True)
+
+
+@router.post("/addresses", response_model=SavedAddressResponse, status_code=status.HTTP_201_CREATED)
+def create_address(
+    req: CreateAddressRequest,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SavedAddressResponse:
+    user, _ = us
+    return identity_svc.add_address(db, user, req)
+
+
+@router.post("/addresses/{address_id}/default", response_model=SavedAddressResponse)
+def set_default_address(
+    address_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SavedAddressResponse:
+    user, _ = us
+    return identity_svc.select_default_address(db, user, address_id)
+
+
+@router.delete("/addresses/{address_id}", response_model=list[SavedAddressResponse])
+def remove_address(
+    address_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[SavedAddressResponse]:
+    user, _ = us
+    return identity_svc.delete_address(db, user, address_id)

@@ -49,7 +49,7 @@ def _api_key_for(provider: str) -> str:
 
 def _build_default_controller() -> AgentController:
     primary: ProviderConfig | None = None
-    fallback: ProviderConfig | None = None
+    fallback_configs: list[ProviderConfig] = []
     if settings.llm_provider in PROVIDER_ENDPOINTS and settings.llm_model:
         primary = ProviderConfig(
             provider=cast(ProviderName, settings.llm_provider),
@@ -58,17 +58,38 @@ def _build_default_controller() -> AgentController:
             timeout_seconds=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
         )
-    if settings.llm_fallback_provider in PROVIDER_ENDPOINTS and settings.llm_fallback_model:
-        fallback = ProviderConfig(
-            provider=cast(ProviderName, settings.llm_fallback_provider),
-            model=settings.llm_fallback_model,
-            api_key=_api_key_for(settings.llm_fallback_provider),
-            timeout_seconds=settings.llm_timeout_seconds,
-            max_retries=0,
+    raw_chain = (settings.llm_fallback_chain or "").strip()
+    if raw_chain:
+        for entry in raw_chain.split(","):
+            item = entry.strip()
+            if ":" not in item:
+                continue
+            prov, model = item.split(":", 1)
+            prov = prov.strip()
+            model = model.strip()
+            if prov in PROVIDER_ENDPOINTS and model:
+                fallback_configs.append(
+                    ProviderConfig(
+                        provider=cast(ProviderName, prov),
+                        model=model,
+                        api_key=_api_key_for(prov),
+                        timeout_seconds=settings.llm_timeout_seconds,
+                        max_retries=0,
+                    )
+                )
+    elif settings.llm_fallback_provider in PROVIDER_ENDPOINTS and settings.llm_fallback_model:
+        fallback_configs.append(
+            ProviderConfig(
+                provider=cast(ProviderName, settings.llm_fallback_provider),
+                model=settings.llm_fallback_model,
+                api_key=_api_key_for(settings.llm_fallback_provider),
+                timeout_seconds=settings.llm_timeout_seconds,
+                max_retries=0,
+            )
         )
     return AgentController(
         primary_config=primary,
-        fallback_config=fallback,
+        fallback_configs=fallback_configs,
         max_tool_calls_per_turn=settings.mcp_max_tool_calls_per_turn,
     )
 

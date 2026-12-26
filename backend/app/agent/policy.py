@@ -27,6 +27,7 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "add_to_cart",
             "track_order",
             "manage_group_order",
+            "manage_address",
         }
     ),
     "BROWSING": frozenset(
@@ -37,6 +38,7 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "add_to_cart",
             "track_order",
             "manage_group_order",
+            "manage_address",
         }
     ),
     "CART_ACTIVE": frozenset(
@@ -48,6 +50,7 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "preview_order",
             "track_order",
             "manage_group_order",
+            "manage_address",
         }
     ),
     "PREVIEW_PENDING": frozenset(
@@ -60,6 +63,7 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "place_order",
             "track_order",
             "manage_group_order",
+            "manage_address",
         }
     ),
     "HIGH_VALUE_PENDING": frozenset(
@@ -74,6 +78,7 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "track_order",
             "cancel_order",
             "manage_group_order",
+            "manage_address",
         }
     ),
     "CANCELLED": frozenset(
@@ -84,6 +89,7 @@ ALLOWED_TOOLS_BY_STATE: dict[str, frozenset[str]] = {
             "add_to_cart",
             "track_order",
             "manage_group_order",
+            "manage_address",
         }
     ),
 }
@@ -140,6 +146,10 @@ _TOOL_PARAM_SPECS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "manage_group_order": (
         frozenset({"action"}),
         frozenset({"action", "group_id", "group_title", "dish_id", "quantity"}),
+    ),
+    "manage_address": (
+        frozenset({"action"}),
+        frozenset({"action", "address_id", "label", "address_line", "set_default"}),
     ),
 }
 
@@ -214,8 +224,8 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
                 return False, "quantity must be >= 1 unless remove=true or set_quantity=true"
     if tool_name == "manage_group_order":
         action = str(arguments.get("action", "")).strip()
-        if action not in {"list", "create", "add", "set_quantity", "remove"}:
-            return False, "action must be one of: list, create, add, set_quantity, remove"
+        if action not in {"list", "create", "cancel", "add", "set_quantity", "remove"}:
+            return False, "action must be one of: list, create, cancel, add, set_quantity, remove"
         if action == "create" and "group_title" in arguments:
             gt = arguments["group_title"]
             if gt is not None and (
@@ -232,6 +242,24 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
                 return False, "quantity must be an integer between 0 and 20"
             if action == "add" and qty == 0:
                 return False, "quantity must be >= 1 for action 'add'"
+    if tool_name == "manage_address":
+        action = str(arguments.get("action", "")).strip()
+        if action not in {"list", "add", "select", "delete"}:
+            return False, "action must be one of: list, add, select, delete"
+        if action == "add":
+            lbl = arguments.get("label")
+            line = arguments.get("address_line")
+            if not isinstance(lbl, str) or not lbl.strip():
+                return False, "label is required for manage_address action 'add'"
+            if not isinstance(line, str) or not line.strip():
+                return False, "address_line is required for manage_address action 'add'"
+        if action in {"select", "delete"}:
+            aid = arguments.get("address_id")
+            lbl = arguments.get("label")
+            if (not isinstance(aid, str) or not aid.strip()) and (
+                not isinstance(lbl, str) or not lbl.strip()
+            ):
+                return False, f"address_id or label is required for manage_address '{action}'"
     return True, None
 
 

@@ -148,7 +148,23 @@ class ProfileResponse(BaseModel):
     city: str
     budget: int | None
     delivery_address: str | None = None
+    delivery_address_label: str | None = None
+    delivery_address_id: str | None = None
     version: int
+
+
+class SavedAddressResponse(BaseModel):
+    id: str
+    label: str
+    address_line: str | None = None
+    city: str
+    is_default: bool
+
+
+class CreateAddressRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=64)
+    address_line: str = Field(min_length=1, max_length=255)
+    set_default: bool = True
 
 
 class ProfileUpdateRequest(BaseModel):

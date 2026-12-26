@@ -122,8 +122,9 @@ jobs:
                       "SECRET_KEY": os.environ["SECRET_KEY"],
                       "LLM_PROVIDER": "gemini",
                       "LLM_MODEL": "gemini-3.5-flash-lite",
-                      "LLM_FALLBACK_PROVIDER": "nvidia",
-                      "LLM_FALLBACK_MODEL": "nvidia/nemotron-3.5-lightning-30b-a3b",
+                      "LLM_FALLBACK_CHAIN": "gemini:gemini-3.1-flash-lite",
+                      "LLM_FALLBACK_PROVIDER": "gemini",
+                      "LLM_FALLBACK_MODEL": "gemini-3.1-flash-lite",
                       "LLM_TIMEOUT_SECONDS": "20.0",
                       "LLM_MAX_RETRIES": "0",
                       "NVIDIA_API_KEY": os.environ["NVIDIA_API_KEY"],
@@ -194,6 +195,12 @@ jobs:
 
       - name: Run live deployment smoke checks
         uses: astral-sh/setup-uv@v4
+
+      - name: Apply overnight serving hours (idempotent)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          uv run --directory backend --locked --no-dev python scripts/apply_overnight_hours.py
 
       - name: Verify health, /mcp, and SSE streaming
         run: |

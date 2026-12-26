@@ -42,6 +42,11 @@ class DishSummary(BaseModel):
     eta_minutes: int
     rating: float
     allergens: list[str]
+    open_hours: str = ""
+    serving_status: str = "OPEN"
+    closes_at: str | None = None
+    minutes_until_close: int | None = None
+    closing_warning: str | None = None
     allergens_known: bool
     eligible: bool = True
     metadata_warning: str | None = None
@@ -56,6 +61,12 @@ class RestaurantDiscoveryItem(BaseModel):
     open_hours: str
     is_open: bool
     price_band: str
+    serving_status: str = "OPEN"
+    closes_at: str | None = None
+    opens_at: str | None = None
+    minutes_until_close: int | None = None
+    minutes_until_open: int | None = None
+    closing_warning: str | None = None
     distance_km: float
     travel_minutes: int
     min_eta_minutes: int
@@ -77,6 +88,11 @@ class SafeAlternativeItem(BaseModel):
     eta_minutes: int
     rating: float
     allergens: list[str]
+    open_hours: str = ""
+    serving_status: str = "OPEN"
+    closes_at: str | None = None
+    minutes_until_close: int | None = None
+    closing_warning: str | None = None
 
 
 class SearchRestaurantsResponse(BaseModel):
@@ -104,6 +120,12 @@ class RestaurantInfo(BaseModel):
     open_hours: str
     is_open: bool
     price_band: str
+    serving_status: str = "OPEN"
+    closes_at: str | None = None
+    opens_at: str | None = None
+    minutes_until_close: int | None = None
+    minutes_until_open: int | None = None
+    closing_warning: str | None = None
     distance_km: float | None = None
     travel_minutes: int | None = None
     is_eta_estimated: bool = True
@@ -121,6 +143,11 @@ class MenuDishItem(BaseModel):
     eta_minutes: int | None = None
     rating: float
     allergens: list[str]
+    open_hours: str = ""
+    serving_status: str = "OPEN"
+    closes_at: str | None = None
+    minutes_until_close: int | None = None
+    closing_warning: str | None = None
     allergens_known: bool
     eligible: bool
     error_code: str | None = None

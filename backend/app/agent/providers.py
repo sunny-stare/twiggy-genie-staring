@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -349,7 +349,10 @@ def _build_body(
         if config.provider == "nvidia" and "nemotron" in config.model.lower():
             body["chat_template_kwargs"] = {"enable_thinking": False}
         elif config.provider == "gemini" and config.model.startswith("gemini-3"):
-            body["reasoning_effort"] = "none"
+            # gemini-3.8-* rejects MINIMAL/none with HTTP 400; use "low" there.
+            body["reasoning_effort"] = (
+                "low" if config.model.startswith("gemini-3.8") else "none"
+            )
     if tools:
         body["tools"] = tools
         if tool_choice is not None:
@@ -514,9 +517,19 @@ def _flatten_unsigned_tool_history(messages: list[dict[str, Any]]) -> list[dict[
     return out
 
 
+def _normalize_fallbacks(
+    fallback: ProviderConfig | Sequence[ProviderConfig] | None,
+) -> list[ProviderConfig]:
+    if fallback is None:
+        return []
+    if isinstance(fallback, ProviderConfig):
+        return [fallback]
+    return [cfg for cfg in fallback if cfg is not None]
+
+
 async def chat_completion_with_fallback(
     primary: ProviderConfig,
-    fallback: ProviderConfig | None,
+    fallback: ProviderConfig | Sequence[ProviderConfig] | None,
     messages: list[dict[str, Any]],
     *,
     tools: list[dict[str, Any]] | None = None,
@@ -525,39 +538,30 @@ async def chat_completion_with_fallback(
     max_tokens: int = 1024,
     client: httpx.AsyncClient | None = None,
 ) -> LLMResponse:
-    """Call primary provider, failing over once to fallback on timeout/429/5xx."""
-    primary_messages = (
-        _flatten_unsigned_tool_history(messages)
-        if primary.provider == "gemini"
-        else messages
-    )
-    try:
-        return await chat_completion(
-            primary,
-            primary_messages,
-            tools=tools,
-            tool_choice=tool_choice,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            client=client,
+    """Call primary provider, failing over in order through fallbacks on timeout/429/5xx."""
+    chain = [primary, *_normalize_fallbacks(fallback)]
+    last_err: LLMProviderError | None = None
+    for idx, cfg in enumerate(chain):
+        cfg_messages = (
+            _flatten_unsigned_tool_history(messages) if cfg.provider == "gemini" else messages
         )
-    except LLMProviderError as err:
-        if fallback is not None and is_failover_error(err):
-            retry_messages = (
-                _flatten_unsigned_tool_history(messages)
-                if fallback.provider == "gemini"
-                else messages
-            )
+        try:
             return await chat_completion(
-                fallback,
-                retry_messages,
+                cfg,
+                cfg_messages,
                 tools=tools,
                 tool_choice=tool_choice,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 client=client,
             )
-        raise
+        except LLMProviderError as err:
+            last_err = err
+            if idx + 1 < len(chain) and is_failover_error(err):
+                continue
+            raise
+    assert last_err is not None
+    raise last_err
 
 
 def _parse_stream_tool_calls(
@@ -715,7 +719,7 @@ async def chat_completion_stream(
 
 async def chat_completion_stream_with_fallback(
     primary: ProviderConfig,
-    fallback: ProviderConfig | None,
+    fallback: ProviderConfig | Sequence[ProviderConfig] | None,
     messages: list[dict[str, Any]],
     *,
     tools: list[dict[str, Any]] | None = None,
@@ -726,51 +730,41 @@ async def chat_completion_stream_with_fallback(
     on_reset: Callable[[], Awaitable[None]] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> LLMResponse:
-    """Stream primary provider, resetting partial text & failing over once on timeout/429/5xx."""
-    emitted_any = False
+    """Stream primary, resetting partial text & failing over in order on timeout/429/5xx."""
+    chain = [primary, *_normalize_fallbacks(fallback)]
+    last_err: LLMProviderError | None = None
+    for idx, cfg in enumerate(chain):
+        emitted_any = False
 
-    async def _tracked_delta(piece: str) -> None:
-        nonlocal emitted_any
-        emitted_any = True
-        if on_delta is not None:
-            await on_delta(piece)
+        async def _tracked_delta(piece: str) -> None:
+            nonlocal emitted_any
+            emitted_any = True
+            if on_delta is not None:
+                await on_delta(piece)
 
-    primary_messages = (
-        _flatten_unsigned_tool_history(messages)
-        if primary.provider == "gemini"
-        else messages
-    )
-    try:
-        return await chat_completion_stream(
-            primary,
-            primary_messages,
-            tools=tools,
-            tool_choice=tool_choice,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            on_delta=_tracked_delta,
-            client=client,
+        cfg_messages = (
+            _flatten_unsigned_tool_history(messages) if cfg.provider == "gemini" else messages
         )
-    except LLMProviderError as err:
-        if fallback is not None and is_failover_error(err):
-            if emitted_any and on_reset is not None:
-                await on_reset()
-            retry_messages = (
-                _flatten_unsigned_tool_history(messages)
-                if fallback.provider == "gemini"
-                else messages
-            )
+        try:
             return await chat_completion_stream(
-                fallback,
-                retry_messages,
+                cfg,
+                cfg_messages,
                 tools=tools,
                 tool_choice=tool_choice,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                on_delta=on_delta,
+                on_delta=_tracked_delta,
                 client=client,
             )
-        raise
+        except LLMProviderError as err:
+            last_err = err
+            if idx + 1 < len(chain) and is_failover_error(err):
+                if emitted_any and on_reset is not None:
+                    await on_reset()
+                continue
+            raise
+    assert last_err is not None
+    raise last_err
 
 
 def chat_completion_sync(

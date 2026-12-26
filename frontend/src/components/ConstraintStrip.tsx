@@ -34,7 +34,10 @@ export function ConstraintStrip({ profile, onEdit }: ConstraintStripProps) {
           </span>
           <span className="constraint-pill constraint-pill-city">
             <IconMapPin size={13} />
-            <span>{profile.city}</span>
+            <span>
+              {profile.city}
+              {profile.delivery_address_label ? ` · ${profile.delivery_address_label}` : ""}
+            </span>
           </span>
         </div>
 

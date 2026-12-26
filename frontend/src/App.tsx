@@ -423,14 +423,37 @@ export default function App() {
     }
   }, [token, cart, refreshCart, applyCartUpdate]);
 
-  const handleSessionChange = useCallback((session: AgentSessionResponse) => {
-    setAgentSession(session);
-    try {
-      localStorage.setItem(SESSION_STORAGE_KEY, session.session_id);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const handleSessionChange = useCallback(
+    (session: AgentSessionResponse) => {
+      setAgentSession(session);
+      try {
+        localStorage.setItem(SESSION_STORAGE_KEY, session.session_id);
+      } catch {
+        // ignore
+      }
+      if (
+        token &&
+        session.tool_runs.some(
+          (r) =>
+            r.tool_name === "manage_address" &&
+            r.status === "ok" &&
+            r.result &&
+            r.result.action !== "list",
+        )
+      ) {
+        void api
+          .getProfile(token)
+          .then((fresh) => {
+            setProfile(fresh);
+            return refreshCart();
+          })
+          .catch(() => {
+            // non-blocking
+          });
+      }
+    },
+    [token, refreshCart],
+  );
 
   const handleNewSession = useCallback(async () => {
     if (!token) return;
