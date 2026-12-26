@@ -18,6 +18,7 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
   const [allergens, setAllergens] = useState<string[]>(profile.allergens);
   const [city, setCity] = useState(profile.city);
   const [budget, setBudget] = useState(profile.budget !== null ? String(profile.budget) : "");
+  const [deliveryAddress, setDeliveryAddress] = useState(profile.delivery_address ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useDialogFocus<HTMLDivElement>({
@@ -42,6 +43,7 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
         allergens,
         city,
         budget: budget.trim() === "" ? null : Number(budget),
+        delivery_address: deliveryAddress.trim() || null,
         expected_version: profile.version,
       });
       await onSaved(updated);
@@ -57,6 +59,7 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
           setAllergens(fresh.allergens);
           setCity(fresh.city);
           setBudget(fresh.budget !== null ? String(fresh.budget) : "");
+          setDeliveryAddress(fresh.delivery_address ?? "");
         } catch {
           // keep conflict message
         }
@@ -168,6 +171,20 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
               value={budget}
               onChange={(e) => setBudget(e.target.value)}
               placeholder="Leave blank for no cap"
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="prof-address">Delivery address</label>
+            <input
+              id="prof-address"
+              className="input"
+              type="text"
+              maxLength={255}
+              autoComplete="street-address"
+              value={deliveryAddress}
+              onChange={(e) => setDeliveryAddress(e.target.value)}
+              placeholder="Flat 4B, 100 Feet Rd, Indiranagar"
             />
           </div>
 

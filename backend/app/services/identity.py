@@ -18,7 +18,7 @@ from app.core.security import (
     hash_token,
     verify_password,
 )
-from app.models.identity import User, UserAllergen, UserProfile, UserSession
+from app.models.identity import User, UserAddress, UserAllergen, UserProfile, UserSession
 from app.schemas.identity import (
     EvalTokenRequest,
     ProfileResponse,
@@ -27,6 +27,7 @@ from app.schemas.identity import (
     normalize_allergens,
 )
 from app.services import stream_signals
+from app.services.weather import CITY_COORDS
 
 
 def _issue_session(db: Session, user: User, scope: str, minutes: int) -> str:
@@ -61,6 +62,55 @@ def _paise_to_rupees(paise: int | None) -> int | None:
     return paise // 100
 
 
+def _upsert_default_address(
+    db: Session, user_id: str, city: str, address_line: str | None
+) -> None:
+    cleaned = (address_line or "").strip()
+    existing = db.scalar(
+        select(UserAddress).where(
+            UserAddress.user_id == user_id,
+            UserAddress.is_default.is_(True),
+        )
+    )
+    if not cleaned:
+        if existing is not None:
+            db.delete(existing)
+        return
+    lat, lng = CITY_COORDS.get(city.strip().lower(), (12.9716, 77.5946))
+    if existing is not None:
+        existing.address_line = cleaned
+        existing.city = city.strip()
+        existing.lat = lat
+        existing.lng = lng
+        return
+    db.add(
+        UserAddress(
+            id=f"addr-{uuid.uuid4().hex[:16]}",
+            user_id=user_id,
+            label="Home",
+            address_line=cleaned,
+            city=city.strip(),
+            lat=lat,
+            lng=lng,
+            is_default=True,
+        )
+    )
+
+
+def _get_default_address_line(db: Session, user_id: str) -> str | None:
+    addr = db.scalar(
+        select(UserAddress).where(
+            UserAddress.user_id == user_id,
+            UserAddress.is_default.is_(True),
+        )
+    )
+    if addr is None:
+        return None
+    if addr.address_line:
+        return addr.address_line
+    return addr.label
+
+
 def signup_user(db: Session, req: SignupRequest) -> tuple[User, str]:
     email = req.email.strip().lower()
     existing = db.scalar(select(User).where(User.email == email))
@@ -88,6 +138,8 @@ def signup_user(db: Session, req: SignupRequest) -> tuple[User, str]:
     )
     for allergen in normalize_allergens(req.allergens):
         db.add(UserAllergen(user_id=user.id, allergen=allergen))
+    if req.delivery_address and req.delivery_address.strip():
+        _upsert_default_address(db, user.id, req.city.strip(), req.delivery_address)
     db.flush()
     token = _issue_session(db, user, scope="browser", minutes=settings.access_token_expire_minutes)
     return user, token
@@ -210,6 +262,7 @@ def get_profile(db: Session, user: User) -> ProfileResponse:
         allergens=allergens,
         city=profile.city,
         budget=_paise_to_rupees(profile.budget_paise),
+        delivery_address=_get_default_address_line(db, user.id),
         version=profile.version,
     )
 
@@ -242,6 +295,20 @@ def update_profile(db: Session, user: User, req: ProfileUpdateRequest) -> Profil
         db.execute(delete(UserAllergen).where(UserAllergen.user_id == user.id))
         for allergen in normalize_allergens(req.allergens):
             db.add(UserAllergen(user_id=user.id, allergen=allergen))
+    if "delivery_address" in req.model_fields_set:
+        _upsert_default_address(db, user.id, profile.city, req.delivery_address)
+    elif req.city is not None:
+        existing_addr = db.scalar(
+            select(UserAddress).where(
+                UserAddress.user_id == user.id,
+                UserAddress.is_default.is_(True),
+            )
+        )
+        if existing_addr is not None and existing_addr.city.lower() != profile.city.lower():
+            lat, lng = CITY_COORDS.get(profile.city.strip().lower(), (12.9716, 77.5946))
+            existing_addr.city = profile.city
+            existing_addr.lat = lat
+            existing_addr.lng = lng
     profile.version += 1
     db.commit()
     return get_profile(db, user)

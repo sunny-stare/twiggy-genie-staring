@@ -34,6 +34,7 @@ export function AuthPanel({
   const [allergens, setAllergens] = useState<string[]>([]);
   const [city, setCity] = useState("Bengaluru");
   const [budget, setBudget] = useState("500");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,6 +61,7 @@ export function AuthPanel({
               allergens,
               city,
               budget: Number.isFinite(numericBudget) ? numericBudget : 500,
+              delivery_address: deliveryAddress.trim() || null,
             });
       await onAuthenticated(res.token);
     } catch (err) {
@@ -291,6 +293,20 @@ export function AuthPanel({
                     step={10}
                     value={budget}
                     onChange={(e) => setBudget(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="auth-address">Delivery address</label>
+                  <input
+                    id="auth-address"
+                    className="input"
+                    type="text"
+                    maxLength={255}
+                    autoComplete="street-address"
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    placeholder="Flat 4B, 100 Feet Rd, Indiranagar"
                   />
                 </div>
 

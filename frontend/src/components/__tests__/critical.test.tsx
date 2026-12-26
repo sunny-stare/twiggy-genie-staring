@@ -9,11 +9,13 @@ import type {
   PreviewOrderResponse,
   ProfileResponse,
 } from "../../types/api";
+import { AuthPanel } from "../AuthPanel";
 import { CartDrawer } from "../CartDrawer";
 import { ChatPanel } from "../ChatPanel";
 import { DaypartPoster } from "../DaypartPoster";
 import { GroupOrderPanel } from "../GroupOrderPanel";
 import { OrdersPanel } from "../OrdersPanel";
+import { ProfileModal } from "../ProfileModal";
 import { QuoteModal } from "../QuoteModal";
 import { RecommendationsCard } from "../RecommendationsCard";
 import { ThemeToggle } from "../ThemeToggle";
@@ -2082,5 +2084,76 @@ describe("Batch C: Safety Shield & OrdersPanel ETA/Receipt/Find-Faster", () => {
     } finally {
       cancelSpy.mockRestore();
     }
+  });
+});
+
+describe("Delivery address on signup and profile", () => {
+  it("sends delivery_address during signup", async () => {
+    const user = userEvent.setup();
+    const signupSpy = vi.spyOn(api, "signup").mockResolvedValue({
+      token: "tok_new",
+      user_id: "usr_new",
+    });
+    const onAuth = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <AuthPanel
+        onAuthenticated={onAuth}
+        themeMode="auto"
+        resolvedTheme="morning"
+        onThemeModeChange={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Create account" }));
+    await user.type(screen.getByLabelText("Email"), "addr@example.com");
+    await user.type(screen.getByLabelText("Password"), "StrongPassword123!");
+    await user.type(screen.getByLabelText("Delivery address"), "Flat 4B, Indiranagar");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+
+    await waitFor(() => expect(signupSpy).toHaveBeenCalledTimes(1));
+    expect(signupSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: "addr@example.com",
+        delivery_address: "Flat 4B, Indiranagar",
+      }),
+    );
+    expect(onAuth).toHaveBeenCalledWith("tok_new");
+  });
+
+  it("loads and updates delivery_address in ProfileModal", async () => {
+    const user = userEvent.setup();
+    const profile: ProfileResponse = {
+      ...BASE_PROFILE,
+      delivery_address: "12 MG Road",
+    };
+    const updateSpy = vi.spyOn(api, "updateProfile").mockResolvedValue({
+      ...profile,
+      delivery_address: "88 Church Street",
+      version: 2,
+    });
+    const onSaved = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    render(
+      <ProfileModal token="tok" profile={profile} onClose={onClose} onSaved={onSaved} />,
+    );
+
+    const input = screen.getByLabelText("Delivery address") as HTMLInputElement;
+    expect(input.value).toBe("12 MG Road");
+    await user.clear(input);
+    await user.type(input, "88 Church Street");
+    await user.click(screen.getByRole("button", { name: "Save preferences" }));
+
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+    expect(updateSpy).toHaveBeenCalledWith(
+      "tok",
+      expect.objectContaining({
+        delivery_address: "88 Church Street",
+        expected_version: 1,
+      }),
+    );
+    expect(onSaved).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
   });
 });

@@ -76,6 +76,7 @@ class UserAddress(Base):
         String(64), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
     label: Mapped[str] = mapped_column(String(64), default="Home", nullable=False)
+    address_line: Mapped[str | None] = mapped_column(String(255), nullable=True)
     city: Mapped[str] = mapped_column(String(64), nullable=False)
     lat: Mapped[float] = mapped_column(Float, nullable=False)
     lng: Mapped[float] = mapped_column(Float, nullable=False)
