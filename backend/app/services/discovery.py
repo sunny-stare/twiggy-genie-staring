@@ -54,7 +54,7 @@ _CATEGORY_QUERY_TERMS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _dish_matches_query(dish_name_lower: str, query_term: str) -> bool:
+def dish_matches_query(dish_name_lower: str, query_term: str) -> bool:
     if query_term in dish_name_lower:
         return True
     category_terms = _CATEGORY_QUERY_TERMS.get(query_term)
@@ -191,7 +191,7 @@ def search_restaurants(
                 continue
 
             if query_term is not None and not rest_name_matches:
-                if not _dish_matches_query(dish.name.lower(), query_term):
+                if not dish_matches_query(dish.name.lower(), query_term):
                     continue
 
             if not check_price_bounds(

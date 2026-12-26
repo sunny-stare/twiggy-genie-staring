@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.agent.controller import AgentController, create_session
+from app.agent.draft import parse_order_draft
 from app.agent.mcp_client import MCPToolResult
 from app.agent.policy import (
     extract_explicit_dish_ids,
@@ -17,6 +18,7 @@ from app.agent.policy import (
 )
 from app.agent.providers import LLMResponse, LLMUsage, ToolCall
 from app.models.identity import User
+from app.schemas.cart import CartConstraintsResponse
 from app.schemas.discovery import SearchRestaurantsRequest
 from app.services import discovery as discovery_svc
 from scripts.seed_catalogue import seed_from_dir
@@ -38,6 +40,40 @@ def test_b02_normalize_search_signature_collapses_stopwords() -> None:
     s1 = normalize_search_signature({"city": "Mumbai", "query": "chinese food please"})
     s2 = normalize_search_signature({"city": "mumbai", "query": "Chinese"})
     assert s1 == s2
+
+
+def test_direct_food_requests_are_distinguished_from_browsing() -> None:
+    assert parse_order_draft("a vegetarian breakfast under 250") is not None
+    jain = parse_order_draft("Jain food without wheat")
+    assert jain is not None and jain.diet == "jain" and jain.excluded == ("gluten",)
+    assert parse_order_draft("show vegetarian breakfast options under 250") is None
+    assert parse_order_draft("paneer wraps for three, don't add them yet") is None
+    assert parse_order_draft("which Jain dinner is under 300?") is None
+    assert parse_order_draft("something nice") is None
+
+
+def test_draft_uses_full_serving_cost_and_excludes_alternatives() -> None:
+    draft = parse_order_draft("paneer wraps for two under 500")
+    assert draft is not None
+    constraints = CartConstraintsResponse(
+        effective_diet="veg", effective_allergens=["peanut"], active_budget=700
+    )
+    assert draft.search_arguments(constraints)["max_price"] == 250
+    results = {
+        "restaurants": [{"matching_dishes": [
+            {"id": "wrong_dish", "name": "Paneer curry", "price": 100, "eligible": True},
+            {"id": "too_costly", "name": "Paneer wraps", "price": 250, "eligible": True},
+            {"id": "ineligible", "name": "Paneer wraps", "price": 200, "eligible": False},
+            {"id": "eligible", "name": "Paneer wraps", "price": 249, "eligible": True},
+        ]}],
+        "safe_alternatives": [{"dish_id": "not_requested", "price": 150}],
+    }
+    assert draft.cart_arguments(results, constraints, 4) == {
+        "dish_id": "eligible", "quantity": 2, "expected_version": 4,
+        "extra_diet": "veg", "extra_allergens": ["peanut"], "max_budget_lt": 500,
+    }
+    results["restaurants"] = []
+    assert draft.cart_arguments(results, constraints, 4) is None
 
 
 def test_b03_extract_explicit_dish_ids() -> None:

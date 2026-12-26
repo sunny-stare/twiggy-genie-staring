@@ -1,7 +1,7 @@
 """G2 past-order preference memory, 6 IST dayparts & real weather-aware suggestions.
 
 Strictly read-only and owner-scoped:
-- Derives soft preferences ONLY from the authenticated user's own non-cancelled orders.
+- Derives soft preferences ONLY from the authenticated user's own delivered orders.
 - Revalidates every candidate against current catalogue availability, city, diet,
   allergens, and profile budget before returning it.
 - Fresh users with zero orders receive an empty preference list (never fake memory).
@@ -307,7 +307,7 @@ def _compute_usual_orders(
         db.scalars(
             select(Order)
             .options(selectinload(Order.items))
-            .where(Order.user_id == user.id, Order.status != "CANCELLED")
+            .where(Order.user_id == user.id, Order.status == "DELIVERED")
             .order_by(Order.placed_at.desc())
         ).all()
     )

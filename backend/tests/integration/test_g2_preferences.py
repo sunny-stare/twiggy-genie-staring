@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.models.catalogue import Dish, DishAllergen, Restaurant
 from app.models.identity import User
+from app.models.order import Order
 from app.services import preferences as pref_svc
+from app.services.lifecycle import advance_order_if_due
 from scripts.seed_catalogue import seed_from_dir
 
 DATASET_DIR = Path(__file__).resolve().parents[3] / "data" / "raw" / "twiggy_genie_v1"
@@ -112,24 +114,46 @@ def test_g2_usual_order_isolation_and_allergy_recheck(
         json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
     ).json()["token"]
 
-    _place_order(client, tok_a, "D902")
+    delivered_id = _place_order(client, tok_a, "D902")
     cancelled_id = _place_order(client, tok_a, "D901")
+    headers = {"Authorization": f"Bearer {tok_a}"}
     assert (
         client.post(
             f"/api/orders/{cancelled_id}/cancel",
-            headers={"Authorization": f"Bearer {tok_a}"},
+            headers=headers,
             json={"reason": "test"},
         ).status_code
         == 200
     )
 
-    # User A sees D902 (non-cancelled) and NOT cancelled D901
-    ra = client.get("/api/recommendations", headers={"Authorization": f"Bearer {tok_a}"})
+    order = db_session.get(Order, delivered_id)
+    assert order is not None
+    owner = db_session.get(User, order.user_id)
+    assert owner is not None
+    for status, next_status in (
+        ("PLACED", "ACCEPTED"),
+        ("ACCEPTED", "PREPARING"),
+        ("PREPARING", "OUT_FOR_DELIVERY"),
+        ("OUT_FOR_DELIVERY", "DELIVERED"),
+    ):
+        assert order.status == status
+        pending = client.get("/api/recommendations?include_weather=false", headers=headers)
+        assert pending.status_code == 200
+        assert pending.json()["total_past_orders"] == 0
+        assert pending.json()["usual_orders"] == []
+        assert pref_svc.get_prompt_memory_summary(db_session, owner) == []
+        assert order.next_transition_at is not None
+        assert advance_order_if_due(db_session, delivered_id, now=order.next_transition_at) == (
+            next_status
+        )
+
+    ra = client.get("/api/recommendations?include_weather=false", headers=headers)
     assert ra.status_code == 200
     data_a = ra.json()
     assert data_a["total_past_orders"] == 1
     assert [u["dish_id"] for u in data_a["usual_orders"]] == ["D902"]
     assert "Meghana Demo" in data_a["usual_orders"][0]["prompt_hint"]
+    assert pref_svc.get_prompt_memory_summary(db_session, owner)[0]["dish_id"] == "D902"
 
     # User B MUST NOT see User A's preference memory
     rb = client.get("/api/recommendations", headers={"Authorization": f"Bearer {tok_b}"})

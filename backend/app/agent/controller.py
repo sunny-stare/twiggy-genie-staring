@@ -27,6 +27,7 @@ from app.agent.consent import (
     classify_user_consent,
     make_event,
 )
+from app.agent.draft import parse_order_draft
 from app.agent.mcp_client import MCPToolClient
 from app.agent.policy import (
     allowed_tools_for_state,
@@ -44,11 +45,13 @@ from app.agent.providers import (
     LLMProviderError,
     LLMResponse,
     ProviderConfig,
+    ToolCall,
     chat_completion_stream_with_fallback,
     chat_completion_with_fallback,
 )
 from app.models.agent import AgentMessage, AgentSession, AgentToolRun
 from app.models.identity import User
+from app.schemas.cart import CartResponse
 from app.services import cart as cart_svc
 from app.services import checkout as checkout_svc
 from app.services import identity as identity_svc
@@ -73,16 +76,31 @@ Directions & behavior:
 - If the user asks for a dish that conflicts with their own allergen or diet (e.g., egg
   fried rice with an egg allergy), do NOT add a substitute dish — explain the conflict
   plainly and offer up to 3 safe alternatives from tool output.
-- Action rule: when user clearly wants to order/preview an eligible match ("order ...",
-  "add ...", "order karna hai", "confirm karne se pehle total batana", "preview my cart"),
-  call view_cart/add_to_cart + preview_order in the same turn (even if total > Rs 2000;
-  never place_order). If preview total > Rs 2000, mention two separate approvals are needed.
+- A direct food request can be an order request without the word "order". Treat a named
+  dish with a quantity, "get me" with a meal, or a specific dish or meal with dietary or
+  price requirements as a request to prepare a cart, unless the user asks to browse.
+  For example, "mushroom pulao for two" and "a vegan lunch under 400" call for a cart
+  and preview. "Show me vegan lunches" only calls for options.
+- For an order request, search for an exact eligible match, choose one that meets every
+  requirement, call add_to_cart, then call preview_order in the same turn. Do not stop
+  after a successful search to list options or ask the user to pick when they delegated
+  the choice. Carry any turn budget into add_to_cart as max_budget (or max_budget_lt for
+  a strict limit). For multiple servings, check that the full quantity fits the tighter
+  of the turn and profile budgets, and keep the requested quantity.
+- For "preview my cart", inspect the existing cart if needed and call preview_order.
+  Create the preview even if total > Rs 2000 and explain the two separate approvals.
+  Preparing the cart and preview never authorizes place_order.
 - If ambiguous or open-ended ("something nice", empty-cart "make it two"), ask ONE concise
   clarifying question and do NOT mutate the cart.
 - If the user names an explicit dish ID (e.g. D0251), look up and use that exact ID; never
   substitute silently. If unavailable or wrong city, say so plainly (no auto-add).
+- If the user names a restaurant, add only from an exact match for that restaurant.
+  If the requested restaurant cannot be verified, ask before using another restaurant.
 - When a search returns 0 exact matches, share up to 3 alternatives from tool output and ask
   which they prefer — NEVER auto-add an unrequested alternative.
+- Meal labels such as lunch or dinner are occasions, not literal dish queries. Search
+  with the requested diet, exclusions and price filters. Use a dish or category query
+  when the customer asks for one. Divide a total budget across the requested servings.
 - If BUDGET_EXCEEDED occurs and the active turn cap differs from the profile budget, mention both.
 Style & speed:
 - Keep replies concise, vivid, and warm: max 2-3 dishes unless user asks for more.
@@ -115,6 +133,10 @@ def _utcnow() -> datetime:
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
+
+
+def _draft_tool(name: str, arguments: dict[str, Any]) -> ToolCall:
+    return ToolCall(_new_id("draft"), name, json.dumps(arguments), arguments)
 
 
 _MAX_LLM_RESTAURANTS = 5
@@ -696,6 +718,7 @@ class AgentController:
         terminated_reason = "completed"
 
         has_cart_items = False
+        live_cart: CartResponse | None = None
         if owner_user is not None:
             try:
                 live_cart = cart_svc.get_cart(db, owner_user)
@@ -710,6 +733,23 @@ class AgentController:
             user_text, has_cart_items=has_cart_items
         )
         explicit_dish_ids = extract_explicit_dish_ids(user_text)
+        draft = (
+            parse_order_draft(user_text)
+            if turn_index == 1
+            and consent.kind == "neutral"
+            and not ambiguous_turn
+            and session.state in ("IDLE", "BROWSING")
+            and live_cart is not None
+            and not has_cart_items
+            and self.max_tool_calls_per_turn >= 3
+            else None
+        )
+        next_draft_tool = (
+            _draft_tool("search_restaurants", draft.search_arguments(live_cart.constraints))
+            if draft is not None and live_cart is not None
+            else None
+        )
+        draft_allergens = "none listed"
         reply_hinglish = _is_hinglish_text(user_text)
         memory_summary: list[dict[str, str | int]] = []
         if owner_user is not None:
@@ -757,13 +797,17 @@ class AgentController:
                 streamed_this_step = False
                 await _emit("reply_reset")
 
+            draft_tool = next_draft_tool
+            next_draft_tool = None
+            llm_resp = None
             try:
-                llm_resp = await self._call_llm(
-                    messages,
-                    filtered_schemas,
-                    on_delta=_on_delta if on_event is not None else None,
-                    on_reset=_on_reset if on_event is not None else None,
-                )
+                if draft_tool is None:
+                    llm_resp = await self._call_llm(
+                        messages,
+                        filtered_schemas,
+                        on_delta=_on_delta if on_event is not None else None,
+                        on_reset=_on_reset if on_event is not None else None,
+                    )
             except LLMProviderError as err:
                 safe_err = err.to_safe_dict()
                 fallback_reply = (
@@ -793,7 +837,7 @@ class AgentController:
                     error=safe_err,
                 )
 
-            if not llm_resp.tool_calls:
+            if llm_resp is not None and not llm_resp.tool_calls:
                 stripped = llm_resp.content.strip()
                 if not stripped and self.fallback_config is not None and self._llm_fn is None:
                     # Retry once with fallback provider on empty/truncated primary reply!
@@ -817,6 +861,14 @@ class AgentController:
                             stripped = fb_resp.content.strip()
                     except LLMProviderError:
                         pass
+                if ambiguous_turn and "?" not in stripped:
+                    if streamed_this_step:
+                        await _on_reset()
+                    stripped = (
+                        "Kaunsa dish ya cuisine chahenge?"
+                        if reply_hinglish
+                        else "Which dish or cuisine would you like?"
+                    )
                 if not stripped:
                     terminated_reason = (
                         "truncated_empty_reply"
@@ -843,15 +895,20 @@ class AgentController:
                 db.commit()
                 break
 
+            tool_calls = [draft_tool] if draft_tool is not None else (
+                llm_resp.tool_calls if llm_resp is not None else []
+            )
+            tool_provider = llm_resp.provider if llm_resp is not None else None
+            tool_model = llm_resp.model if llm_resp is not None else None
             # Persist assistant message with exact tool_calls (including extra_content)
-            assistant_tcs = [tc.to_openai_dict() for tc in llm_resp.tool_calls]
+            assistant_tcs = [tc.to_openai_dict() for tc in tool_calls]
             db.add(
                 AgentMessage(
                     id=_new_id("msg"),
                     session_id=session.id,
                     turn_index=turn_index,
                     role="assistant",
-                    content=llm_resp.content or "",
+                    content=llm_resp.content if llm_resp is not None else "",
                     tool_calls_json=json.dumps(assistant_tcs),
                 )
             )
@@ -859,7 +916,7 @@ class AgentController:
             db.refresh(session)
 
             loop_stopped = False
-            for tc in llm_resp.tool_calls:
+            for tc in tool_calls:
                 if calls_used >= self.max_tool_calls_per_turn:
                     terminated_reason = "max_tool_calls_exceeded"
                     final_reply = (
@@ -939,8 +996,8 @@ class AgentController:
                             status="invalid_args",
                             result=payload,
                             error_code="INVALID_TOOL_ARGUMENTS",
-                            provider=llm_resp.provider,
-                            model=llm_resp.model,
+                            provider=tool_provider,
+                            model=tool_model,
                         )
                     )
                     db.add(
@@ -973,8 +1030,8 @@ class AgentController:
                             status="blocked",
                             result=payload,
                             error_code="TOOL_NOT_ALLOWED_IN_STATE",
-                            provider=llm_resp.provider,
-                            model=llm_resp.model,
+                            provider=tool_provider,
+                            model=tool_model,
                         )
                     )
                     db.add(
@@ -1002,8 +1059,8 @@ class AgentController:
                             status="invalid_args",
                             result=payload,
                             error_code="VALIDATION_ERROR",
-                            provider=llm_resp.provider,
-                            model=llm_resp.model,
+                            provider=tool_provider,
+                            model=tool_model,
                         )
                     )
                     db.add(
@@ -1057,8 +1114,8 @@ class AgentController:
                                 status="blocked",
                                 result=payload,
                                 error_code=block_code,
-                                provider=llm_resp.provider,
-                                model=llm_resp.model,
+                                provider=tool_provider,
+                                model=tool_model,
                             )
                         )
                         db.add(
@@ -1090,8 +1147,8 @@ class AgentController:
                     result=tool_res.data,
                     error_code=tool_res.error_code,
                     latency_ms=tool_res.latency_ms,
-                    provider=llm_resp.provider,
-                    model=llm_resp.model,
+                    provider=tool_provider,
+                    model=tool_model,
                 )
                 run_summaries.append(recorded_run)
                 await _emit("tool_call_completed", tool_run=recorded_run)
@@ -1120,7 +1177,13 @@ class AgentController:
                             alts = tool_res.data.get("safe_alternatives")
                             if isinstance(alts, list) and alts:
                                 last_safe_alternatives = alts
-                    restrictions = merge_restrictions(restrictions, tc.name, tc.arguments)
+                    restriction_args = tc.arguments
+                    if draft_tool is not None and tc.name == "search_restaurants":
+                        # The derived per-serving search cap is not a total cart budget.
+                        restriction_args = {
+                            key: value for key, value in tc.arguments.items() if key != "max_price"
+                        }
+                    restrictions = merge_restrictions(restrictions, tc.name, restriction_args)
                     refs = extract_referenced_ids(refs, tc.name, tc.arguments, tool_res.data)
                     new_state, new_conf = next_state_after_tool(
                         session.state,
@@ -1152,6 +1215,48 @@ class AgentController:
                             )
                     session.active_restrictions_json = json.dumps(restrictions)
                     session.referenced_ids_json = json.dumps(refs)
+
+                if draft_tool is not None and draft is not None and live_cart is not None:
+                    final_reply = "I couldn't prepare a checkout preview. Please try again."
+                    if tool_res.ok and tc.name == "search_restaurants":
+                        args = draft.cart_arguments(
+                            tool_res.data, live_cart.constraints, live_cart.version
+                        )
+                        if args is not None:
+                            next_draft_tool = _draft_tool("add_to_cart", args)
+                        else:
+                            final_reply = (
+                                "No exact open-restaurant match fit your current diet, "
+                                "allergen, and budget limits. Would you like a different dish?"
+                            )
+                    elif tool_res.ok and tc.name == "add_to_cart":
+                        cart_item = tool_res.data["items"][0]
+                        draft_allergens = (
+                            ", ".join(a.replace("_", " ") for a in cart_item["allergens"])
+                            or "none listed"
+                        )
+                        next_draft_tool = _draft_tool(
+                            "preview_order", {"expected_version": tool_res.data["version"]}
+                        )
+                    elif tool_res.ok and tc.name == "preview_order":
+                        quote = tool_res.data
+                        item = quote["items"][0]
+                        final_reply = (
+                            f"I added {item['quantity']} × {item['name']} from "
+                            f"{quote['restaurant_name']} (allergens: {draft_allergens}). "
+                            f"Your ₹{quote['total']} checkout "
+                            f"preview is ready. Estimated delivery is {quote['eta_minutes']} min. "
+                            "Review the preview to confirm."
+                        )
+                        if quote["high_value_required"]:
+                            final_reply += " Orders above ₹2,000 require two approvals."
+                    elif tc.name == "preview_order":
+                        final_reply = (
+                            "Your cart was updated. Open it to review the items and try checkout."
+                        )
+                    if next_draft_tool is None:
+                        loop_stopped = True
+                        await _emit("reply_delta", delta=final_reply)
 
             session.updated_at = _utcnow()
             db.commit()
