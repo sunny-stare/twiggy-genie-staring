@@ -591,3 +591,34 @@ async def test_genie_chat_adds_and_updates_active_group_for_host_and_member(
     gview2 = client.get(f"/api/groups/{gid}", headers=hh).json()
     host_items = [it for it in gview2["items"] if it["dish_id"] == "DG02"]
     assert len(host_items) == 1 and host_items[0]["quantity"] == 2
+
+
+def test_pending_preview_snapshot_includes_items_and_restaurant() -> None:
+    from app.agent.consent import build_pending_preview_snapshot
+
+    snap = build_pending_preview_snapshot(
+        {
+            "confirmation_id": "conf_xyz",
+            "restaurant_name": "Chaat Hub 1",
+            "cart_version": 3,
+            "profile_version": 1,
+            "total": 686,
+            "eta_minutes": 25,
+            "items": [
+                {
+                    "dish_id": "D0001",
+                    "name": "Mysore Masala Dosa",
+                    "quantity": 2,
+                    "line_total": 686,
+                }
+            ],
+            "high_value_required": False,
+            "high_value_approved": False,
+            "expires_at": "2026-12-27T01:00:00Z",
+        },
+        created_turn_index=2,
+    )
+    assert snap["restaurant_name"] == "Chaat Hub 1"
+    assert snap["items"] == [
+        {"dish_id": "D0001", "name": "Mysore Masala Dosa", "quantity": 2, "line_total": 686}
+    ]

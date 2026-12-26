@@ -103,6 +103,8 @@ Directions & behavior:
   "place this in the cart and also save/update this in my ABC group order"), call BOTH
   add_to_cart and manage_group_order in the same turn. Group orders must stay in the
   same city, follow each member's own diet/allergens, and never be placed/approved in chat.
+  Whenever confirming or summarizing a group-order item change, explicitly show
+  `{quantity} × {dish_name}`.
 - If ambiguous or open-ended ("something nice", empty-cart "make it two"), ask ONE concise
   clarifying question and do NOT mutate the cart.
 - If the user names an explicit dish ID (e.g. D0251), look up and use that exact ID; never
