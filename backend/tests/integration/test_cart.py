@@ -655,3 +655,80 @@ def test_concurrent_updates_no_silent_overwrite(tmp_path: Path) -> None:
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_clear_cart_and_swap_alternatives_respect_policy(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_cart_fixture(db_session)
+    token_a, _ = _signup_user(
+        client, email="clear_a@example.com", diet="jain", allergens=["peanut"], budget=400
+    )
+    token_b, _ = _signup_user(client, email="clear_b@example.com", diet="veg", budget=500)
+
+    added = client.post(
+        "/api/cart/items",
+        headers=_auth_header(token_a),
+        json={"dish_id": "D101", "quantity": 1},
+    )
+    assert added.status_code == 200, added.text
+    cart = added.json()
+    item_id = cart["items"][0]["id"]
+
+    # Cross-user isolation on alternatives
+    iso = client.get(
+        f"/api/cart/items/{item_id}/alternatives?goal=cheaper",
+        headers=_auth_header(token_b),
+    )
+    assert iso.status_code == 404
+
+    # Cheaper safe alternatives exclude non-jain, peanut, and unknown allergen dishes
+    alts = client.get(
+        f"/api/cart/items/{item_id}/alternatives?goal=cheaper&limit=5",
+        headers=_auth_header(token_a),
+    )
+    assert alts.status_code == 200, alts.text
+    body = alts.json()
+    assert body["current_dish_id"] == "D101"
+    alt_ids = [a["dish_id"] for a in body["alternatives"]]
+    assert "D100" in alt_ids
+    assert "D102" not in alt_ids  # non-jain
+    assert "D104" not in alt_ids  # peanut allergen
+    assert "D105" not in alt_ids  # nonveg
+    assert "D106" not in alt_ids  # unknown allergen metadata
+    assert body["alternatives"][0]["price_delta"] < 0
+    assert body["alternatives"][0]["fits_budget"] is True
+
+    # Invalid goal rejected by query validation
+    assert (
+        client.get(
+            f"/api/cart/items/{item_id}/alternatives?goal=free",
+            headers=_auth_header(token_a),
+        ).status_code
+        == 422
+    )
+
+    # Clear cart stale version rejected
+    stale = client.delete(
+        f"/api/cart?expected_version={cart['version'] + 9}",
+        headers=_auth_header(token_a),
+    )
+    assert stale.status_code == 409
+
+    # Clear cart succeeds and empties restaurant_id
+    cleared = client.delete(
+        f"/api/cart?expected_version={cart['version']}",
+        headers=_auth_header(token_a),
+    )
+    assert cleared.status_code == 200, cleared.text
+    c_body = cleared.json()
+    assert c_body["items"] == []
+    assert c_body["restaurant_id"] is None
+    assert c_body["subtotal"] == 0
+    assert c_body["version"] == cart["version"] + 1
+
+    # Clearing an already-empty cart is idempotent
+    again = client.delete("/api/cart", headers=_auth_header(token_a))
+    assert again.status_code == 200
+    assert again.json()["items"] == []
+

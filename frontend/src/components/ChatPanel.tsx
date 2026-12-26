@@ -10,10 +10,14 @@ import {
   TERMINAL_ORDER_STATUSES,
 } from "../lib/events";
 import type { OrderStreamState } from "../hooks/useOrderEventStream";
+import { extractGroundedDishes, type GroundedChatDish } from "../lib/chatDishes";
 import {
   buildConstraintSummary,
   formatCallCount,
   formatElapsedSeconds,
+  formatEtaLabel,
+  formatSpice,
+  humanizeAllergen,
   humanizeDiet,
 } from "../lib/format";
 import { getMealGreeting, type ResolvedTheme } from "../lib/theme";
@@ -27,6 +31,7 @@ import type {
   RecommendationsResponse,
   TimeBucket,
 } from "../types/api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { DaypartPoster } from "./DaypartPoster";
 import {
   IconCheck,
@@ -137,6 +142,9 @@ export function ChatPanel({
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [addingDishId, setAddingDishId] = useState<string | null>(null);
+  const [addedDishId, setAddedDishId] = useState<string | null>(null);
+  const [dishConflict, setDishConflict] = useState<GroundedChatDish | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const messagesBoxRef = useRef<HTMLDivElement | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -207,6 +215,39 @@ export function ChatPanel({
   const displayToolRuns = isCurrentTurnTrace
     ? lastTurnToolRuns
     : session?.tool_runs ?? [];
+  const groundedDishes = extractGroundedDishes(displayToolRuns, 4);
+
+  async function handleQuickAddDish(dish: GroundedChatDish, replaceRestaurant = false) {
+    setAddingDishId(dish.dish_id);
+    setError(null);
+    try {
+      await api.addCartItem(token, {
+        dish_id: dish.dish_id,
+        quantity: 1,
+        replace_restaurant: replaceRestaurant,
+      });
+      await onRefreshCart();
+      setAddedDishId(dish.dish_id);
+      setDishConflict(null);
+      window.setTimeout(() => {
+        setAddedDishId((cur) => (cur === dish.dish_id ? null : cur));
+      }, 2200);
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.detail &&
+        typeof err.detail === "object" &&
+        "restaurant_conflict" in err.detail
+      ) {
+        setDishConflict(dish);
+      } else {
+        setError(err instanceof ApiError ? err.message : "Could not add dish to cart.");
+      }
+    } finally {
+      setAddingDishId(null);
+    }
+  }
 
   // Announce ONLY genuinely new order status transitions (never hydrated history on load).
   useEffect(() => {
@@ -752,6 +793,82 @@ export function ChatPanel({
           </div>
         )}
 
+        {!busy && groundedDishes.length > 0 && (
+          <div className="chat-dish-tray" aria-label="Verified dishes from live menu">
+            <div className="chat-dish-tray-head">
+              <IconCheck size={12} />
+              <span>Verified from live safe menu</span>
+            </div>
+            <div className="chat-dish-grid">
+              {groundedDishes.map((dish) => {
+                const isAdded = addedDishId === dish.dish_id;
+                return (
+                  <article key={dish.dish_id} className="chat-dish-card">
+                    <div className="between" style={{ gap: "0.4rem", alignItems: "flex-start" }}>
+                      <strong className="chat-dish-name">{dish.name}</strong>
+                      <span className="tabular chat-dish-price">{formatINR(dish.price)}</span>
+                    </div>
+                    <div className="chat-dish-sub">
+                      <span>{dish.restaurant_name}</span>
+                      {dish.eta_minutes !== null && (
+                        <span>· {formatEtaLabel(dish.eta_minutes)}</span>
+                      )}
+                    </div>
+                    <div className="chat-dish-tags">
+                      <span className="badge badge-neutral">{formatSpice(dish.spice_level)}</span>
+                      {dish.source === "safe_alternative" && (
+                        <span className="badge badge-accent">Safe alt</span>
+                      )}
+                      {dish.allergens.length > 0 ? (
+                        <span className="badge badge-warn">
+                          {dish.allergens.map(humanizeAllergen).join(", ")}
+                        </span>
+                      ) : (
+                        <span className="badge badge-ok">No allergens listed</span>
+                      )}
+                    </div>
+                    <div className="chat-dish-actions">
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${isAdded ? "btn-ok" : "btn-primary"}`}
+                        disabled={addingDishId === dish.dish_id}
+                        onClick={() => void handleQuickAddDish(dish)}
+                      >
+                        {isAdded ? (
+                          <>
+                            <IconCheck size={12} />
+                            Added
+                          </>
+                        ) : addingDishId === dish.dish_id ? (
+                          "Adding…"
+                        ) : (
+                          <>
+                            <IconPlus size={12} />
+                            Add
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void sendText(
+                            `Tell me more about ${dish.name} from ${dish.restaurant_name} and preview if it fits my budget.`,
+                            false,
+                          )
+                        }
+                      >
+                        Ask
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {trackedOrders.map((ord) => {
           const isTerminal = TERMINAL_ORDER_STATUSES.has(ord.status);
           const pillState = isTerminal ? "done" : orderStreamState;
@@ -930,6 +1047,17 @@ export function ChatPanel({
           <span className="composer-send-label">{busy ? "Stop" : "Send"}</span>
         </button>
       </form>
+
+      {dishConflict && (
+        <ConfirmDialog
+          title="Replace current cart?"
+          description={`Your cart has items from another restaurant. Replace it with ${dishConflict.name} from ${dishConflict.restaurant_name}?`}
+          confirmLabel="Replace & add"
+          busy={addingDishId === dishConflict.dish_id}
+          onConfirm={() => handleQuickAddDish(dishConflict, true)}
+          onCancel={() => setDishConflict(null)}
+        />
+      )}
     </section>
   );
 }

@@ -1584,3 +1584,215 @@ describe("E2-D Voice IN + OUT controls inside ChatPanel", () => {
     }
   });
 });
+
+describe("Batch A: Grounded chat dish cards & CartDrawer smart swap rescue", () => {
+  it("renders verified dish cards from tool_runs and adds item via API", async () => {
+    const user = userEvent.setup();
+    const addSpy = vi.spyOn(api, "addCartItem").mockResolvedValue({
+      id: "cart_1",
+      restaurant_id: "R085",
+      restaurant_name: "Sweet Corner 85",
+      status: "active",
+      version: 2,
+      items: [],
+      item_count: 1,
+      subtotal: 272,
+      eta_minutes: 19,
+      is_eta_estimated: true,
+      constraints: {
+        effective_diet: "veg",
+        effective_allergens: [],
+        active_budget: 500,
+        active_budget_strict: false,
+        profile_budget: 500,
+      },
+      warnings: [],
+    });
+    const refreshSpy = vi.fn().mockResolvedValue(undefined);
+
+    const session: AgentSessionResponse = {
+      session_id: "ags_cards",
+      state: "BROWSING",
+      turn_count: 1,
+      pending_confirmation_id: null,
+      active_restrictions: {},
+      referenced_ids: {},
+      messages: [
+        { id: "m1", turn_index: 1, role: "assistant", content: "Found a spicy veg pick." },
+      ],
+      tool_runs: [
+        {
+          id: "tr_1",
+          turn_index: 1,
+          tool_name: "search_restaurants",
+          arguments: {},
+          status: "ok",
+          result: {
+            restaurants: [
+              {
+                id: "R085",
+                name: "Sweet Corner 85",
+                matching_dishes: [
+                  {
+                    id: "D2114",
+                    restaurant_id: "R085",
+                    name: "Mysore Masala Dosa",
+                    price: 272,
+                    eta_minutes: 19,
+                    spice_level: 4,
+                    veg_type: "veg",
+                    jain_friendly: false,
+                    allergens: [],
+                    eligible: true,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    try {
+      render(
+        <ChatPanel
+          token="tok"
+          profile={BASE_PROFILE}
+          session={session}
+          onSessionChange={vi.fn()}
+          onRefreshCart={refreshSpy}
+          onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+          onNewSession={vi.fn().mockResolvedValue(undefined)}
+          onGoToMenu={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByText("Verified from live safe menu")).toBeInTheDocument();
+      expect(screen.getByText("Mysore Masala Dosa")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(addSpy).toHaveBeenCalledTimes(1));
+      expect(addSpy).toHaveBeenCalledWith("tok", {
+        dish_id: "D2114",
+        quantity: 1,
+        replace_restaurant: false,
+      });
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      addSpy.mockRestore();
+    }
+  });
+
+  it("supports Clear cart ConfirmDialog and smart over-budget swap rescue", async () => {
+    const user = userEvent.setup();
+    const { CartDrawer } = await import("../CartDrawer");
+    const overCart = {
+      id: "cart_over",
+      restaurant_id: "R085",
+      restaurant_name: "Sweet Corner 85",
+      status: "active",
+      version: 3,
+      items: [
+        {
+          id: "ci_1",
+          dish_id: "D2114",
+          restaurant_id: "R085",
+          name: "Mysore Masala Dosa",
+          veg_type: "veg",
+          jain_friendly: false,
+          spice_level: 4,
+          quantity: 1,
+          unit_price: 420,
+          line_total: 420,
+          prep_minutes: 15,
+          allergens: [],
+          allergens_known: true,
+          eligible: true,
+          metadata_warning: null,
+        },
+      ],
+      item_count: 1,
+      subtotal: 420,
+      eta_minutes: 25,
+      is_eta_estimated: true,
+      constraints: {
+        effective_diet: "veg" as const,
+        effective_allergens: [],
+        active_budget: 300,
+        active_budget_strict: false,
+        profile_budget: 300,
+      },
+      warnings: [],
+    };
+    const altSpy = vi.spyOn(api, "getCartSwapAlternatives").mockResolvedValue({
+      item_id: "ci_1",
+      current_dish_id: "D2114",
+      current_name: "Mysore Masala Dosa",
+      current_price: 420,
+      current_spice_level: 4,
+      current_prep_minutes: 15,
+      restaurant_id: "R085",
+      restaurant_name: "Sweet Corner 85",
+      goal: "cheaper",
+      authorized_budget: 300,
+      current_subtotal: 420,
+      alternatives: [
+        {
+          dish_id: "D2100",
+          name: "Plain Idli",
+          veg_type: "veg",
+          jain_friendly: true,
+          spice_level: 1,
+          price: 180,
+          prep_minutes: 8,
+          eta_minutes: 18,
+          allergens: [],
+          price_delta: -240,
+          spice_delta: -3,
+          eta_delta: -7,
+          projected_subtotal: 180,
+          fits_budget: true,
+          reason: "Saves ₹240 · fits budget · milder (spice 1/5)",
+        },
+      ],
+    });
+    const clearSpy = vi.spyOn(api, "clearCart").mockResolvedValue({
+      ...overCart,
+      version: 4,
+      restaurant_id: null,
+      restaurant_name: null,
+      items: [],
+      item_count: 0,
+      subtotal: 0,
+    });
+    const onCartUpdated = vi.fn();
+
+    try {
+      render(
+        <CartDrawer
+          token="tok"
+          cart={overCart}
+          busy={false}
+          onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+          onCartUpdated={onCartUpdated}
+          onOpenPreview={vi.fn().mockResolvedValue(undefined)}
+        />,
+      );
+
+      await user.click(screen.getByRole("button", { name: "Find cheaper swap" }));
+      await waitFor(() => expect(altSpy).toHaveBeenCalledWith("tok", "ci_1", "cheaper", 6));
+      expect(screen.getByText("Plain Idli")).toBeInTheDocument();
+      expect(screen.getByText("Fits cap")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Clear cart" }));
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toBeInTheDocument();
+      const buttons = screen.getAllByRole("button", { name: "Clear cart" });
+      await user.click(buttons[buttons.length - 1]);
+      await waitFor(() => expect(clearSpy).toHaveBeenCalledWith("tok", 3));
+      expect(onCartUpdated).toHaveBeenCalled();
+    } finally {
+      altSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
+});

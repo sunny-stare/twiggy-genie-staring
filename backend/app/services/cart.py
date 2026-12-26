@@ -20,6 +20,8 @@ from app.schemas.cart import (
     CartConstraintsResponse,
     CartItemResponse,
     CartResponse,
+    CartSwapAlternative,
+    CartSwapAlternativesResponse,
     SwapCartItemRequest,
     UpdateCartConstraintsRequest,
     UpdateCartItemRequest,
@@ -597,6 +599,171 @@ def remove_item(
     db.expire_all()
     refreshed = _load_or_create_cart(db, user.id)
     return _build_cart_response(db, user, refreshed)
+
+
+def clear_cart(
+    db: Session,
+    user: User,
+    *,
+    expected_version: int | None = None,
+) -> CartResponse:
+    """Remove all items from the owner's cart and clear restaurant_id atomically."""
+    cart = _load_or_create_cart(db, user.id, for_update=True)
+    loaded_version = cart.version
+    _check_expected_version(cart, expected_version)
+    if not cart.items and cart.restaurant_id is None:
+        return _build_cart_response(db, user, cart)
+    for item in list(cart.items):
+        db.delete(item)
+    _atomic_bump_version(db, cart.id, loaded_version, restaurant_id=None)
+    db.commit()
+    db.expire_all()
+    refreshed = _load_or_create_cart(db, user.id)
+    return _build_cart_response(db, user, refreshed)
+
+
+def get_swap_alternatives(
+    db: Session,
+    user: User,
+    item_id: str,
+    *,
+    goal: str = "cheaper",
+    limit: int = 5,
+) -> CartSwapAlternativesResponse:
+    """Return policy-safe same-restaurant swap alternatives ranked by goal."""
+    if goal not in ("cheaper", "milder", "faster"):
+        goal = "cheaper"
+    profile = identity_svc.get_profile(db, user)
+    cart = _load_or_create_cart(db, user.id)
+    target = next((i for i in cart.items if i.id == item_id), None)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": f"Cart item {item_id} not found"},
+        )
+    eff_diet, eff_allergens, eff_budget_paise, eff_strict = _effective_constraints(cart, profile)
+    cur_dish, rest = _load_dish_with_restaurant(db, target.dish_id)
+    dishes_map = _load_dishes_map(db, [i.dish_id for i in cart.items])
+    other_items = [i for i in cart.items if i.id != target.id]
+    other_subtotal_paise = sum(
+        (dishes_map[i.dish_id].price_paise if i.dish_id in dishes_map else i.unit_price_paise)
+        * i.quantity
+        for i in other_items
+    )
+    current_subtotal_paise = other_subtotal_paise + cur_dish.price_paise * target.quantity
+
+    location = resolve_user_location(db, user.id, profile.city)
+    dist_km: float | None = None
+    if location is not None and rest.city.strip().lower() == profile.city.lower():
+        origin_lat, origin_lng, _ = location
+        dist_km = haversine_km(origin_lat, origin_lng, rest.lat, rest.lng)
+
+    candidates = db.scalars(
+        select(Dish)
+        .options(selectinload(Dish.allergens))
+        .where(Dish.restaurant_id == rest.id, Dish.id != cur_dish.id)
+    ).all()
+
+    scored: list[tuple[tuple[int, int, int, int, str], CartSwapAlternative]] = []
+    for cand in candidates:
+        decision = evaluate_dish_eligibility(
+            cand,
+            rest,
+            user_city=profile.city,
+            user_diet=eff_diet,
+            user_allergens=eff_allergens,
+        )
+        if not decision.eligible:
+            continue
+        projected_paise = other_subtotal_paise + cand.price_paise * target.quantity
+        fits = _is_within_budget(projected_paise, eff_budget_paise, strict=eff_strict)
+        price_delta_paise = (cand.price_paise - cur_dish.price_paise) * target.quantity
+        spice_delta = cand.spice_level - cur_dish.spice_level
+        eta_delta = cand.prep_minutes - cur_dish.prep_minutes
+        eta_val = (
+            compute_cart_eta_minutes(dist_km, [cand.prep_minutes])
+            if dist_km is not None
+            else None
+        )
+
+        reasons: list[str] = []
+        if price_delta_paise < 0:
+            reasons.append(f"Saves ₹{paise_to_rupees_value(-price_delta_paise)}")
+        elif price_delta_paise == 0:
+            reasons.append("Same price")
+        if eff_budget_paise is not None and fits and current_subtotal_paise > eff_budget_paise:
+            reasons.append("fits budget")
+        if spice_delta < 0:
+            reasons.append(f"milder (spice {cand.spice_level}/5)")
+        if eta_delta < 0:
+            reasons.append(f"~{-eta_delta} min faster")
+        reason_text = " · ".join(reasons) if reasons else f"Spice {cand.spice_level}/5"
+
+        if goal == "milder":
+            sort_key = (
+                0 if cand.spice_level < cur_dish.spice_level else 1,
+                cand.spice_level,
+                cand.price_paise,
+                cand.prep_minutes,
+                cand.name,
+            )
+        elif goal == "faster":
+            sort_key = (
+                0 if cand.prep_minutes < cur_dish.prep_minutes else 1,
+                cand.prep_minutes,
+                cand.price_paise,
+                cand.spice_level,
+                cand.name,
+            )
+        else:
+            sort_key = (
+                0 if fits else 1,
+                0 if price_delta_paise < 0 else 1,
+                cand.price_paise,
+                cand.prep_minutes,
+                cand.name,
+            )
+
+        scored.append(
+            (
+                sort_key,
+                CartSwapAlternative(
+                    dish_id=cand.id,
+                    name=cand.name,
+                    veg_type=cand.veg_type,
+                    jain_friendly=cand.jain_friendly,
+                    spice_level=cand.spice_level,
+                    price=paise_to_rupees_value(cand.price_paise),
+                    prep_minutes=cand.prep_minutes,
+                    eta_minutes=eta_val,
+                    allergens=normalize_allergens([a.allergen for a in cand.allergens]),
+                    price_delta=paise_to_rupees_value(price_delta_paise),
+                    spice_delta=spice_delta,
+                    eta_delta=eta_delta,
+                    projected_subtotal=paise_to_rupees_value(projected_paise),
+                    fits_budget=fits,
+                    reason=reason_text,
+                ),
+            )
+        )
+
+    scored.sort(key=lambda pair: pair[0])
+    return CartSwapAlternativesResponse(
+        item_id=target.id,
+        current_dish_id=cur_dish.id,
+        current_name=cur_dish.name,
+        current_price=paise_to_rupees_value(cur_dish.price_paise),
+        current_spice_level=cur_dish.spice_level,
+        current_prep_minutes=cur_dish.prep_minutes,
+        restaurant_id=rest.id,
+        restaurant_name=rest.name,
+        goal=goal,
+        authorized_budget=(
+            paise_to_rupees_value(eff_budget_paise) if eff_budget_paise is not None else None
+        ),
+        current_subtotal=paise_to_rupees_value(current_subtotal_paise),
+        alternatives=[alt for _, alt in scored[: max(1, min(limit, 10))]],
+    )
 
 
 def swap_item(
