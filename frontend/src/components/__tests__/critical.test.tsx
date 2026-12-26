@@ -1468,6 +1468,117 @@ describe("E2-D Voice IN + OUT controls inside ChatPanel", () => {
     }
   });
 
+  it("appends across reactivations without clearing and waits after speech pauses", async () => {
+    const user = userEvent.setup();
+    const win = window as unknown as Record<string, unknown>;
+    const origSR = win.SpeechRecognition;
+    const stopSpy = vi.fn();
+    const instanceHolder: {
+      current: {
+        continuous: boolean;
+        onresult: ((ev: unknown) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      } | null;
+    } = { current: null };
+
+    class FakeContinuousSR {
+      lang = "en-IN";
+      interimResults = true;
+      continuous = false;
+      onresult: ((ev: unknown) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      constructor() {
+        instanceHolder.current = this;
+      }
+      start = vi.fn();
+      stop = stopSpy;
+      abort = vi.fn();
+    }
+    win.SpeechRecognition = FakeContinuousSR;
+
+    try {
+      render(
+        <ChatPanel
+          token="tok"
+          profile={BASE_PROFILE}
+          session={makePendingSession({ total: 500, highValueRequired: false })}
+          onSessionChange={vi.fn()}
+          onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+          onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+          onNewSession={vi.fn().mockResolvedValue(undefined)}
+          onGoToMenu={vi.fn()}
+        />,
+      );
+
+      const input = screen.getByLabelText("Message Twiggy Genie");
+      fireEvent.change(input, { target: { value: "Veg dosa" } });
+
+      // Session 1: keeps existing text and replaces only interim suffix
+      await user.click(screen.getByRole("button", { name: "Start voice input" }));
+      expect(instanceHolder.current?.continuous).toBe(true);
+      act(() => {
+        instanceHolder.current?.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: false, 0: { transcript: "under" } }],
+        });
+      });
+      expect(input).toHaveValue("Veg dosa under");
+      act(() => {
+        instanceHolder.current?.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: "under 300" } }],
+        });
+      });
+      expect(input).toHaveValue("Veg dosa under 300");
+
+      // Stop session 1 and reactivate session 2: appends without clearing!
+      await user.click(screen.getByRole("button", { name: "Stop voice input" }));
+      stopSpy.mockClear();
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+        act(() => {
+          instanceHolder.current?.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal: true, 0: { transcript: "no peanuts" } }],
+          });
+        });
+        expect(input).toHaveValue("Veg dosa under 300 no peanuts");
+
+        // After 1000ms user speaks again -> timer resets, does not stop yet
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+        expect(stopSpy).not.toHaveBeenCalled();
+        act(() => {
+          instanceHolder.current?.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal: true, 0: { transcript: "no peanuts please" } }],
+          });
+        });
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+        expect(stopSpy).not.toHaveBeenCalled();
+
+        // Full 1800ms silence after last result stops recognition cleanly
+        act(() => {
+          vi.advanceTimersByTime(850);
+        });
+        expect(stopSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      win.SpeechRecognition = origSR;
+    }
+  });
+
   it("keeps TTS opt-in OFF by default and speaks only new assistant replies when enabled", async () => {
     const user = userEvent.setup();
     const win = window as unknown as Record<string, unknown>;
