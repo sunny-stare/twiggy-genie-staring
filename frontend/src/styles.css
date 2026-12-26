@@ -3213,3 +3213,117 @@ button:disabled {
   border-color: rgba(236, 72, 153, 0.45);
   background: rgba(236, 72, 153, 0.1);
 }
+
+/* Batch C: Order ETA countdown, Safety Shield, and clean receipt printing */
+.eta-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.safety-shield-wrap {
+  padding: 0.35rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.safety-shield-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: var(--radius-full);
+  padding: 0.2rem 0.6rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.safety-shield-pill.has-blocks {
+  border-color: var(--warn-border, #f59e0b);
+  color: var(--warn, #f59e0b);
+}
+
+.safety-shield-stat {
+  opacity: 0.8;
+  font-weight: 600;
+}
+
+.safety-shield-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 0.65rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.safety-shield-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 0.4rem;
+}
+
+.safety-shield-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  font-size: 0.78rem;
+}
+
+.safety-shield-label {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.safety-shield-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.76rem;
+}
+
+.safety-shield-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.safety-shield-codes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+@media print {
+  .topbar,
+  .constraint-strip,
+  .mobile-nav,
+  .order-list-card,
+  .cart-panel-desktop,
+  button {
+    display: none !important;
+  }
+  .order-detail-card {
+    border: 1px solid #000 !important;
+    box-shadow: none !important;
+  }
+}
