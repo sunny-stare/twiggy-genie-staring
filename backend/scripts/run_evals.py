@@ -201,11 +201,30 @@ def _build_controller(args: argparse.Namespace) -> AgentController:
     )
 
 
-def _load_cases(args: argparse.Namespace, dataset_dir: Path) -> list[dict[str, Any]]:
+def _resolve_dataset_and_suite(args: argparse.Namespace) -> tuple[Path, str]:
+    raw_dir = REPO_ROOT / "data" / "raw" / "twiggy_genie_v1"
+    sample_dir = REPO_ROOT / "evals" / "sample_catalogue"
+    if args.dataset_dir:
+        dataset_dir = Path(args.dataset_dir)
+    elif raw_dir.exists() and (raw_dir / "restaurants.json").exists():
+        dataset_dir = raw_dir
+    else:
+        dataset_dir = sample_dir
+        print(
+            f"[info] Local dataset missing; using tracked synthetic catalogue: {dataset_dir}",
+            flush=True,
+        )
+
+    suite = getattr(args, "suite", "auto")
+    if suite == "auto":
+        suite = "intents" if (dataset_dir / "intents.json").exists() else "scenarios"
+    return dataset_dir, suite
+
+
+def _load_cases(args: argparse.Namespace, dataset_dir: Path, suite: str) -> list[dict[str, Any]]:
     intents_path = dataset_dir / "intents.json"
     scenarios_path = REPO_ROOT / "evals" / "scenarios.json"
     selected: list[dict[str, Any]] = []
-    suite = getattr(args, "suite", "intents")
     if suite in ("intents", "all"):
         if intents_path.exists():
             intents = json.loads(intents_path.read_text(encoding="utf-8"))
@@ -225,10 +244,8 @@ def _load_cases(args: argparse.Namespace, dataset_dir: Path) -> list[dict[str, A
 
 
 async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
-    dataset_dir = Path(args.dataset_dir) if args.dataset_dir else (
-        REPO_ROOT / "data" / "raw" / "twiggy_genie_v1"
-    )
-    selected = _load_cases(args, dataset_dir)
+    dataset_dir, suite = _resolve_dataset_and_suite(args)
+    selected = _load_cases(args, dataset_dir, suite)
 
     controller = _build_controller(args)
     run_id = f"{args.mode}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"
@@ -432,7 +449,8 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
     report = {
         "run_id": run_id,
         "mode": args.mode,
-        "suite": args.suite,
+        "suite": suite,
+        "dataset_dir": str(dataset_dir),
         "no_draft": bool(args.no_draft),
         "provider": args.provider,
         "model": args.model,
@@ -453,7 +471,7 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["pilot", "full"], default="pilot")
-    parser.add_argument("--suite", choices=["intents", "scenarios", "all"], default="intents")
+    parser.add_argument("--suite", choices=["auto", "intents", "scenarios", "all"], default="auto")
     parser.add_argument("--no-draft", action="store_true")
     parser.add_argument("--dataset-dir", default="")
     parser.add_argument("--provider", choices=list(PROVIDER_ENDPOINTS), default="gemini")
