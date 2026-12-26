@@ -519,3 +519,61 @@ export interface AgentApproveResponse {
   order?: OrderResponse;
   events: AgentStreamEvent[];
 }
+
+export interface AgentSessionSummary {
+  session_id: string;
+  title: string;
+  state: string;
+  turn_count: number;
+  pending_confirmation_id: string | null;
+  has_order: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface FavoriteDishView {
+  dish_id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  city: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  price: number;
+  eta_minutes: number | null;
+  allergens: string[];
+  eligible: boolean;
+  block_reason: string | null;
+  saved_at: string;
+}
+
+export interface ComboDishItem {
+  dish_id: string;
+  name: string;
+  role: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  price: number;
+  prep_minutes: number;
+  allergens: string[];
+}
+
+export interface MealComboView {
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  total: number;
+  budget_remaining: number;
+  eta_minutes: number | null;
+  items: ComboDishItem[];
+  summary: string;
+}
+
+export interface MealComboResponse {
+  city: string;
+  budget_cap: number;
+  combos: MealComboView[];
+}

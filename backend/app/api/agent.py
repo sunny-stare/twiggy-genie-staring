@@ -6,9 +6,10 @@ import asyncio
 import json
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agent.consent import check_preview_freshness, make_event
@@ -108,6 +109,43 @@ def _serialize_session(session: AgentSession) -> dict[str, Any]:
     }
 
 
+def _serialize_session_summary(session: AgentSession) -> dict[str, Any]:
+    first_user = next(
+        (m.content.strip() for m in session.messages if m.role == "user" and m.content.strip()),
+        "",
+    )
+    title = (first_user[:52] + "…") if len(first_user) > 52 else (first_user or "New conversation")
+    has_order = any(
+        r.tool_name == "place_order" and r.status == "ok" for r in session.tool_runs
+    )
+    return {
+        "session_id": session.id,
+        "title": title,
+        "state": session.state,
+        "turn_count": session.turn_count,
+        "pending_confirmation_id": session.pending_confirmation_id,
+        "has_order": has_order,
+        "created_at": session.created_at.isoformat() if session.created_at else None,
+        "updated_at": session.updated_at.isoformat() if session.updated_at else None,
+    }
+
+
+@router.get("/sessions")
+def list_agent_sessions(
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+    limit: int = Query(default=20, ge=1, le=50),
+) -> list[dict[str, Any]]:
+    user, _ = us
+    rows = db.scalars(
+        select(AgentSession)
+        .where(AgentSession.user_id == user.id)
+        .order_by(AgentSession.updated_at.desc())
+        .limit(limit)
+    ).all()
+    return [_serialize_session_summary(s) for s in rows]
+
+
 @router.post("/sessions", status_code=status.HTTP_201_CREATED)
 def create_agent_session(
     us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
@@ -116,6 +154,23 @@ def create_agent_session(
     user, _ = us
     session = create_session(db, user)
     return _serialize_session(session)
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_agent_session(
+    session_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> None:
+    user, _ = us
+    session = get_owned_session(db, user, session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Agent session not found"},
+        )
+    db.delete(session)
+    db.commit()
 
 
 @router.get("/sessions/{session_id}")

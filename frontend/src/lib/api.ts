@@ -351,6 +351,49 @@ export const api = {
   createAgentSession(token: string): Promise<AgentSessionResponse> {
     return request<AgentSessionResponse>("/api/agent/sessions", token, { method: "POST" });
   },
+  listAgentSessions(
+    token: string,
+    limit = 20,
+  ): Promise<import("../types/api").AgentSessionSummary[]> {
+    return request<import("../types/api").AgentSessionSummary[]>(
+      `/api/agent/sessions?limit=${limit}`,
+      token,
+    );
+  },
+  deleteAgentSession(token: string, sessionId: string): Promise<void> {
+    return request<void>(`/api/agent/sessions/${encodeURIComponent(sessionId)}`, token, {
+      method: "DELETE",
+    });
+  },
+  listFavorites(token: string): Promise<import("../types/api").FavoriteDishView[]> {
+    return request<import("../types/api").FavoriteDishView[]>("/api/favorites", token);
+  },
+  addFavorite(token: string, dishId: string): Promise<import("../types/api").FavoriteDishView[]> {
+    return request<import("../types/api").FavoriteDishView[]>(
+      `/api/favorites/${encodeURIComponent(dishId)}`,
+      token,
+      { method: "POST" },
+    );
+  },
+  removeFavorite(token: string, dishId: string): Promise<void> {
+    return request<void>(`/api/favorites/${encodeURIComponent(dishId)}`, token, {
+      method: "DELETE",
+    });
+  },
+  getMealCombos(
+    token: string,
+    params: { max_budget?: number; spicy?: boolean; limit?: number } = {},
+  ): Promise<import("../types/api").MealComboResponse> {
+    const qs = new URLSearchParams();
+    if (params.max_budget !== undefined) qs.set("max_budget", String(params.max_budget));
+    if (params.spicy) qs.set("spicy", "true");
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    const q = qs.toString();
+    return request<import("../types/api").MealComboResponse>(
+      `/api/recommendations/combo${q ? `?${q}` : ""}`,
+      token,
+    );
+  },
   getAgentSession(token: string, sessionId: string): Promise<AgentSessionResponse> {
     return request<AgentSessionResponse>(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}`,

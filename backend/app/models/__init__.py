@@ -3,6 +3,7 @@
 from app.models.agent import AgentMessage, AgentSession, AgentToolRun
 from app.models.cart import Cart, CartItem
 from app.models.catalogue import Dish, DishAllergen, Restaurant
+from app.models.favorites import SavedDish
 from app.models.group import GroupOrder, GroupOrderItem, GroupOrderMember
 from app.models.identity import User, UserAddress, UserAllergen, UserProfile, UserSession
 from app.models.order import Order, OrderConfirmation, OrderEvent, OrderItem
@@ -23,6 +24,7 @@ __all__ = [
     "OrderEvent",
     "OrderItem",
     "Restaurant",
+    "SavedDish",
     "User",
     "UserAddress",
     "UserAllergen",

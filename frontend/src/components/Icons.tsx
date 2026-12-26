@@ -380,3 +380,21 @@ export function IconCloudRain({ size = 15, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function IconHeart({ size = 15, filled = false, ...props }: IconProps & { filled?: boolean }) {
+  return (
+    <svg {...baseProps(size, props)} fill={filled ? "currentColor" : "none"}>
+      <path d="M12 20.5s-7-4.6-9.2-8.7C1 8.5 3.2 5 6.8 5c2 0 3.6 1.1 5.2 2.9C13.6 6.1 15.2 5 17.2 5c3.6 0 5.8 3.5 4 6.8-2.2 4.1-9.2 8.7-9.2 8.7z" />
+    </svg>
+  );
+}
+
+export function IconHistory({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
