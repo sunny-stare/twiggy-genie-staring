@@ -52,19 +52,29 @@ export function isSpeechSynthesisSupported(): boolean {
 export function stripMarkdownForSpeech(text: string): string {
   return text
     .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\*([^*]+)\*/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
     .replace(/\|/g, " ")
     .replace(/[-]{3,}/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
+export function truncateSpeechAtWord(text: string, maxChars = 500): string {
+  if (text.length <= maxChars) return text;
+  const slice = text.slice(0, maxChars);
+  const lastSpace = slice.lastIndexOf(" ");
+  const clean = lastSpace > maxChars * 0.5 ? slice.slice(0, lastSpace) : slice;
+  return clean.trimEnd();
+}
+
 export function speakReply(text: string, lang: VoiceLang = "en-IN"): boolean {
   if (!isSpeechSynthesisSupported()) return false;
-  const clean = stripMarkdownForSpeech(text).slice(0, 500);
+  const clean = truncateSpeechAtWord(stripMarkdownForSpeech(text), 500);
   if (!clean) return false;
   try {
     window.speechSynthesis.cancel();

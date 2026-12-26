@@ -194,6 +194,17 @@ test("markdown parser safely tokenizes bold, italic, code, and lists", () => {
   assert.equal(blocks[1].items.length, 2);
   assert.equal(blocks[2].type, "ol");
   assert.equal(blocks[2].items.length, 2);
+  assert.equal(blocks[2].start, undefined);
+
+  const interrupted = parseMarkdownBlocks(
+    "1. **Kadai Paneer**\n- Price: Rs 272\n2. **Schezwan Fried Rice**\n- Price: Rs 286",
+  );
+  assert.equal(interrupted.length, 4);
+  assert.equal(interrupted[0].type, "ol");
+  assert.equal(interrupted[0].start, undefined);
+  assert.equal(interrupted[1].type, "ul");
+  assert.equal(interrupted[2].type, "ol");
+  assert.equal(interrupted[2].start, 2);
 });
 
 test("theme helpers map morning/afternoon/night hours, greetings, and cycle order", () => {

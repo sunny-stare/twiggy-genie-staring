@@ -254,6 +254,7 @@ export function ChatPanel({
   ]);
 
   function handleStopTurn() {
+    cancelSpeech();
     if (streamAbortRef.current && !streamAbortRef.current.signal.aborted) {
       streamAbortRef.current.abort();
     }
@@ -262,6 +263,7 @@ export function ChatPanel({
   async function sendText(text: string, fromComposer = false) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
+    cancelSpeech();
     const abortCtrl = new AbortController();
     streamAbortRef.current = abortCtrl;
     setError(null);
