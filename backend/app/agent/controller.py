@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from sqlalchemy.orm import Session
 
@@ -50,6 +51,7 @@ from app.agent.providers import (
     chat_completion_stream_with_fallback,
     chat_completion_with_fallback,
 )
+from app.core.config import settings
 from app.models.agent import AgentMessage, AgentSession, AgentToolRun
 from app.models.identity import User
 from app.schemas.cart import CartResponse
@@ -97,13 +99,16 @@ Directions & behavior:
   quantity (quantity=0 removes), remove=true to remove dish_id, or swap_dish_id=<old>
   with dish_id=<new> to swap dishes (keep old quantity unless set_quantity=true). After
   any edit, call preview_order before asking to place the order.
-- For an active open group order (whether the user created it or joined it), use
-  manage_group_order (action=list|add|set_quantity|remove, matching group_id or
-  group_title). For personal cart use add_to_cart. When the user asks for BOTH (e.g.,
-  "place this in the cart and also save/update this in my ABC group order"), call BOTH
-  add_to_cart and manage_group_order in the same turn. Group orders must stay in the
-  same city, follow each member's own diet/allergens, and never be placed/approved in chat.
-  Whenever confirming or summarizing a group-order item change, explicitly show
+- To create or manage an open group order (whether created or joined), use
+  manage_group_order (action=list|create|add|set_quantity|remove, using group_title to
+  create or group_id/group_title to match). Never claim a group was created unless
+  action=create succeeded. On create, share the exact returned `share_url` immediately
+  (invite links are shown once at creation; no dish is required before sharing). For
+  personal cart use add_to_cart. When the user asks for BOTH (e.g., "place this in the
+  cart and also save/update this in my ABC group order"), call BOTH add_to_cart and
+  manage_group_order in the same turn. Group orders must stay in the same city, follow
+  each member's own diet/allergens, and never be placed/approved in chat. Whenever
+  confirming or summarizing a group-order item change, explicitly show
   `{quantity} × {dish_name}`.
 - If ambiguous or open-ended ("something nice", empty-cart "make it two"), ask ONE concise
   clarifying question and do NOT mutate the cart.
@@ -149,16 +154,17 @@ _GROUP_ORDER_TOOL_SCHEMA: dict[str, Any] = {
     "function": {
         "name": "manage_group_order",
         "description": (
-            "List, add, set exact quantity (0 removes), or remove THIS user's dish in an active "
-            "open same-city group order (whether the user created or joined it). "
-            "Never places or approves group checkout."
+            "List, create a new open same-city group order (returning its one-time shareable "
+            "invite link; no dish required first), or add, set exact quantity (0 removes), or "
+            "remove THIS user's dish in an active open same-city group order (whether the user "
+            "created or joined it). Never places or approves group checkout."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "add", "set_quantity", "remove"],
+                    "enum": ["list", "create", "add", "set_quantity", "remove"],
                 },
                 "group_id": {"type": "string"},
                 "group_title": {"type": "string"},
@@ -240,6 +246,43 @@ def _execute_group_order_tool(
         return (
             True,
             {"groups": active},
+            None,
+            (time.monotonic() - started) * 1000.0,
+        )
+    if action == "create":
+        raw_title = str(arguments.get("group_title") or "").strip() or "Team lunch"
+        try:
+            created = groups_svc.create_group(
+                db, owner_user, groups_svc.CreateGroupRequest(title=raw_title)
+            )
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+            code = str(detail.get("code", "GROUP_ERROR"))
+            return False, {**detail, "code": code}, code, (time.monotonic() - started) * 1000.0
+        base_url = settings.cors_origins[0].rstrip("/") if settings.cors_origins else ""
+        share_url = (
+            f"{base_url}/?group={quote(created.invite_token, safe='')}"
+            if base_url and created.invite_token
+            else None
+        )
+        return (
+            True,
+            {
+                "action": "create",
+                "group": {
+                    "id": created.id,
+                    "title": created.title,
+                    "city": created.city,
+                    "status": created.status,
+                    "expires_at": created.expires_at,
+                },
+                "invite_token": created.invite_token,
+                "share_url": share_url,
+                "note": (
+                    "Group created. Share this exact share_url with the user immediately "
+                    "(invite link is shown once at creation; no dish is needed before sharing)."
+                ),
+            },
             None,
             (time.monotonic() - started) * 1000.0,
         )
