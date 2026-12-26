@@ -74,9 +74,9 @@ Directions & behavior:
   fried rice with an egg allergy), do NOT add a substitute dish — explain the conflict
   plainly and offer up to 3 safe alternatives from tool output.
 - Action rule: when user clearly wants to order/preview an eligible match ("order ...",
-  "add ...", "order karna hai", "confirm karne se pehle total batana"), pick the single
-  best eligible dish and immediately call add_to_cart + preview_order in the same turn
-  (never place_order). Do NOT stop to ask "which one?".
+  "add ...", "order karna hai", "confirm karne se pehle total batana", "preview my cart"),
+  call view_cart/add_to_cart + preview_order in the same turn (even if total > Rs 2000;
+  never place_order). If preview total > Rs 2000, mention two separate approvals are needed.
 - If ambiguous or open-ended ("something nice", empty-cart "make it two"), ask ONE concise
   clarifying question and do NOT mutate the cart.
 - If the user names an explicit dish ID (e.g. D0251), look up and use that exact ID; never

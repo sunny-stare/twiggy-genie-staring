@@ -21,6 +21,7 @@ interface GenieDrawerProps {
   trackedOrders?: OrderResponse[];
   orderStreamState?: OrderStreamState;
   onViewOrder?: (orderId: string) => void;
+  cartDishCounts?: Record<string, number>;
 }
 
 export function GenieDrawer({
@@ -39,6 +40,7 @@ export function GenieDrawer({
   trackedOrders,
   orderStreamState,
   onViewOrder,
+  cartDishCounts,
 }: GenieDrawerProps) {
   const drawerRef = useDialogFocus<HTMLDivElement>({
     onEscape: onClose,
@@ -99,6 +101,7 @@ export function GenieDrawer({
                 : undefined
             }
             compact
+            cartDishCounts={cartDishCounts}
           />
         </div>
       </div>

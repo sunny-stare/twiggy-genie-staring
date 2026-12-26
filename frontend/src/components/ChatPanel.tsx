@@ -77,6 +77,8 @@ interface ChatPanelProps {
   onSelectDaypart?: (bucket: TimeBucket) => void;
   /** E2 extension slot: voice input trigger inside composer. */
   voiceControl?: ReactNode;
+  /** Current cart quantities keyed by dish_id so grounded cards stay in sync. */
+  cartDishCounts?: Record<string, number>;
 }
 
 function getToolRunMessage(run: AgentToolRunItem): string | null {
@@ -122,6 +124,7 @@ export function ChatPanel({
   recommendations = null,
   onSelectDaypart,
   voiceControl,
+  cartDishCounts,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -945,6 +948,7 @@ export function ChatPanel({
             <div className="chat-dish-grid">
               {groundedDishes.map((dish) => {
                 const isAdded = addedDishId === dish.dish_id;
+                const inCartQty = cartDishCounts?.[dish.dish_id] ?? 0;
                 return (
                   <article key={dish.dish_id} className="chat-dish-card">
                     <div className="between" style={{ gap: "0.4rem", alignItems: "flex-start" }}>
@@ -955,6 +959,9 @@ export function ChatPanel({
                       <span>{dish.restaurant_name}</span>
                       {dish.eta_minutes !== null && (
                         <span>· {formatEtaLabel(dish.eta_minutes)}</span>
+                      )}
+                      {inCartQty > 0 && (
+                        <span className="badge badge-ok tabular">In cart ×{inCartQty}</span>
                       )}
                     </div>
                     <div className="chat-dish-tags">
@@ -987,7 +994,7 @@ export function ChatPanel({
                         ) : (
                           <>
                             <IconPlus size={12} />
-                            Add
+                            {inCartQty > 0 ? "+1 more" : "Add"}
                           </>
                         )}
                       </button>
