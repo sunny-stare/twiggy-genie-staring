@@ -154,8 +154,8 @@ export default function App() {
       setHydrating(true);
       setGlobalError(null);
       try {
-        const [prof, cartData, orderList, recs] = await Promise.all([
-          api.getProfile(activeToken),
+        const prof = await api.getProfile(activeToken);
+        const [cartData, orderList, recs] = await Promise.all([
           api.getCart(activeToken),
           api.listOrders(activeToken),
           api.getRecommendations(activeToken).catch(() => null),
@@ -429,6 +429,14 @@ export default function App() {
     setPrefillPrompt(null);
   }, []);
 
+  const cartDishCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const item of cart?.items ?? []) {
+      map[item.dish_id] = (map[item.dish_id] ?? 0) + item.quantity;
+    }
+    return map;
+  }, [cart]);
+
   if (!token) {
     return (
       <AuthPanel
@@ -599,6 +607,7 @@ export default function App() {
               onViewOrder={handleViewOrder}
               recommendations={recommendations}
               onSelectDaypart={handleSelectDaypart}
+              cartDishCounts={cartDishCounts}
             />
           )}
 
@@ -803,6 +812,7 @@ export default function App() {
           trackedOrders={trackedChatOrders}
           orderStreamState={orderStreamState}
           onViewOrder={handleViewOrder}
+          cartDishCounts={cartDishCounts}
         />
       )}
 
