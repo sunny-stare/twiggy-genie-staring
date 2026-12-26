@@ -8,7 +8,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.agent.controller import AgentController, create_session
+from app.agent.controller import AgentController, _compact_tool_result_for_llm, create_session
 from app.agent.draft import parse_order_draft
 from app.agent.mcp_client import MCPToolResult
 from app.agent.policy import (
@@ -30,7 +30,9 @@ def test_b01_ambiguous_request_detection() -> None:
     assert is_ambiguous_request("something nice", has_cart_items=False) is True
     assert is_ambiguous_request("surprise me!", has_cart_items=False) is True
     assert is_ambiguous_request("make it two", has_cart_items=False) is True
+    assert is_ambiguous_request("Could you make it two?", has_cart_items=False) is True
     assert is_ambiguous_request("make it two", has_cart_items=True) is False
+    assert is_ambiguous_request("Find something less spicy", has_cart_items=False) is False
     assert is_ambiguous_request("order spicy veg under 300", has_cart_items=False) is False
     assert is_ambiguous_request("add 10 of D0251", has_cart_items=False) is False
     assert is_ambiguous_request("chicken biryani for two", has_cart_items=False) is False
@@ -40,6 +42,7 @@ def test_b02_normalize_search_signature_collapses_stopwords() -> None:
     s1 = normalize_search_signature({"city": "Mumbai", "query": "chinese food please"})
     s2 = normalize_search_signature({"city": "mumbai", "query": "Chinese"})
     assert s1 == s2
+    assert s2 != normalize_search_signature({"city": "mumbai", "query": "chinese", "spicy": False})
 
 
 def test_direct_food_requests_are_distinguished_from_browsing() -> None:
@@ -50,6 +53,22 @@ def test_direct_food_requests_are_distinguished_from_browsing() -> None:
     assert parse_order_draft("paneer wraps for three, don't add them yet") is None
     assert parse_order_draft("which Jain dinner is under 300?") is None
     assert parse_order_draft("something nice") is None
+
+
+def test_count_first_order_draft_uses_the_cart_budget_for_all_servings() -> None:
+    draft = parse_order_draft("order 10 paneer biryanis for the office")
+    assert draft is not None and draft.query == "paneer biryani" and draft.quantity == 10
+    constraints = CartConstraintsResponse(
+        effective_diet="veg", effective_allergens=[], active_budget=400
+    )
+    assert draft.search_arguments(constraints)["max_price"] == 40
+    assert draft.affordable_alternatives(
+        {"safe_alternatives": [{"price": 39}, {"price": 41}]}, constraints
+    ) == [{"price": 39}]
+    assert parse_order_draft("order 10 paneer biryanis, don't add them yet") is None
+    assert parse_order_draft("order two dosas for someone allergic to eggs") is None
+    assert parse_order_draft("order two dosas without peanuts") is None
+    assert parse_order_draft("order chicken biryani for two") is not None
 
 
 def test_draft_uses_full_serving_cost_and_excludes_alternatives() -> None:
@@ -74,6 +93,25 @@ def test_draft_uses_full_serving_cost_and_excludes_alternatives() -> None:
     }
     results["restaurants"] = []
     assert draft.cart_arguments(results, constraints, 4) is None
+    results["safe_alternatives"].append({"dish_id": "over_strict_cap", "price": 250})
+    assert draft.affordable_alternatives(results, constraints) == [
+        {"dish_id": "not_requested", "price": 150}
+    ]
+
+    constraints.active_budget = 499
+    results["restaurants"] = [{"matching_dishes": [
+        {"id": "eligible", "name": "Paneer wraps", "price": 249, "eligible": True},
+    ]}]
+    args = draft.cart_arguments(results, constraints, 4)
+    assert args is not None and "max_budget_lt" not in args
+
+
+def test_compacted_menu_keeps_explicit_dish_and_policy_refusal() -> None:
+    dishes = [{"id": f"D{i:04d}"} for i in range(25)]
+    dishes[-1].update(eligible=False, error_code="ALLERGEN_CONFLICT", reason="Contains peanut")
+    compact = _compact_tool_result_for_llm("get_menu", {"dishes": dishes}, ["D0024"])
+    assert compact["dishes"][-1] == dishes[-1]
+    assert compact["truncated_dishes"] == 4
 
 
 def test_b03_extract_explicit_dish_ids() -> None:
@@ -82,7 +120,7 @@ def test_b03_extract_explicit_dish_ids() -> None:
     assert extract_explicit_dish_ids("something spicy under 300") == []
 
 
-async def test_b01_controller_blocks_add_to_cart_on_something_nice(
+async def test_b01_controller_clarifies_without_model_or_tools(
     client: TestClient, db_session: Session
 ) -> None:
     tok = client.post(
@@ -96,68 +134,21 @@ async def test_b01_controller_blocks_add_to_cart_on_something_nice(
 
     class _StubMCP:
         async def list_tools(self) -> list[dict[str, Any]]:
-            return [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "search_restaurants",
-                        "description": "Search",
-                        "parameters": {"type": "object", "properties": {}},
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "add_to_cart",
-                        "description": "Add",
-                        "parameters": {"type": "object", "properties": {"dish_id": {}}},
-                    },
-                },
-            ]
+            raise AssertionError("Ambiguous turns should clarify before fetching schemas")
 
         async def call_tool(self, name: str, arguments: dict[str, Any]) -> MCPToolResult:
             raise AssertionError(f"Unexpected MCP mutation/call: {name}")
 
-    calls = 0
-
     async def fake_llm(
         messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
     ) -> LLMResponse:
-        nonlocal calls
-        calls += 1
-        tool_names = {t["function"]["name"] for t in (tools or [])}
-        assert "add_to_cart" not in tool_names
-        if calls == 1:
-            return LLMResponse(
-                provider="nvidia",
-                model="test",
-                content="",
-                tool_calls=[
-                    ToolCall(
-                        id="tc_bad",
-                        name="add_to_cart",
-                        raw_arguments='{"dish_id":"D0805"}',
-                        arguments={"dish_id": "D0805"},
-                    )
-                ],
-                finish_reason="tool_calls",
-                latency_ms=1.0,
-                usage=LLMUsage(),
-            )
-        return LLMResponse(
-            provider="nvidia",
-            model="test",
-            content="What cuisine or budget would you prefer?",
-            tool_calls=[],
-            finish_reason="stop",
-            latency_ms=1.0,
-            usage=LLMUsage(),
-        )
+        raise AssertionError("Ambiguous turns should clarify without a model call")
 
     ctrl = AgentController(llm_fn=fake_llm)
     res = await ctrl.run_turn(db_session, session, _StubMCP(), "something nice")
     assert res.terminated_reason == "completed"
-    assert res.tool_runs[0]["error_code"] == "TOOL_NOT_ALLOWED_IN_STATE"
+    assert res.tool_runs == []
+    assert res.reply == "Which dish or cuisine would you like?"
 
 
 async def test_b02_controller_stops_after_two_zero_match_searches(
@@ -234,7 +225,7 @@ async def test_b02_controller_stops_after_two_zero_match_searches(
     assert res.terminated_reason == "no_match_exhausted"
     assert len(res.tool_runs) == 3
     assert "Safe Dosa" in res.reply
-    assert "nothing was added" in res.reply.lower()
+    assert all(run["tool_name"] == "search_restaurants" for run in res.tool_runs)
     assert "remove" not in res.reply.lower()
 
 

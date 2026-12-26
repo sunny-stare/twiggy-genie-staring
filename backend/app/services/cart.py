@@ -225,6 +225,32 @@ def _load_dishes_map(db: Session, dish_ids: list[str]) -> dict[str, Dish]:
     return {d.id: d for d in db.scalars(stmt).all()}
 
 
+def _require_eligible_dish(
+    dish: Dish,
+    restaurant: Restaurant,
+    *,
+    city: str,
+    diet: DietType,
+    allergens: list[str],
+) -> None:
+    decision = evaluate_dish_eligibility(
+        dish,
+        restaurant,
+        user_city=city,
+        user_diet=diet,
+        user_allergens=allergens,
+    )
+    if not decision.eligible:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": decision.error_code or "VALIDATION_ERROR",
+                "message": decision.reason or "Dish is ineligible",
+                "dish_id": dish.id,
+            },
+        )
+
+
 def _build_cart_response(db: Session, user: User, cart: Cart) -> CartResponse:
     profile = identity_svc.get_profile(db, user)
     eff_diet, eff_allergens, eff_budget_paise, eff_strict = _effective_constraints(cart, profile)
@@ -395,22 +421,9 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
     dish, restaurant = _load_dish_with_restaurant(db, req.dish_id)
 
     # Independent write-time policy check (guards against direct dish-ID bypass)
-    decision = evaluate_dish_eligibility(
-        dish,
-        restaurant,
-        user_city=profile.city,
-        user_diet=eff_diet,
-        user_allergens=eff_allergens,
+    _require_eligible_dish(
+        dish, restaurant, city=profile.city, diet=eff_diet, allergens=eff_allergens
     )
-    if not decision.eligible:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={
-                "code": decision.error_code or "VALIDATION_ERROR",
-                "message": decision.reason or "Dish is ineligible",
-                "dish_id": dish.id,
-            },
-        )
 
     # Single-restaurant rule: ask before replacing existing restaurant
     replacing_restaurant = False
@@ -435,22 +448,33 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
             )
         replacing_restaurant = True
 
-    # Project whole-cart subtotal using live server-side prices
+    # Revalidate retained items and project the subtotal using live catalogue data.
     existing_items = [] if replacing_restaurant else list(cart.items)
-    existing_dish_ids = [i.dish_id for i in existing_items]
-    dishes_map = _load_dishes_map(db, existing_dish_ids)
+    dishes_map = _load_dishes_map(db, [item.dish_id for item in existing_items])
 
     existing_item = next((i for i in existing_items if i.dish_id == dish.id), None)
-    projected_subtotal = 0
+    projected_subtotal = dish.price_paise * req.quantity
     for item in existing_items:
-        d_obj = dishes_map.get(item.dish_id)
-        price = d_obj.price_paise if d_obj is not None else item.unit_price_paise
-        if existing_item is not None and item.id == existing_item.id:
-            projected_subtotal += price * (item.quantity + req.quantity)
-        else:
-            projected_subtotal += price * item.quantity
-    if existing_item is None:
-        projected_subtotal += dish.price_paise * req.quantity
+        if item.dish_id == dish.id:
+            projected_subtotal += dish.price_paise * item.quantity
+            continue
+        retained_dish = dishes_map.get(item.dish_id)
+        if retained_dish is None or retained_dish.restaurant is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "VALIDATION_ERROR",
+                    "message": f"Dish {item.dish_id} is no longer available",
+                },
+            )
+        _require_eligible_dish(
+            retained_dish,
+            retained_dish.restaurant,
+            city=profile.city,
+            diet=eff_diet,
+            allergens=eff_allergens,
+        )
+        projected_subtotal += retained_dish.price_paise * item.quantity
 
     if not _is_within_budget(projected_subtotal, new_budget_paise, strict=new_budget_strict):
         assert new_budget_paise is not None

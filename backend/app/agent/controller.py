@@ -38,7 +38,6 @@ from app.agent.policy import (
     merge_restrictions,
     next_state_after_tool,
     normalize_search_signature,
-    read_only_tools_for_state,
     validate_tool_arguments,
 )
 from app.agent.providers import (
@@ -68,6 +67,7 @@ Safety rules (non-negotiable):
 - Quote each dish's exact `allergens` list verbatim (empty = "none listed", write "tree nut"
   instead of "tree_nut"). Never invent dishes, prices, ETAs, allergens, ingredients, or
   nutrition claims (e.g., "fat-free") not present in tool output.
+- Say which allergens the catalogue lists. Never promise allergy or cross-contact safety.
 Directions & behavior:
 - Obey the turn's language directive strictly (English-only vs Roman-script Hinglish).
 - Obey exact requested counts (if user asks for 2 ideas, show EXACTLY 2, never 3).
@@ -98,13 +98,16 @@ Directions & behavior:
   If the requested restaurant cannot be verified, ask before using another restaurant.
 - When a search returns 0 exact matches, share up to 3 alternatives from tool output and ask
   which they prefer — NEVER auto-add an unrequested alternative.
+- When recommending alternatives for multiple servings, verify the full quantity and show its
+  total. If none fits, say so and ask if the user wants to change the dish or serving count.
 - Meal labels such as lunch or dinner are occasions, not literal dish queries. Search
   with the requested diet, exclusions and price filters. Use a dish or category query
   when the customer asks for one. Divide a total budget across the requested servings.
 - If BUDGET_EXCEEDED occurs and the active turn cap differs from the profile budget, mention both.
 Style & speed:
-- Keep replies concise, vivid, and warm: max 2-3 dishes unless user asks for more.
-- Give one genuine food-lover takeaway (flavor/spice/ETA/value) when comparing or suggesting.
+- Keep replies concise and warm: max 2-3 dishes unless user asks for more.
+- Compare using listed spice, price, or ETA. Spice levels use a scale of 0 to 5.
+  Only describe flavor, texture, or ingredients if the catalogue actually states them.
 - Plain customer-facing language ONLY: NEVER mention tool names (`preview_order`, `add_to_cart`,
   `search_restaurants`), `safe_alternatives`, `read-only`, `free-text`, `the system`, `conf_...`
   IDs, raw error codes, or UTC timestamps (say "preview ready, valid 5 min" instead).
@@ -161,6 +164,8 @@ def _compact_dish_for_llm(dish: Any) -> Any:
         "allergens",
         "allergens_known",
         "eligible",
+        "error_code",
+        "reason",
     ):
         if key in dish:
             item[key] = dish[key]
@@ -169,7 +174,9 @@ def _compact_dish_for_llm(dish: Any) -> Any:
     return item
 
 
-def _compact_tool_result_for_llm(tool_name: str, data: dict[str, Any]) -> dict[str, Any]:
+def _compact_tool_result_for_llm(
+    tool_name: str, data: dict[str, Any], explicit_dish_ids: list[str]
+) -> dict[str, Any]:
     if not isinstance(data, dict):
         return data
     if tool_name == "search_restaurants" and isinstance(data.get("restaurants"), list):
@@ -197,11 +204,76 @@ def _compact_tool_result_for_llm(tool_name: str, data: dict[str, Any]) -> dict[s
         for key in ("dishes", "menu", "items"):
             raw_items = out.get(key)
             if isinstance(raw_items, list):
-                out[key] = [_compact_dish_for_llm(d) for d in raw_items[:_MAX_LLM_MENU_DISHES]]
-                if len(raw_items) > _MAX_LLM_MENU_DISHES:
-                    out["truncated_dishes"] = len(raw_items) - _MAX_LLM_MENU_DISHES
+                included = raw_items[:_MAX_LLM_MENU_DISHES]
+                included.extend(
+                    dish for dish in raw_items[_MAX_LLM_MENU_DISHES:]
+                    if isinstance(dish, dict) and dish.get("id") in explicit_dish_ids
+                )
+                out[key] = [_compact_dish_for_llm(dish) for dish in included]
+                if len(raw_items) > len(included):
+                    out["truncated_dishes"] = len(raw_items) - len(included)
         return out
     return data
+
+
+def _no_match_reply(
+    alternatives: list[dict[str, Any]], *, hinglish: bool, quantity: int = 1
+) -> str:
+    servings = f" for {quantity} servings" if quantity > 1 else ""
+    if not alternatives:
+        return (
+            "Aapke filters mein koi dish nahi mili. Koi aur dish ya cuisine try karenge?"
+            if hinglish
+            else f"No dish matched your filters{servings}. Would you like to change the request?"
+        )
+    intro = (
+        "Koi exact dish nahi mili. Inmein se kaunsi dish chahenge?"
+        if hinglish
+        else f"No exact dish matched your filters{servings}. Would you like one of these options?"
+    )
+    lines = []
+    for dish in alternatives[:3]:
+        allergens = ", ".join(a.replace("_", " ") for a in dish.get("allergens", []))
+        total = round(dish["price"] * quantity, 2)
+        lines.append(
+            f"- **{dish['name']}** from {dish['restaurant_name']} "
+            f"(₹{total}{servings}, allergens: {allergens or 'none listed'})"
+        )
+    return "\n".join([intro, *lines])
+
+
+def _checkout_preview_reply(
+    quote: dict[str, Any], cart_items: list[dict[str, Any]], *, hinglish: bool
+) -> str:
+    cart_by_dish = {dish["dish_id"]: dish for dish in cart_items}
+    items = quote["items"]
+    lines = []
+    for item in items[:3]:
+        line = f"- {item['quantity']} × {item['name']}"
+        cart_item = cart_by_dish.get(item["dish_id"])
+        if cart_item is not None:
+            allergens = ", ".join(a.replace("_", " ") for a in cart_item["allergens"])
+            line += f" (allergens: {allergens or 'none listed'})"
+        lines.append(line)
+    if len(items) > len(lines):
+        lines.append(
+            "Baaki dishes preview mein hain." if hinglish else "See the preview for all items."
+        )
+    total, restaurant, eta = quote["total"], quote["restaurant_name"], quote["eta_minutes"]
+    if hinglish:
+        heading = f"{restaurant} ka ₹{total} ka checkout preview ready hai. ETA lagbhag {eta} min."
+        confirm = "Preview dekh kar confirm karein."
+        approval = " ₹2,000 se zyada ke orders ke liye do approvals chahiye."
+    else:
+        heading = (
+            f"Your ₹{total} checkout preview from {restaurant} is ready. "
+            f"Delivery in about {eta} min."
+        )
+        confirm = "Review the preview to confirm."
+        approval = " Orders above ₹2,000 require two approvals."
+    if quote["high_value_required"]:
+        confirm += approval
+    return "\n".join([heading, *lines, "", confirm])
 
 
 def _safe_json_loads(raw: str | None) -> dict[str, Any]:
@@ -324,7 +396,6 @@ class AgentController:
         session: AgentSession,
         *,
         explicit_dish_ids: list[str] | None = None,
-        ambiguous_turn: bool = False,
         memory_summary: list[dict[str, str | int]] | None = None,
         reply_hinglish: bool = False,
         edit_invalidated_preview: bool = False,
@@ -346,11 +417,6 @@ class AgentController:
             context_note += (
                 f" Explicit dish ID(s) named by user: {', '.join(explicit_dish_ids)}. "
                 "Use the exact requested dish ID; never substitute silently."
-            )
-        if ambiguous_turn:
-            context_note += (
-                " This turn is ambiguous or lacks an actionable target: ask ONE concise "
-                "clarifying question and do NOT mutate the cart or place an order."
             )
         if reply_hinglish:
             context_note += (
@@ -485,7 +551,7 @@ class AgentController:
 
         # M3.3 deterministic consent classification on authenticated user message only
         consent = classify_user_consent(user_text)
-        turn_consent_granted = False
+        approved_confirmation_id: str | None = None
         pending_preview = refs.get("pending_preview")
         if not isinstance(pending_preview, dict):
             pending_preview = None
@@ -683,13 +749,47 @@ class AgentController:
                     session.referenced_ids_json = json.dumps(refs)
                     db.commit()
                     db.refresh(session)
-                    turn_consent_granted = True
+                    approved_confirmation_id = cid
             else:
                 created_turn = (
                     pending_preview.get("created_turn_index") if pending_preview else None
                 )
                 if not isinstance(created_turn, int) or created_turn < turn_index:
-                    turn_consent_granted = True
+                    approved_confirmation_id = cid
+
+        has_cart_items = False
+        live_cart: CartResponse | None = None
+        if owner_user is not None:
+            try:
+                live_cart = cart_svc.get_cart(db, owner_user)
+                has_cart_items = bool(live_cart.items)
+            except Exception:
+                has_cart_items = session.state in (
+                    "CART_ACTIVE",
+                    "PREVIEW_PENDING",
+                    "HIGH_VALUE_PENDING",
+                )
+        reply_hinglish = _is_hinglish_text(user_text)
+        if consent.kind == "neutral" and is_ambiguous_request(
+            user_text, has_cart_items=has_cart_items
+        ):
+            reply = (
+                "Kaunsa dish ya cuisine chahenge?"
+                if reply_hinglish else "Which dish or cuisine would you like?"
+            )
+            db.add(
+                AgentMessage(
+                    id=_new_id("msg"), session_id=session.id, turn_index=turn_index,
+                    role="assistant", content=reply,
+                )
+            )
+            db.commit()
+            await _emit("reply_delta", delta=reply)
+            return TurnResult(
+                session_id=session.id, turn_index=turn_index, state=session.state,
+                reply=reply, pending_confirmation_id=session.pending_confirmation_id,
+                active_restrictions=restrictions, referenced_ids=refs, events=events,
+            )
 
         # Fetch live tool schemas from the real scoped MCP client
         try:
@@ -711,33 +811,16 @@ class AgentController:
 
         calls_used = 0
         seen_signatures: dict[str, int] = {}
-        zero_match_sigs: set[str] = set()
-        zero_match_count = 0
+        zero_match_results: dict[str, list[dict[str, Any]]] = {}
         last_safe_alternatives: list[dict[str, Any]] = []
         final_reply = ""
         terminated_reason = "completed"
 
-        has_cart_items = False
-        live_cart: CartResponse | None = None
-        if owner_user is not None:
-            try:
-                live_cart = cart_svc.get_cart(db, owner_user)
-                has_cart_items = len(live_cart.items) > 0
-            except Exception:
-                has_cart_items = session.state in (
-                    "CART_ACTIVE",
-                    "PREVIEW_PENDING",
-                    "HIGH_VALUE_PENDING",
-                )
-        ambiguous_turn = consent.kind == "neutral" and is_ambiguous_request(
-            user_text, has_cart_items=has_cart_items
-        )
         explicit_dish_ids = extract_explicit_dish_ids(user_text)
         draft = (
             parse_order_draft(user_text)
             if turn_index == 1
             and consent.kind == "neutral"
-            and not ambiguous_turn
             and session.state in ("IDLE", "BROWSING")
             and live_cart is not None
             and not has_cart_items
@@ -749,8 +832,7 @@ class AgentController:
             if draft is not None and live_cart is not None
             else None
         )
-        draft_allergens = "none listed"
-        reply_hinglish = _is_hinglish_text(user_text)
+        cart_snapshot = live_cart.model_dump(mode="json") if live_cart is not None else {}
         memory_summary: list[dict[str, str | int]] = []
         if owner_user is not None:
             try:
@@ -759,18 +841,11 @@ class AgentController:
                 memory_summary = []
 
         while True:
-            if ambiguous_turn:
-                turn_allowed = read_only_tools_for_state(session.state)
-                filtered_schemas = [
-                    s
-                    for s in all_schemas
-                    if isinstance(s.get("function"), dict)
-                    and s["function"].get("name") in turn_allowed
-                ]
-            else:
-                turn_allowed = allowed_tools_for_state(session.state)
-                filtered_schemas = filter_tool_schemas_for_state(all_schemas, session.state)
-            if not turn_consent_granted:
+            filtered_schemas = filter_tool_schemas_for_state(all_schemas, session.state)
+            if (
+                approved_confirmation_id is None
+                or approved_confirmation_id != session.pending_confirmation_id
+            ):
                 filtered_schemas = [
                     s
                     for s in filtered_schemas
@@ -780,7 +855,6 @@ class AgentController:
             messages = self._build_llm_messages(
                 session,
                 explicit_dish_ids=explicit_dish_ids,
-                ambiguous_turn=ambiguous_turn,
                 memory_summary=memory_summary,
                 reply_hinglish=reply_hinglish,
                 edit_invalidated_preview=edit_invalidated_preview,
@@ -809,6 +883,8 @@ class AgentController:
                         on_reset=_on_reset if on_event is not None else None,
                     )
             except LLMProviderError as err:
+                if streamed_this_step:
+                    await _on_reset()
                 safe_err = err.to_safe_dict()
                 fallback_reply = (
                     "The assistant is temporarily unavailable, but manual browsing, "
@@ -837,39 +913,30 @@ class AgentController:
                     error=safe_err,
                 )
 
-            if llm_resp is not None and not llm_resp.tool_calls:
-                stripped = llm_resp.content.strip()
-                if not stripped and self.fallback_config is not None and self._llm_fn is None:
-                    # Retry once with fallback provider on empty/truncated primary reply!
-                    try:
-                        if on_event is not None and streamed_this_step:
-                            await _emit("reply_reset")
-                            streamed_this_step = False
-                        fb_ctrl = AgentController(
-                            primary_config=self.fallback_config,
-                            fallback_config=None,
-                            max_tool_calls_per_turn=self.max_tool_calls_per_turn,
-                        )
-                        fb_resp = await fb_ctrl._call_llm(
-                            messages,
-                            filtered_schemas,
-                            on_delta=_on_delta if on_event is not None else None,
-                            on_reset=_on_reset if on_event is not None else None,
-                        )
-                        if not fb_resp.tool_calls and fb_resp.content.strip():
-                            llm_resp = fb_resp
-                            stripped = fb_resp.content.strip()
-                    except LLMProviderError:
-                        pass
-                if ambiguous_turn and "?" not in stripped:
+            if (
+                llm_resp is not None and not llm_resp.tool_calls and not llm_resp.content.strip()
+                and self.fallback_config is not None and self._llm_fn is None
+                and llm_resp.provider != self.fallback_config.provider
+            ):
+                if streamed_this_step:
+                    await _on_reset()
+                fallback = AgentController(primary_config=self.fallback_config)
+                try:
+                    llm_resp = await fallback._call_llm(
+                        messages,
+                        filtered_schemas,
+                        on_delta=_on_delta if on_event is not None else None,
+                        on_reset=_on_reset if on_event is not None else None,
+                    )
+                except LLMProviderError:
                     if streamed_this_step:
                         await _on_reset()
-                    stripped = (
-                        "Kaunsa dish ya cuisine chahenge?"
-                        if reply_hinglish
-                        else "Which dish or cuisine would you like?"
-                    )
+
+            if llm_resp is not None and not llm_resp.tool_calls:
+                stripped = llm_resp.content.strip()
                 if not stripped:
+                    if streamed_this_step:
+                        await _on_reset()
                     terminated_reason = (
                         "truncated_empty_reply"
                         if llm_resp.finish_reason == "length"
@@ -881,8 +948,8 @@ class AgentController:
                     )
                 else:
                     final_reply = stripped
-                    if on_event is not None and not streamed_this_step:
-                        await _emit("reply_delta", delta=final_reply)
+                if not streamed_this_step:
+                    await _emit("reply_delta", delta=final_reply)
                 db.add(
                     AgentMessage(
                         id=_new_id("msg"),
@@ -895,6 +962,8 @@ class AgentController:
                 db.commit()
                 break
 
+            if streamed_this_step:
+                await _on_reset()
             tool_calls = [draft_tool] if draft_tool is not None else (
                 llm_resp.tool_calls if llm_resp is not None else []
             )
@@ -916,6 +985,7 @@ class AgentController:
             db.refresh(session)
 
             loop_stopped = False
+            quote: dict[str, Any] | None = None
             for tc in tool_calls:
                 if calls_used >= self.max_tool_calls_per_turn:
                     terminated_reason = "max_tool_calls_exceeded"
@@ -939,47 +1009,16 @@ class AgentController:
 
                 if tc.name == "search_restaurants":
                     norm_sig = normalize_search_signature(tc.arguments)
-                    if norm_sig in zero_match_sigs:
+                    if norm_sig in zero_match_results:
                         terminated_reason = "no_match_exhausted"
-                        if last_safe_alternatives:
-                            alt_lines = [
-                                f"- **{a.get('name')}** ({a.get('restaurant_name')}, "
-                                f"₹{a.get('price')})"
-                                for a in last_safe_alternatives[:3]
-                                if isinstance(a, dict)
-                            ]
-                            if reply_hinglish:
-                                final_reply = (
-                                    "Aapke filters (diet, allergen, budget) ke saath koi exact "
-                                    "dish match nahi mila. Yeh kuch safe options hain — kaunsa "
-                                    "try karna chahenge?\n"
-                                    + "\n".join(alt_lines)
-                                )
-                            else:
-                                final_reply = (
-                                    "No exact open-restaurant match fit your current diet, "
-                                    "allergen, and budget limits. Here are up to 3 safe options "
-                                    "you can choose from:\n"
-                                    + "\n".join(alt_lines)
-                                )
-                        else:
-                            final_reply = (
-                                "Aapke current diet, allergen aur budget limits mein koi exact "
-                                "dish nahi mila. Koi aur cuisine ya dish try karenge?"
-                                if reply_hinglish
-                                else "No eligible open-restaurant dishes matched your current "
-                                "diet, allergen, and budget limits. Try a different dish or "
-                                "cuisine?"
-                            )
+                        final_reply = _no_match_reply(
+                            zero_match_results[norm_sig], hinglish=reply_hinglish
+                        )
                         loop_stopped = True
                         break
 
                 calls_used += 1
-                allowed = (
-                    read_only_tools_for_state(session.state)
-                    if ambiguous_turn
-                    else allowed_tools_for_state(session.state)
-                )
+                allowed = allowed_tools_for_state(session.state)
 
                 if not tc.arguments_valid:
                     payload = {
@@ -1079,7 +1118,7 @@ class AgentController:
                     req_cid = str(tc.arguments.get("confirmation_id", ""))
                     block_code: str | None = None
                     block_msg: str | None = None
-                    if not turn_consent_granted:
+                    if approved_confirmation_id is None:
                         block_code = (
                             "EDIT_INVALIDATES_CONSENT"
                             if consent.kind == "edit_with_yes"
@@ -1089,10 +1128,12 @@ class AgentController:
                             "Cannot place order without a separate explicit user approval "
                             "for the displayed preview."
                         )
-                    elif req_cid != (session.pending_confirmation_id or ""):
+                    elif req_cid != approved_confirmation_id or req_cid != (
+                        session.pending_confirmation_id
+                    ):
                         block_code = "CONFIRMATION_MISMATCH"
                         block_msg = (
-                            "Requested confirmation_id does not match the active pending preview."
+                            "Requested preview must match the pending preview the user approved."
                         )
                     elif owner_user is not None:
                         fresh = check_preview_freshness(db, owner_user, req_cid)
@@ -1160,23 +1201,23 @@ class AgentController:
                         role="tool",
                         tool_call_id=tc.id,
                         content=json.dumps(
-                            _compact_tool_result_for_llm(tc.name, tool_res.data),
+                            _compact_tool_result_for_llm(tc.name, tool_res.data, explicit_dish_ids),
                             default=str,
                         ),
                     )
                 )
 
                 if tool_res.ok:
+                    if tc.name in ("add_to_cart", "view_cart"):
+                        cart_snapshot = tool_res.data
                     if tc.name == "search_restaurants":
                         total_found = tool_res.data.get("total_dishes")
                         rests_found = tool_res.data.get("restaurants")
                         if total_found == 0 or (isinstance(rests_found, list) and not rests_found):
                             norm_sig = normalize_search_signature(tc.arguments)
-                            zero_match_sigs.add(norm_sig)
-                            zero_match_count += 1
                             alts = tool_res.data.get("safe_alternatives")
-                            if isinstance(alts, list) and alts:
-                                last_safe_alternatives = alts
+                            last_safe_alternatives = alts if isinstance(alts, list) else []
+                            zero_match_results[norm_sig] = last_safe_alternatives
                     restriction_args = tc.arguments
                     if draft_tool is not None and tc.name == "search_restaurants":
                         # The derived per-serving search cap is not a total cart budget.
@@ -1193,6 +1234,7 @@ class AgentController:
                     )
                     session.state = new_state
                     if tc.name == "preview_order" and new_conf is not None:
+                        quote = tool_res.data
                         snap = build_pending_preview_snapshot(
                             tool_res.data, created_turn_index=turn_index
                         )
@@ -1225,78 +1267,47 @@ class AgentController:
                         if args is not None:
                             next_draft_tool = _draft_tool("add_to_cart", args)
                         else:
-                            final_reply = (
-                                "No exact open-restaurant match fit your current diet, "
-                                "allergen, and budget limits. Would you like a different dish?"
+                            final_reply = _no_match_reply(
+                                draft.affordable_alternatives(
+                                    tool_res.data, live_cart.constraints
+                                ),
+                                hinglish=reply_hinglish,
+                                quantity=draft.quantity,
                             )
                     elif tool_res.ok and tc.name == "add_to_cart":
-                        cart_item = tool_res.data["items"][0]
-                        draft_allergens = (
-                            ", ".join(a.replace("_", " ") for a in cart_item["allergens"])
-                            or "none listed"
-                        )
                         next_draft_tool = _draft_tool(
                             "preview_order", {"expected_version": tool_res.data["version"]}
                         )
-                    elif tool_res.ok and tc.name == "preview_order":
-                        quote = tool_res.data
-                        item = quote["items"][0]
-                        final_reply = (
-                            f"I added {item['quantity']} × {item['name']} from "
-                            f"{quote['restaurant_name']} (allergens: {draft_allergens}). "
-                            f"Your ₹{quote['total']} checkout "
-                            f"preview is ready. Estimated delivery is {quote['eta_minutes']} min. "
-                            "Review the preview to confirm."
-                        )
-                        if quote["high_value_required"]:
-                            final_reply += " Orders above ₹2,000 require two approvals."
-                    elif tc.name == "preview_order":
+                    elif tc.name == "preview_order" and not tool_res.ok:
                         final_reply = (
                             "Your cart was updated. Open it to review the items and try checkout."
                         )
                     if next_draft_tool is None:
                         loop_stopped = True
-                        await _emit("reply_delta", delta=final_reply)
 
             session.updated_at = _utcnow()
             db.commit()
             db.refresh(session)
 
+            if quote is not None and session.pending_confirmation_id == quote["confirmation_id"]:
+                cart_items = (
+                    cart_snapshot["items"]
+                    if cart_snapshot.get("version") == quote["cart_version"] else []
+                )
+                final_reply = _checkout_preview_reply(quote, cart_items, hinglish=reply_hinglish)
+                loop_stopped = True
+
             if (
                 not loop_stopped
-                and zero_match_count >= 3
+                and len(zero_match_results) >= 3
                 and calls_used < self.max_tool_calls_per_turn
             ):
                 terminated_reason = "no_match_exhausted"
-                if last_safe_alternatives:
-                    alt_lines = [
-                        f"- **{a.get('name')}** ({a.get('restaurant_name')}, ₹{a.get('price')})"
-                        for a in last_safe_alternatives[:3]
-                        if isinstance(a, dict)
-                    ]
-                    final_reply = (
-                        (
-                            "Aapke filters (diet, allergen, budget) ke saath koi exact dish "
-                            "match nahi mila. Yeh safe options hain — maine cart mein kuch add "
-                            "nahi kiya hai:\n"
-                            if reply_hinglish
-                            else "No exact open-restaurant match fit your current diet, "
-                            "allergen, and budget limits. Here are up to 3 safe options "
-                            "(nothing was added to your cart):\n"
-                        )
-                        + "\n".join(alt_lines)
-                    )
-                else:
-                    final_reply = (
-                        "Aapke current diet, allergen aur budget limits mein koi exact dish "
-                        "nahi mila. Koi aur cuisine ya dish try karenge?"
-                        if reply_hinglish
-                        else "No eligible open-restaurant dishes matched your current diet, "
-                        "allergen, and budget limits. Try a different dish or cuisine?"
-                    )
+                final_reply = _no_match_reply(last_safe_alternatives, hinglish=reply_hinglish)
                 loop_stopped = True
 
             if loop_stopped:
+                await _emit("reply_delta", delta=final_reply)
                 db.add(
                     AgentMessage(
                         id=_new_id("msg"),

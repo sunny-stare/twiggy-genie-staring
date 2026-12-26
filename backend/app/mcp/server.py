@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.mcp.registry import REQUIRED_TOOLS
@@ -66,7 +67,13 @@ def _require_context() -> tuple[Session, User]:
     return db, user
 
 
-def _raise_tool_error(exc: HTTPException) -> NoReturn:
+def _raise_tool_error(exc: HTTPException | ValidationError) -> NoReturn:
+    if isinstance(exc, ValidationError):
+        issue = exc.errors(include_input=False, include_url=False)[0]
+        field = ".".join(str(part) for part in issue["loc"])
+        payload = {"code": "VALIDATION_ERROR", "message": f"{field}: {issue['msg']}"}
+        raise ToolError(json.dumps(payload)) from exc
+
     detail = exc.detail
     if isinstance(detail, dict):
         raw_code = str(detail.get("code", "VALIDATION_ERROR"))
@@ -161,7 +168,7 @@ def search_restaurants(
             limit=limit,
         )
         return _dump_model(discovery_svc.search_restaurants(db, user, req))
-    except HTTPException as exc:
+    except (HTTPException, ValidationError) as exc:
         _raise_tool_error(exc)
 
 
@@ -207,7 +214,7 @@ def add_to_cart(
             max_budget_lt=max_budget_lt,
         )
         return _dump_model(cart_svc.add_item(db, user, req))
-    except HTTPException as exc:
+    except (HTTPException, ValidationError) as exc:
         _raise_tool_error(exc)
 
 
@@ -235,7 +242,7 @@ def preview_order(expected_version: int | None = None) -> dict[str, Any]:
     try:
         req = PreviewOrderRequest(expected_version=expected_version)
         return _dump_model(checkout_svc.create_preview(db, user, req))
-    except HTTPException as exc:
+    except (HTTPException, ValidationError) as exc:
         _raise_tool_error(exc)
 
 
@@ -254,7 +261,7 @@ def place_order(confirmation_id: str, idempotency_key: str | None = None) -> dic
             idempotency_key=idempotency_key,
         )
         return _dump_model(checkout_svc.place_order(db, user, req))
-    except HTTPException as exc:
+    except (HTTPException, ValidationError) as exc:
         _raise_tool_error(exc)
 
 

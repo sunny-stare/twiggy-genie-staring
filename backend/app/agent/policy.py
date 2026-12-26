@@ -347,18 +347,11 @@ _AMBIGUOUS_OPEN_RE = re.compile(
     re.IGNORECASE,
 )
 _DEICTIC_EDIT_RE = re.compile(
-    r"\b(make\s+it\s+(?:two|three|2|3|double)|double\s+it|add\s+another|one\s+more|"
+    r"^(?:(?:please|(?:can|could|would)\s+you)\s+)*"
+    r"(make\s+it\s+(?:two|three|2|3|double)|double\s+it|add\s+another|one\s+more|"
     r"same\s+again|less\s+spicy|more\s+spicy|make\s+that)\b",
     re.IGNORECASE,
 )
-_READ_ONLY_TOOLS = frozenset({"search_restaurants", "get_menu", "view_cart", "track_order"})
-
-
-def read_only_tools_for_state(state: str) -> frozenset[str]:
-    """Return only read-only tools permitted in the given state (no cart/order mutations)."""
-    return allowed_tools_for_state(state) & _READ_ONLY_TOOLS
-
-
 def is_ambiguous_request(user_text: str, *, has_cart_items: bool) -> bool:
     """Detect clearly ambiguous requests that must clarify before any cart/order mutation.
 
@@ -371,7 +364,7 @@ def is_ambiguous_request(user_text: str, *, has_cart_items: bool) -> bool:
         return True
     if _AMBIGUOUS_OPEN_RE.match(cleaned):
         return True
-    if not has_cart_items and _DEICTIC_EDIT_RE.search(cleaned):
+    if not has_cart_items and _DEICTIC_EDIT_RE.match(cleaned):
         return True
     return False
 
@@ -409,4 +402,6 @@ def normalize_search_signature(arguments: dict[str, Any]) -> str:
     return (
         f"c={city}|d={diet}|cu={cuisine}|q={query}"
         f"|p={max_p}|plt={max_plt}|e={max_eta}|a={','.join(allergens)}"
+        f"|rating={arguments.get('min_rating')}|min_spice={arguments.get('min_spice')}"
+        f"|max_spice={arguments.get('max_spice')}|spicy={arguments.get('spicy')}"
     )

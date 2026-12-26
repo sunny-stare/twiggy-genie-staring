@@ -121,6 +121,52 @@ async def test_controller_emits_live_tool_and_reply_events(
     assert emitted[2]["delta"] == "Your cart is empty right now."
 
 
+async def test_controller_runs_tool_calls_from_empty_reply_fallback(
+    client: TestClient, db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    response = client.post("/api/eval/token", json={"city": "Bengaluru"})
+    assert response.status_code == 200
+    user = db_session.query(User).order_by(User.created_at.desc()).first()
+    assert user is not None
+    session = create_session(db_session, user)
+    primary = ProviderConfig(provider="nvidia", model="primary", api_key="test")
+    fallback = ProviderConfig(provider="gemini", model="fallback", api_key="test")
+    emitted: list[dict[str, Any]] = []
+
+    async def capture(event: dict[str, Any]) -> None:
+        emitted.append(event)
+
+    async def fake_call(controller, messages, tools, *, on_delta, on_reset) -> LLMResponse:
+        config = controller.primary_config
+        assert config is not None
+        if config.provider == "gemini":
+            await on_delta("Let me check.")
+            return LLMResponse(
+                provider="gemini", model="fallback", content="Let me check.",
+                tool_calls=[ToolCall("tc_cart", "view_cart", "{}", {})],
+                finish_reason="tool_calls", latency_ms=1.0, usage=LLMUsage(),
+            )
+        reply = "Your cart is empty." if messages[-1]["role"] == "tool" else ""
+        if reply:
+            await on_delta(reply)
+        return LLMResponse(
+            provider="nvidia", model="primary", content=reply, tool_calls=[],
+            finish_reason="stop", latency_ms=1.0, usage=LLMUsage(),
+        )
+
+    monkeypatch.setattr(AgentController, "_call_llm", fake_call)
+    controller = AgentController(primary_config=primary, fallback_config=fallback)
+    result = await controller.run_turn(
+        db_session, session, _StubMCP(), "Show my cart", on_event=capture
+    )
+
+    assert [event["event"] for event in emitted] == [
+        "reply_delta", "reply_reset", "tool_call_started", "tool_call_completed", "reply_delta"
+    ]
+    assert result.tool_runs[0]["provider"] == "gemini"
+    assert emitted[-1]["delta"] == result.reply == "Your cart is empty."
+
+
 async def test_provider_stream_assembles_tool_deltas_and_extra_content() -> None:
     wire = (
         'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function",'

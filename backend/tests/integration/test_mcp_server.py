@@ -375,3 +375,133 @@ def test_mcp_search_diet_nonveg_and_non_veg_alias(
     assert err_bad is True
     assert res_bad["code"] == "VALIDATION_ERROR"
     assert "nonveg" in res_bad["message"]
+
+
+@pytest.mark.parametrize(
+    ("constraints", "expected_code"),
+    [
+        ({"extra_allergens": ["peanuts"]}, "ALLERGEN_CONFLICT"),
+        ({"extra_diet": "jain"}, "INELIGIBLE_DIET"),
+        ({"max_budget_lt": 600}, "BUDGET_EXCEEDED"),
+    ],
+)
+def test_mcp_add_validates_constraints_against_the_whole_cart(
+    client: TestClient,
+    db_session: Session,
+    constraints: dict[str, Any],
+    expected_code: str,
+) -> None:
+    _seed_mcp_fixture(db_session)
+    token = _signup(client, email="mcp-tighten@example.com")
+    err, original = _call_tool(client, token, "add_to_cart", {"dish_id": "D701"})
+    assert err is False
+
+    err, rejected = _call_tool(
+        client, token, "add_to_cart", {"dish_id": "D700", **constraints}
+    )
+    assert err is True
+    assert rejected["code"] == expected_code
+
+    err, current = _call_tool(client, token, "view_cart")
+    assert err is False
+    assert current["version"] == original["version"]
+    assert current["items"] == original["items"]
+    assert current["constraints"] == original["constraints"]
+
+
+def test_mcp_rechecks_restaurant_availability_at_checkout(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_mcp_fixture(db_session)
+    token = _signup(client, email="mcp-closed@example.com")
+    err, _ = _call_tool(client, token, "add_to_cart", {"dish_id": "D700"})
+    assert err is False
+    err, quote = _call_tool(client, token, "preview_order")
+    assert err is False
+
+    restaurant = db_session.get(Restaurant, "R700")
+    assert restaurant is not None
+    restaurant.is_open = False
+    db_session.commit()
+
+    err, search = _call_tool(client, token, "search_restaurants", {"query": "Idli"})
+    assert err is False
+    assert search["restaurants"] == search["safe_alternatives"] == []
+
+    for tool_name, arguments in (
+        ("add_to_cart", {"dish_id": "D700"}),
+        ("preview_order", {}),
+        ("place_order", {"confirmation_id": quote["confirmation_id"]}),
+    ):
+        err, rejected = _call_tool(client, token, tool_name, arguments)
+        assert err is True
+        assert rejected["code"] == "RESTAURANT_CLOSED"
+    assert db_session.query(Order).count() == 0
+
+
+def test_mcp_non_spicy_filter_intersects_explicit_spice_bounds(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_mcp_fixture(db_session)
+    token = _signup(client, email="mcp-mild@example.com")
+    dish = db_session.get(Dish, "D701")
+    mild_dish = db_session.get(Dish, "D700")
+    assert dish is not None and mild_dish is not None
+    dish.spice_level = 4
+    mild_dish.spice_level = 0
+    db_session.commit()
+
+    err, search = _call_tool(
+        client, token, "search_restaurants", {"spicy": False, "max_spice": 5}
+    )
+    assert err is False
+    assert {d["id"] for r in search["restaurants"] for d in r["matching_dishes"]} == {
+        "D700", "D702"
+    }
+    err, search = _call_tool(
+        client, token, "search_restaurants", {"spicy": False, "min_spice": 4, "max_spice": 5}
+    )
+    assert err is False
+    assert search["conflict"] == "SPICE_CONFLICT"
+    assert search["restaurants"] == []
+    err, search = _call_tool(
+        client, token, "search_restaurants", {"spicy": False, "max_spice": 0}
+    )
+    assert err is False
+    assert [d["id"] for r in search["restaurants"] for d in r["matching_dishes"]] == ["D700"]
+
+
+def test_mcp_dessert_category_matches_dishes_at_named_restaurants(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_mcp_fixture(db_session)
+    token = _signup(client, email="mcp-dessert@example.com")
+    restaurant = db_session.get(Restaurant, "R700")
+    custard = db_session.get(Dish, "D702")
+    assert restaurant is not None and custard is not None
+    restaurant.name = "Dessert House"
+    custard.name = "Fruit Custard"
+    db_session.commit()
+
+    err, search = _call_tool(client, token, "search_restaurants", {"query": "dessert"})
+    assert err is False
+    assert [d["id"] for r in search["restaurants"] for d in r["matching_dishes"]] == ["D702"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "field"),
+    [
+        ("search_restaurants", {"max_price": -1}, "max_price"),
+        ("add_to_cart", {"dish_id": "D700", "quantity": 0}, "quantity"),
+        ("preview_order", {"expected_version": 0}, "expected_version"),
+        ("place_order", {"confirmation_id": "x" * 65}, "confirmation_id"),
+    ],
+)
+def test_mcp_invalid_field_uses_contract_error_code(
+    client: TestClient, tool: str, arguments: dict[str, Any], field: str
+) -> None:
+    token = _signup(client, email="mcp-invalid@example.com")
+    err, rejected = _call_tool(client, token, tool, arguments)
+    assert err is True
+    assert rejected["code"] == "VALIDATION_ERROR"
+    assert field in rejected["message"]

@@ -39,6 +39,8 @@ _DESSERT_TERMS: tuple[str, ...] = (
     "kheer",
     "kulfi",
     "cake",
+    "custard",
+    "chikki",
     "ice cream",
     "payasam",
     "jalebi",
@@ -122,8 +124,11 @@ def search_restaurants(
     if req.spicy is True:
         eff_min_spice = max(eff_min_spice, SPICY_MIN_LEVEL) if eff_min_spice else SPICY_MIN_LEVEL
     eff_max_spice = req.max_spice
-    if req.spicy is False and eff_max_spice is None:
-        eff_max_spice = SPICY_MIN_LEVEL - 1
+    if req.spicy is False:
+        non_spicy_max = SPICY_MIN_LEVEL - 1
+        eff_max_spice = (
+            min(eff_max_spice, non_spicy_max) if eff_max_spice is not None else non_spicy_max
+        )
     if eff_min_spice is not None and eff_max_spice is not None and eff_min_spice > eff_max_spice:
         return _empty(
             effective_diet=effective_diet,
@@ -174,7 +179,11 @@ def search_restaurants(
     for rest in restaurants:
         dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
         travel_mins = compute_travel_minutes(dist_km)
-        rest_name_matches = query_term is not None and query_term in rest.name.lower()
+        rest_name_matches = (
+            query_term is not None
+            and query_term not in _CATEGORY_QUERY_TERMS
+            and query_term in rest.name.lower()
+        )
 
         eligible_dishes: list[DishSummary] = []
         for dish in rest.dishes:

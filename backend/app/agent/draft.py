@@ -11,7 +11,8 @@ from app.schemas.cart import CartConstraintsResponse
 from app.schemas.identity import ALLERGEN_ALIASES, normalize_allergens
 from app.services.discovery import dish_matches_query
 
-_LEAD = r"(?:(?:get me|i want|i would like|i'd like|order) )?"
+_ORDER_ACTION = r"(?:get me|i want|i would like|i'd like|order)"
+_LEAD = rf"(?:{_ORDER_ACTION} )?"
 _BUDGET = re.compile(r" (?P<limit>under|below|within|up to) (?:₹|rs\.? *)?(?P<total>\d{1,9})$")
 _MEAL = re.compile(
     _LEAD
@@ -32,6 +33,12 @@ _QUANTITY_WORDS = {
     "nine": 9,
     "ten": 10,
 }
+_COUNT_FIRST = re.compile(
+    _ORDER_ACTION + rf" (?P<quantity>\d{{1,2}}|{'|'.join(_QUANTITY_WORDS)})"
+    r" (?P<dish>[a-z][a-z -]{1,59}?)"
+    r"(?: for (?:(?:the|my|our) )?(?:office|team|group|family|breakfast|lunch|dinner))?"
+)
+_SERVING_QUALIFIER = re.compile(r"\b(?:for|without|no|allerg\w*|free)\b")
 _BROWSE_OR_COMPLEX = re.compile(
     r"\b(?:show|list|suggest|recommend|compare|browse|options|ideas|menu|"
     r"what|which|how|whether|don't|dont|never|do not|no need|not yet|and|or|from|with|"
@@ -87,9 +94,21 @@ class OrderDraft:
             "extra_diet": self.diet or constraints.effective_diet,
             "extra_allergens": [*constraints.effective_allergens, *self.excluded],
         }
-        if self.budget is not None:
+        if self.budget is not None and (
+            constraints.active_budget is None
+            or self.budget < constraints.active_budget
+            or (self.budget == constraints.active_budget and self.strict)
+        ):
             args["max_budget_lt" if self.strict else "max_budget"] = self.budget
         return args
+
+    def affordable_alternatives(
+        self, results: dict[str, Any], constraints: CartConstraintsResponse
+    ) -> list[dict[str, Any]]:
+        return [
+            dish for dish in results.get("safe_alternatives", [])
+            if self._fits_budget(dish["price"], constraints)
+        ]
 
     def _fits_budget(
         self, price: int | float, constraints: CartConstraintsResponse
@@ -135,10 +154,16 @@ def parse_order_draft(user_text: str) -> OrderDraft | None:
             light=bool(meal["light"]),
         )
 
-    servings = _SERVINGS.fullmatch(text)
+    count_first = _COUNT_FIRST.fullmatch(text)
+    servings = count_first or _SERVINGS.fullmatch(text)
     if servings:
         raw = servings["quantity"]
         quantity = int(raw) if raw.isdecimal() else _QUANTITY_WORDS.get(raw, 0)
         if 1 <= quantity <= 50:
-            return OrderDraft(servings["dish"], quantity=quantity, budget=budget, strict=strict)
+            dish = servings["dish"]
+            if _SERVING_QUALIFIER.search(dish):
+                return None
+            if count_first and quantity > 1 and not dish.endswith("ss"):
+                dish = dish.removesuffix("s")
+            return OrderDraft(dish, quantity=quantity, budget=budget, strict=strict)
     return None
