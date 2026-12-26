@@ -182,11 +182,19 @@ def test_mcp_tools_list_matches_contract_and_hides_owner_params(
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     assert names == set(contract["required_tools"])
 
-    # No tool exposes user_id or owner_id
+    # No tool exposes user_id or owner_id; all 8 tools expose typed outputSchema
     for tool in tools:
         props = set(tool.get("inputSchema", {}).get("properties", {}).keys())
         assert "user_id" not in props
         assert "owner_id" not in props
+        out_schema = tool.get("outputSchema")
+        assert isinstance(out_schema, dict), f"Missing outputSchema for {tool['name']}"
+        assert out_schema.get("type") == "object"
+        assert out_schema.get("additionalProperties") is not True
+        out_props = out_schema.get("properties")
+        assert isinstance(out_props, dict) and len(out_props) > 0, (
+            f"Untyped outputSchema for {tool['name']}: {out_schema}"
+        )
 
 
 async def test_genie_sdk_client_preserves_tool_schemas_and_policy_refusals(
@@ -592,3 +600,41 @@ def test_mcp_add_to_cart_set_quantity_swap_and_remove(
     )
     assert err is False
     assert cart["items"] == [] and cart["restaurant_id"] is None
+
+
+def test_mcp_output_schemas_validate_structured_content_and_keep_errors(
+    client: TestClient, db_session: Session
+) -> None:
+    import jsonschema
+
+    _seed_mcp_fixture(db_session)
+    token = _signup(client, email="mcp-schema@example.com", allergens=["peanut"])
+    tools_by_name = {
+        t["name"]: t for t in _mcp_rpc(client, token, "tools/list", {})["result"]["tools"]
+    }
+    assert len(tools_by_name) == 8
+
+    def _check_ok(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        rpc = _mcp_rpc(client, token, "tools/call", {"name": name, "arguments": args})
+        res = rpc["result"]
+        assert not res.get("isError"), f"{name} returned error: {res}"
+        sc = res.get("structuredContent")
+        assert isinstance(sc, dict), f"Missing structuredContent for {name}"
+        jsonschema.validate(instance=sc, schema=tools_by_name[name]["outputSchema"])
+        return sc
+
+    _check_ok("search_restaurants", {"query": "Idli"})
+    _check_ok("get_menu", {"restaurant_id": "R700"})
+    _check_ok("add_to_cart", {"dish_id": "D700", "quantity": 1})
+    _check_ok("view_cart", {})
+    preview = _check_ok("preview_order", {})
+    order = _check_ok("place_order", {"confirmation_id": preview["confirmation_id"]})
+    _check_ok("track_order", {})
+    _check_ok("track_order", {"order_id": order["id"]})
+    _check_ok("cancel_order", {"order_id": order["id"], "reason": "schema test"})
+
+    # Error response must stay isError=True with contract JSON code/message
+    err, payload = _call_tool(client, token, "add_to_cart", {"dish_id": "D701"})
+    assert err is True
+    assert payload["code"] == "ALLERGEN_CONFLICT"
+    assert "message" in payload

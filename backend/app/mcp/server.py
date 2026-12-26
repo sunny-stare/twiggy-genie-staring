@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, NoReturn, cast
+from typing import NoReturn, cast
 
 from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
@@ -21,10 +21,16 @@ from sqlalchemy.orm import Session
 
 from app.mcp.registry import REQUIRED_TOOLS
 from app.models.identity import User
-from app.schemas.cart import AddCartItemRequest
-from app.schemas.discovery import SearchRestaurantsRequest
+from app.schemas.cart import AddCartItemRequest, CartResponse
+from app.schemas.discovery import MenuResponse, SearchRestaurantsRequest, SearchRestaurantsResponse
 from app.schemas.identity import DietType, normalize_allergens
-from app.schemas.order import PlaceOrderRequest, PreviewOrderRequest
+from app.schemas.order import (
+    OrderResponse,
+    PlaceOrderRequest,
+    PreviewOrderRequest,
+    PreviewOrderResponse,
+    TrackOrderResponse,
+)
 from app.services import cart as cart_svc
 from app.services import checkout as checkout_svc
 from app.services import discovery as discovery_svc
@@ -89,14 +95,6 @@ def _raise_tool_error(exc: HTTPException | ValidationError) -> NoReturn:
     raise ToolError(json.dumps(payload, default=str)) from exc
 
 
-def _dump_model(obj: Any) -> dict[str, Any]:
-    if hasattr(obj, "model_dump"):
-        return cast(dict[str, Any], obj.model_dump(mode="json"))
-    if isinstance(obj, dict):
-        return obj
-    return {"result": obj}
-
-
 def _parse_diet(diet: str | None) -> DietType | None:
     if diet is None:
         return None
@@ -149,7 +147,7 @@ def search_restaurants(
     max_spice: int | None = None,
     spicy: bool | None = None,
     limit: int = 20,
-) -> dict[str, Any]:
+) -> SearchRestaurantsResponse:
     db, user = _require_context()
     try:
         req = SearchRestaurantsRequest(
@@ -167,7 +165,7 @@ def search_restaurants(
             spicy=spicy,
             limit=limit,
         )
-        return _dump_model(discovery_svc.search_restaurants(db, user, req))
+        return discovery_svc.search_restaurants(db, user, req)
     except (HTTPException, ValidationError) as exc:
         _raise_tool_error(exc)
 
@@ -176,10 +174,10 @@ def search_restaurants(
     name="get_menu",
     description="Return a restaurant's menu with per-dish deterministic policy eligibility.",
 )
-def get_menu(restaurant_id: str) -> dict[str, Any]:
+def get_menu(restaurant_id: str) -> MenuResponse:
     db, user = _require_context()
     try:
-        return _dump_model(discovery_svc.get_restaurant_menu(db, user, restaurant_id))
+        return discovery_svc.get_restaurant_menu(db, user, restaurant_id)
     except HTTPException as exc:
         _raise_tool_error(exc)
 
@@ -205,7 +203,7 @@ def add_to_cart(
     set_quantity: bool = False,
     remove: bool = False,
     swap_dish_id: str | None = None,
-) -> dict[str, Any]:
+) -> CartResponse:
     db, user = _require_context()
     try:
         req = AddCartItemRequest(
@@ -221,7 +219,7 @@ def add_to_cart(
             max_budget=max_budget,
             max_budget_lt=max_budget_lt,
         )
-        return _dump_model(cart_svc.add_item(db, user, req))
+        return cart_svc.add_item(db, user, req)
     except (HTTPException, ValidationError) as exc:
         _raise_tool_error(exc)
 
@@ -230,10 +228,10 @@ def add_to_cart(
     name="view_cart",
     description="View the authenticated owner's persistent cart, constraints, totals, and version.",
 )
-def view_cart() -> dict[str, Any]:
+def view_cart() -> CartResponse:
     db, user = _require_context()
     try:
-        return _dump_model(cart_svc.get_cart(db, user))
+        return cart_svc.get_cart(db, user)
     except HTTPException as exc:
         _raise_tool_error(exc)
 
@@ -245,11 +243,11 @@ def view_cart() -> dict[str, Any]:
         "profile version, and live repriced total. Quotes above ₹2000 require owner approval."
     ),
 )
-def preview_order(expected_version: int | None = None) -> dict[str, Any]:
+def preview_order(expected_version: int | None = None) -> PreviewOrderResponse:
     db, user = _require_context()
     try:
         req = PreviewOrderRequest(expected_version=expected_version)
-        return _dump_model(checkout_svc.create_preview(db, user, req))
+        return checkout_svc.create_preview(db, user, req)
     except (HTTPException, ValidationError) as exc:
         _raise_tool_error(exc)
 
@@ -261,14 +259,14 @@ def preview_order(expected_version: int | None = None) -> dict[str, Any]:
         "Orders strictly above ₹2000 fail with HIGH_VALUE_APPROVAL_REQUIRED until owner approval."
     ),
 )
-def place_order(confirmation_id: str, idempotency_key: str | None = None) -> dict[str, Any]:
+def place_order(confirmation_id: str, idempotency_key: str | None = None) -> OrderResponse:
     db, user = _require_context()
     try:
         req = PlaceOrderRequest(
             confirmation_id=confirmation_id,
             idempotency_key=idempotency_key,
         )
-        return _dump_model(checkout_svc.place_order(db, user, req))
+        return checkout_svc.place_order(db, user, req)
     except (HTTPException, ValidationError) as exc:
         _raise_tool_error(exc)
 
@@ -277,13 +275,14 @@ def place_order(confirmation_id: str, idempotency_key: str | None = None) -> dic
     name="track_order",
     description="Track one owned order by order_id (status, due time, events), or list orders.",
 )
-def track_order(order_id: str | None = None) -> dict[str, Any]:
+def track_order(order_id: str | None = None) -> TrackOrderResponse:
     db, user = _require_context()
     try:
         if order_id is not None and order_id.strip():
-            return _dump_model(checkout_svc.get_order(db, user, order_id))
+            order = checkout_svc.get_order(db, user, order_id)
+            return TrackOrderResponse(**order.model_dump())
         orders = checkout_svc.list_orders(db, user)
-        return {"orders": [_dump_model(o) for o in orders]}
+        return TrackOrderResponse(orders=orders)
     except HTTPException as exc:
         _raise_tool_error(exc)
 
@@ -292,10 +291,10 @@ def track_order(order_id: str | None = None) -> dict[str, Any]:
     name="cancel_order",
     description="Cancel an owned order while it is still in PLACED or ACCEPTED status.",
 )
-def cancel_order(order_id: str, reason: str | None = None) -> dict[str, Any]:
+def cancel_order(order_id: str, reason: str | None = None) -> OrderResponse:
     db, user = _require_context()
     try:
-        return _dump_model(lifecycle_svc.cancel_order(db, user, order_id, reason=reason))
+        return lifecycle_svc.cancel_order(db, user, order_id, reason=reason)
     except HTTPException as exc:
         _raise_tool_error(exc)
 
