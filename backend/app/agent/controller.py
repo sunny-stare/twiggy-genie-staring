@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -28,7 +29,7 @@ from app.agent.consent import (
     make_event,
 )
 from app.agent.draft import parse_order_draft
-from app.agent.mcp_client import MCPToolClient
+from app.agent.mcp_client import MCPToolClient, MCPToolResult
 from app.agent.policy import (
     allowed_tools_for_state,
     extract_explicit_dish_ids,
@@ -38,6 +39,7 @@ from app.agent.policy import (
     merge_restrictions,
     next_state_after_tool,
     normalize_search_signature,
+    sanitize_payload,
     validate_tool_arguments,
 )
 from app.agent.providers import (
@@ -53,6 +55,7 @@ from app.models.identity import User
 from app.schemas.cart import CartResponse
 from app.services import cart as cart_svc
 from app.services import checkout as checkout_svc
+from app.services import groups as groups_svc
 from app.services import identity as identity_svc
 from app.services import preferences as pref_svc
 
@@ -94,6 +97,12 @@ Directions & behavior:
   quantity (quantity=0 removes), remove=true to remove dish_id, or swap_dish_id=<old>
   with dish_id=<new> to swap dishes (keep old quantity unless set_quantity=true). After
   any edit, call preview_order before asking to place the order.
+- For an active open group order (whether the user created it or joined it), use
+  manage_group_order (action=list|add|set_quantity|remove, matching group_id or
+  group_title). For personal cart use add_to_cart. When the user asks for BOTH (e.g.,
+  "place this in the cart and also save/update this in my ABC group order"), call BOTH
+  add_to_cart and manage_group_order in the same turn. Group orders must stay in the
+  same city, follow each member's own diet/allergens, and never be placed/approved in chat.
 - If ambiguous or open-ended ("something nice", empty-cart "make it two"), ask ONE concise
   clarifying question and do NOT mutate the cart.
 - If the user names an explicit dish ID (e.g. D0251), look up and use that exact ID; never
@@ -123,6 +132,153 @@ _HINGLISH_CUE_RE = re.compile(
     r"magar|abhi|daalna|daal\s+do|zyada|kam|plate|jaldi|aur|mein|mera|mere|tum|aap)\b",
     re.IGNORECASE,
 )
+
+
+_GROUP_INTENT_RE = re.compile(r"\bgroup\b", re.IGNORECASE)
+
+_GROUP_ORDER_TOOL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "manage_group_order",
+        "description": (
+            "List, add, set exact quantity (0 removes), or remove THIS user's dish in an active "
+            "open same-city group order (whether the user created or joined it). "
+            "Never places or approves group checkout."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "add", "set_quantity", "remove"],
+                },
+                "group_id": {"type": "string"},
+                "group_title": {"type": "string"},
+                "dish_id": {"type": "string"},
+                "quantity": {"type": "integer", "minimum": 0, "maximum": 20},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+def _resolve_target_group(
+    active_groups: list[dict[str, Any]],
+    group_id: str | None,
+    group_title: str | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if not active_groups:
+        return None, {
+            "code": "GROUP_NOT_FOUND",
+            "message": "You have no active open group orders. Create or join one in the Group tab.",
+        }
+    if group_id:
+        match = next((g for g in active_groups if g["id"] == group_id.strip()), None)
+        if match is not None:
+            return match, None
+        return None, {
+            "code": "GROUP_NOT_FOUND",
+            "message": f"No active open group found with id '{group_id}'.",
+            "open_groups": [g["title"] for g in active_groups],
+        }
+    if group_title:
+        needle = group_title.strip().lower()
+        exact = [g for g in active_groups if str(g["title"]).strip().lower() == needle]
+        if len(exact) == 1:
+            return exact[0], None
+        partial = [g for g in active_groups if needle in str(g["title"]).strip().lower()]
+        if len(partial) == 1:
+            return partial[0], None
+        if len(partial) > 1:
+            return None, {
+                "code": "AMBIGUOUS_GROUP",
+                "message": "Multiple open groups match that name. Ask which one to update.",
+                "matches": [{"id": g["id"], "title": g["title"]} for g in partial],
+            }
+        return None, {
+            "code": "GROUP_NOT_FOUND",
+            "message": f"No active open group matches '{group_title}'.",
+            "open_groups": [g["title"] for g in active_groups],
+        }
+    if len(active_groups) == 1:
+        return active_groups[0], None
+    return None, {
+        "code": "AMBIGUOUS_GROUP",
+        "message": "You have multiple open group orders. Ask which group to update.",
+        "matches": [{"id": g["id"], "title": g["title"]} for g in active_groups],
+    }
+
+
+def _execute_group_order_tool(
+    db: Session,
+    owner_user: User | None,
+    arguments: dict[str, Any],
+) -> tuple[bool, dict[str, Any], str | None, float]:
+    from fastapi import HTTPException
+
+    started = time.monotonic()
+    if owner_user is None:
+        return (
+            False,
+            {"code": "UNAUTHORIZED", "message": "Authenticated user required."},
+            "UNAUTHORIZED",
+            (time.monotonic() - started) * 1000.0,
+        )
+    action = str(arguments.get("action", "")).strip()
+    active = groups_svc.get_active_group_summaries_for_agent(db, owner_user)
+    if action == "list":
+        return (
+            True,
+            {"groups": active},
+            None,
+            (time.monotonic() - started) * 1000.0,
+        )
+    target, err = _resolve_target_group(
+        active,
+        str(arguments["group_id"]) if arguments.get("group_id") else None,
+        str(arguments["group_title"]) if arguments.get("group_title") else None,
+    )
+    if target is None:
+        err_payload = err or {"code": "GROUP_NOT_FOUND", "message": "Group not found."}
+        return (
+            False,
+            err_payload,
+            str(err_payload["code"]),
+            (time.monotonic() - started) * 1000.0,
+        )
+    dish_id = str(arguments.get("dish_id", "")).strip()
+    qty = int(arguments.get("quantity", 1))
+    try:
+        if action == "add":
+            groups_svc.add_group_item(
+                db,
+                owner_user,
+                str(target["id"]),
+                groups_svc.AddGroupItemRequest(dish_id=dish_id, quantity=qty),
+            )
+        elif action == "set_quantity":
+            groups_svc.set_group_item_quantity(
+                db, owner_user, str(target["id"]), dish_id, qty
+            )
+        elif action == "remove":
+            groups_svc.set_group_item_quantity(
+                db, owner_user, str(target["id"]), dish_id, 0
+            )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+        code = str(detail.get("code", "GROUP_ERROR"))
+        return False, {**detail, "code": code}, code, (time.monotonic() - started) * 1000.0
+
+    refreshed = groups_svc.get_active_group_summaries_for_agent(db, owner_user)
+    updated_summary = next((g for g in refreshed if g["id"] == target["id"]), target)
+    return (
+        True,
+        {"action": action, "group": updated_summary},
+        None,
+        (time.monotonic() - started) * 1000.0,
+    )
 
 
 def _is_hinglish_text(text: str) -> bool:
@@ -409,6 +565,7 @@ class AgentController:
         *,
         explicit_dish_ids: list[str] | None = None,
         memory_summary: list[dict[str, str | int]] | None = None,
+        active_groups: list[dict[str, Any]] | None = None,
         reply_hinglish: bool = False,
         edit_invalidated_preview: bool = False,
     ) -> list[dict[str, Any]]:
@@ -420,6 +577,11 @@ class AgentController:
             f"Referenced IDs: {json.dumps(refs)}. "
             f"Pending confirmation: {session.pending_confirmation_id or 'none'}."
         )
+        if active_groups:
+            context_note += (
+                " Active open group orders (same-city, host or joined member; privacy-safe): "
+                f"{json.dumps(active_groups)}."
+            )
         if memory_summary:
             context_note += (
                 f" Past-order memory (read-only soft preference; never auto-add): "
@@ -821,6 +983,14 @@ class AgentController:
                 error=err_dict,
             )
 
+        active_groups: list[dict[str, Any]] = []
+        if owner_user is not None:
+            all_schemas = [*all_schemas, _GROUP_ORDER_TOOL_SCHEMA]
+            try:
+                active_groups = groups_svc.get_active_group_summaries_for_agent(db, owner_user)
+            except Exception:
+                active_groups = []
+
         calls_used = 0
         seen_signatures: dict[str, int] = {}
         zero_match_results: dict[str, list[dict[str, Any]]] = {}
@@ -832,6 +1002,7 @@ class AgentController:
         draft = (
             parse_order_draft(user_text)
             if not self.disable_draft
+            and not _GROUP_INTENT_RE.search(user_text)
             and turn_index == 1
             and consent.kind == "neutral"
             and session.state in ("IDLE", "BROWSING")
@@ -893,6 +1064,7 @@ class AgentController:
                 session,
                 explicit_dish_ids=explicit_dish_ids,
                 memory_summary=memory_summary,
+                active_groups=active_groups,
                 reply_hinglish=reply_hinglish,
                 edit_invalidated_preview=edit_invalidated_preview,
             )
@@ -1216,13 +1388,28 @@ class AgentController:
                         )
                         continue
 
-                # Execute real scoped MCP tool call
+                # Execute internal group-order helper OR real scoped MCP tool call
                 await _emit(
                     "tool_call_started",
                     tool_name=tc.name,
                     turn_index=turn_index,
                 )
-                tool_res = await mcp_client.call_tool(tc.name, tc.arguments)
+                if tc.name == "manage_group_order":
+                    g_ok, g_data, g_err, g_ms = _execute_group_order_tool(
+                        db, owner_user, tc.arguments
+                    )
+                    tool_res = MCPToolResult(
+                        ok=g_ok,
+                        data=sanitize_payload(g_data),
+                        error_code=g_err,
+                        latency_ms=g_ms,
+                    )
+                    if g_ok and owner_user is not None:
+                        active_groups = groups_svc.get_active_group_summaries_for_agent(
+                            db, owner_user
+                        )
+                else:
+                    tool_res = await mcp_client.call_tool(tc.name, tc.arguments)
                 recorded_run = self._record_tool_run(
                     db,
                     session,

@@ -1361,6 +1361,89 @@ describe("GroupOrderPanel shared-link ordering", () => {
     await waitFor(() => expect(approveSpy).toHaveBeenCalledWith("tok", "grp_1", "conf_grp_1"));
     await waitFor(() => expect(placeBtn).not.toBeDisabled());
   });
+
+  it("queries locked restaurant menu directly when searching dishes", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "listGroups").mockResolvedValue([
+      {
+        id: "grp_lock",
+        title: "ABC",
+        city: "Bengaluru",
+        restaurant_id: "R999",
+        restaurant_name: "Deep Ranked Kitchen",
+        status: "OPEN",
+        version: 2,
+        is_host: false,
+        total: 300,
+        high_value_required: false,
+        order_id: null,
+        expires_at: "2026-12-27T10:00:00Z",
+        invite_token: null,
+        members: [
+          { id: "m1", display_label: "Host", is_host: true, is_me: false, joined_at: "" },
+          { id: "m2", display_label: "You", is_host: false, is_me: true, joined_at: "" },
+        ],
+        items: [],
+      },
+    ]);
+    const searchSpy = vi.spyOn(api, "searchRestaurants");
+    const menuSpy = vi.spyOn(api, "getMenu").mockResolvedValue({
+      restaurant: {
+        id: "R999",
+        name: "Deep Ranked Kitchen",
+        city: "Bengaluru",
+        cuisine: "South Indian",
+        rating: 4.5,
+        open_hours: "09:00-23:00",
+        is_open: true,
+        price_band: "mid",
+        distance_km: 1.2,
+        travel_minutes: 5,
+        is_eta_estimated: true,
+      },
+      effective_diet: "veg",
+      effective_allergens: ["peanut"],
+      dishes: [
+        {
+          id: "D999",
+          restaurant_id: "R999",
+          name: "Crispy Dosa",
+          veg_type: "veg",
+          jain_friendly: true,
+          spice_level: 2,
+          price: 180,
+          prep_minutes: 10,
+          eta_minutes: 15,
+          rating: 4.6,
+          allergens: [],
+          allergens_known: true,
+          eligible: true,
+          error_code: null,
+          reason: null,
+          metadata_warning: null,
+        },
+      ],
+    });
+
+    render(
+      <GroupOrderPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Locked to Deep Ranked Kitchen/)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText("Search dishes for group order"), {
+      target: { value: "dosa" },
+    });
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    await waitFor(() => expect(menuSpy).toHaveBeenCalledWith("tok", "R999"));
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: /\+ Crispy Dosa/i })).toBeInTheDocument();
+  });
 });
 
 describe("E2-D Voice IN + OUT controls inside ChatPanel", () => {
@@ -1834,6 +1917,8 @@ describe("Batch A: Grounded chat dish cards & CartDrawer smart swap rescue", () 
           allergens: [],
           allergens_known: true,
           eligible: true,
+          error_code: null,
+          reason: null,
           metadata_warning: null,
         },
       ],

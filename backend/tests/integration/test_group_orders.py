@@ -350,3 +350,244 @@ def test_alembic_0006_roundtrip(tmp_path: Path, monkeypatch) -> None:
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0005_agent_sessions")
     command.upgrade(cfg, "head")
+
+
+def test_same_city_enforced_on_join_and_post_join_mutations(
+    db_session: Session, client: TestClient
+) -> None:
+    from fastapi import HTTPException
+
+    from app.models.identity import User
+    from app.services import groups as grp_svc
+
+    _seed_group_fixture(db_session)
+    host_tok = _mint(client, "veg", [], "Bengaluru", 5000)
+    friend_tok = _mint(client, "veg", [], "Bengaluru", 1000)
+    mumbai_tok = _mint(client, "veg", [], "Mumbai", 1000)
+    hh = {"Authorization": f"Bearer {host_tok}"}
+    fh = {"Authorization": f"Bearer {friend_tok}"}
+    mh = {"Authorization": f"Bearer {mumbai_tok}"}
+
+    grp = client.post("/api/groups", headers=hh, json={"title": "ABC"}).json()
+    gid, invite = grp["id"], grp["invite_token"]
+
+    # Cross-city join blocked
+    join_bad = client.post("/api/groups/join", headers=mh, json={"invite_token": invite})
+    assert join_bad.status_code == 409
+    assert join_bad.json()["detail"]["code"] == "CITY_MISMATCH"
+
+    # Same-city friend joins, then moves profile city to Mumbai -> mutations blocked
+    joined = client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
+    assert joined.status_code == 200
+    fprof = client.get("/api/profile", headers=fh).json()
+    client.put(
+        "/api/profile",
+        headers=fh,
+        json={"city": "Mumbai", "expected_version": fprof["version"]},
+    )
+    add_bad = client.post(
+        f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG01", "quantity": 1}
+    )
+    assert add_bad.status_code == 409
+    assert add_bad.json()["detail"]["code"] == "CITY_MISMATCH"
+
+    friend_user = db_session.get(User, fprof["user_id"])
+    assert friend_user is not None
+    try:
+        grp_svc.set_group_item_quantity(db_session, friend_user, gid, "DG01", 2)
+        raise AssertionError("Expected CITY_MISMATCH")
+    except HTTPException as exc:
+        assert exc.status_code == 409
+        assert exc.detail["code"] == "CITY_MISMATCH"
+
+
+async def test_genie_chat_adds_and_updates_active_group_for_host_and_member(
+    db_session: Session, client: TestClient
+) -> None:
+    import json
+    from typing import Any
+
+    from app.agent.controller import AgentController, create_session
+    from app.agent.providers import LLMResponse, LLMUsage, ToolCall
+    from app.models.identity import User
+    from tests.integration.test_agent_orchestration import _TestClientMCPAdapter
+
+    _seed_group_fixture(db_session)
+    host_tok = _mint(client, "veg", [], "Bengaluru", 5000)
+    friend_tok = _mint(client, "veg", ["peanut"], "Bengaluru", 2000)
+    hh = {"Authorization": f"Bearer {host_tok}"}
+    fh = {"Authorization": f"Bearer {friend_tok}"}
+
+    # Verify /mcp contract stays at EXACT 8 tools (manage_group_order is agent-internal only)
+    mcp_probe = client.get("/mcp", headers=fh).json()
+    assert len(mcp_probe["tools"]) == 8
+    assert "manage_group_order" not in mcp_probe["tools"]
+
+    grp = client.post("/api/groups", headers=hh, json={"title": "ABC"}).json()
+    gid, invite = grp["id"], grp["invite_token"]
+    client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
+
+    # Host adds DG02 (peanut) first -> locks group to RG01
+    assert (
+        client.post(
+            f"/api/groups/{gid}/items", headers=hh, json={"dish_id": "DG02", "quantity": 1}
+        ).status_code
+        == 200
+    )
+
+    def _tc(tc_id: str, name: str, args: dict[str, Any]) -> ToolCall:
+        return ToolCall(id=tc_id, name=name, arguments=args, raw_arguments=json.dumps(args))
+
+    def _msg(content: str = "", tcs: list[ToolCall] | None = None) -> LLMResponse:
+        return LLMResponse(
+            provider="gemini",
+            model="gemini-3.5-flash-lite",
+            content=content,
+            tool_calls=tcs or [],
+            finish_reason="tool_calls" if tcs else "stop",
+            latency_ms=10.0,
+            usage=LLMUsage(),
+        )
+
+    friend_uid = client.get("/api/profile", headers=fh).json()["user_id"]
+    host_uid = client.get("/api/profile", headers=hh).json()["user_id"]
+    friend_user = db_session.get(User, friend_uid)
+    host_user = db_session.get(User, host_uid)
+    assert friend_user is not None and host_user is not None
+
+    friend_session = create_session(db_session, friend_user)
+    friend_mcp = _TestClientMCPAdapter(client, friend_tok)
+    captured_system_prompts: list[str] = []
+
+    scripts: list[list[LLMResponse]] = [
+        # Turn 1: add DG01 to BOTH personal cart and ABC group order
+        [
+            _msg(
+                tcs=[
+                    _tc("c1", "add_to_cart", {"dish_id": "DG01", "quantity": 1}),
+                    _tc(
+                        "g1",
+                        "manage_group_order",
+                        {"action": "add", "group_title": "ABC", "dish_id": "DG01", "quantity": 1},
+                    ),
+                ]
+            ),
+            _msg(content="Added Paneer Tikka to your cart and your ABC group order."),
+        ],
+        # Turn 2: update quantity in ABC group order ONLY (cart unchanged)
+        [
+            _msg(
+                tcs=[
+                    _tc(
+                        "g2",
+                        "manage_group_order",
+                        {
+                            "action": "set_quantity",
+                            "group_title": "ABC",
+                            "dish_id": "DG01",
+                            "quantity": 2,
+                        },
+                    )
+                ]
+            ),
+            _msg(content="Updated Paneer Tikka to 2 in your ABC group order."),
+        ],
+        # Turn 3: allergen-conflicting group add blocked + removing host item blocked
+        [
+            _msg(
+                tcs=[
+                    _tc(
+                        "g3",
+                        "manage_group_order",
+                        {"action": "add", "group_title": "ABC", "dish_id": "DG02", "quantity": 1},
+                    ),
+                    _tc(
+                        "g4",
+                        "manage_group_order",
+                        {"action": "remove", "group_title": "ABC", "dish_id": "DG02"},
+                    ),
+                ]
+            ),
+            _msg(content="Could not add Peanut Noodles or remove another member's item."),
+        ],
+    ]
+    cursor = {"t": 0, "s": 0}
+
+    async def scripted_llm(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        if messages and messages[0]["role"] == "system":
+            captured_system_prompts.append(str(messages[0]["content"]))
+        step = scripts[cursor["t"]][cursor["s"]]
+        cursor["s"] += 1
+        return step
+
+    ctrl = AgentController(llm_fn=scripted_llm)
+
+    # Turn 1
+    r1 = await ctrl.run_turn(
+        db_session,
+        friend_session,
+        friend_mcp,
+        "place DG01 in my cart and also save it in my ABC group order",
+    )
+    assert any(tr["tool_name"] == "add_to_cart" and tr["status"] == "ok" for tr in r1.tool_runs)
+    assert any(
+        tr["tool_name"] == "manage_group_order" and tr["status"] == "ok" for tr in r1.tool_runs
+    )
+    # Privacy check: friend's system context never sees host's peanut item or email
+    assert "Peanut Noodles" not in captured_system_prompts[0]
+    assert "@eval.local" not in captured_system_prompts[0]
+
+    # Turn 2: update ABC qty to 2 without changing personal cart (still qty 1)
+    cursor["t"], cursor["s"] = 1, 0
+    await ctrl.run_turn(db_session, friend_session, friend_mcp, "update DG01 to 2 in ABC group")
+    cart = client.get("/api/cart", headers=fh).json()
+    assert cart["items"][0]["dish_id"] == "DG01" and cart["items"][0]["quantity"] == 1
+    gview = client.get(f"/api/groups/{gid}", headers=fh).json()
+    friend_items = [it for it in gview["items"] if it["dish_id"] == "DG01"]
+    assert len(friend_items) == 1 and friend_items[0]["quantity"] == 2
+
+    # Turn 3: peanut allergen conflict + cannot remove host's DG02
+    cursor["t"], cursor["s"] = 2, 0
+    r3 = await ctrl.run_turn(db_session, friend_session, friend_mcp, "add DG02 and remove DG02")
+    codes = [tr.get("error_code") for tr in r3.tool_runs]
+    assert "ALLERGEN_CONFLICT" in codes
+    assert "NOT_FOUND" in codes
+
+    # Host can also update their own item via Genie
+    host_session = create_session(db_session, host_user)
+    host_mcp = _TestClientMCPAdapter(client, host_tok)
+    host_steps = [
+        _msg(
+            tcs=[
+                _tc(
+                    "h1",
+                    "manage_group_order",
+                    {
+                        "action": "set_quantity",
+                        "group_title": "ABC",
+                        "dish_id": "DG02",
+                        "quantity": 2,
+                    },
+                )
+            ]
+        ),
+        _msg(content="Updated your Peanut Noodles to 2 in ABC."),
+    ]
+    hidx = {"i": 0}
+
+    async def host_llm(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        resp = host_steps[hidx["i"]]
+        hidx["i"] += 1
+        return resp
+
+    hr = await AgentController(llm_fn=host_llm).run_turn(
+        db_session, host_session, host_mcp, "update DG02 to 2 in my ABC group"
+    )
+    assert hr.tool_runs[0]["status"] == "ok"
+    gview2 = client.get(f"/api/groups/{gid}", headers=hh).json()
+    host_items = [it for it in gview2["items"] if it["dish_id"] == "DG02"]
+    assert len(host_items) == 1 and host_items[0]["quantity"] == 2
