@@ -34,7 +34,7 @@ class AgentSession(Base):
     messages: Mapped[list[AgentMessage]] = relationship(
         back_populates="session",
         cascade="all, delete-orphan",
-        order_by="AgentMessage.created_at, AgentMessage.id",
+        order_by="AgentMessage.turn_index, AgentMessage.created_at, AgentMessage.id",
     )
     tool_runs: Mapped[list[AgentToolRun]] = relationship(
         back_populates="session",

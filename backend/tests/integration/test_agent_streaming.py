@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
+from itertools import count
 from typing import Any
 
 import httpx
@@ -19,6 +21,7 @@ from app.agent.providers import (
     chat_completion_stream,
     chat_completion_stream_with_fallback,
 )
+from app.models.agent import AgentMessage
 from app.models.identity import User
 
 
@@ -121,16 +124,26 @@ async def test_controller_emits_live_tool_and_reply_events(
     assert emitted[2]["delta"] == "Your cart is empty right now."
 
 
+@pytest.mark.parametrize("middle_empty", [False, True])
 async def test_controller_runs_tool_calls_from_empty_reply_fallback(
-    client: TestClient, db_session, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, db_session, monkeypatch: pytest.MonkeyPatch, middle_empty: bool
 ) -> None:
     response = client.post("/api/eval/token", json={"city": "Bengaluru"})
     assert response.status_code == 200
     user = db_session.query(User).order_by(User.created_at.desc()).first()
     assert user is not None
     session = create_session(db_session, user)
-    primary = ProviderConfig(provider="nvidia", model="primary", api_key="test")
-    fallback = ProviderConfig(provider="gemini", model="fallback", api_key="test")
+    # Force the timestamp collision that used to replay tool results before their call.
+    frozen = datetime(2026, 12, 26, tzinfo=UTC)
+    monkeypatch.setattr(AgentMessage.__table__.c.created_at.default, "arg", lambda ctx: frozen)
+    descending = count(1000, -1)
+    monkeypatch.setattr(
+        "app.agent.controller._new_id", lambda prefix: f"{prefix}_{next(descending)}"
+    )
+    primary = ProviderConfig(provider="gemini", model="primary", api_key="test")
+    middle = ProviderConfig(provider="nvidia", model="middle", api_key="test")
+    last = ProviderConfig(provider="gemini", model="last", api_key="test")
+    attempted = []
     emitted: list[dict[str, Any]] = []
 
     async def capture(event: dict[str, Any]) -> None:
@@ -139,10 +152,11 @@ async def test_controller_runs_tool_calls_from_empty_reply_fallback(
     async def fake_call(controller, messages, tools, *, on_delta, on_reset) -> LLMResponse:
         config = controller.primary_config
         assert config is not None
-        if config.provider == "gemini":
+        attempted.append(config.model)
+        if config == last or (config == middle and not middle_empty):
             await on_delta("Let me check.")
             return LLMResponse(
-                provider="gemini", model="fallback", content="Let me check.",
+                provider=config.provider, model=config.model, content="Let me check.",
                 tool_calls=[ToolCall("tc_cart", "view_cart", "{}", {})],
                 finish_reason="tool_calls", latency_ms=1.0, usage=LLMUsage(),
             )
@@ -150,12 +164,12 @@ async def test_controller_runs_tool_calls_from_empty_reply_fallback(
         if reply:
             await on_delta(reply)
         return LLMResponse(
-            provider="nvidia", model="primary", content=reply, tool_calls=[],
+            provider=config.provider, model=config.model, content=reply, tool_calls=[],
             finish_reason="stop", latency_ms=1.0, usage=LLMUsage(),
         )
 
     monkeypatch.setattr(AgentController, "_call_llm", fake_call)
-    controller = AgentController(primary_config=primary, fallback_config=fallback)
+    controller = AgentController(primary_config=primary, fallback_configs=[middle, last])
     result = await controller.run_turn(
         db_session, session, _StubMCP(), "Show my cart", on_event=capture
     )
@@ -163,7 +177,9 @@ async def test_controller_runs_tool_calls_from_empty_reply_fallback(
     assert [event["event"] for event in emitted] == [
         "reply_delta", "reply_reset", "tool_call_started", "tool_call_completed", "reply_delta"
     ]
-    assert result.tool_runs[0]["provider"] == "gemini"
+    assert attempted == (["primary", "middle", "last", "primary"] if middle_empty else
+                         ["primary", "middle", "primary"])
+    assert result.tool_runs[0]["model"] == ("last" if middle_empty else "middle")
     assert emitted[-1]["delta"] == result.reply == "Your cart is empty."
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from functools import lru_cache
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.agent.consent import check_preview_freshness, make_event
 from app.agent.controller import AgentController, create_session, get_owned_session
 from app.agent.mcp_client import StreamableHTTPMCPClient
-from app.agent.providers import PROVIDER_ENDPOINTS, ProviderConfig, ProviderName
+from app.agent.providers import PROVIDER_ENDPOINTS, EvalRequestPacer, ProviderConfig, ProviderName
 from app.api.auth import current_user_session
 from app.core.config import settings
 from app.core.database import SessionLocal, get_db
@@ -47,6 +48,17 @@ def _api_key_for(provider: str) -> str:
     return ""
 
 
+@lru_cache(maxsize=1)
+def _nvidia_pacer(rpm: int) -> EvalRequestPacer:
+    return EvalRequestPacer(rpm)
+
+
+def _pacer_for(provider: str) -> EvalRequestPacer | None:
+    if provider == "nvidia" and settings.llm_nvidia_rpm > 0:
+        return _nvidia_pacer(settings.llm_nvidia_rpm)
+    return None
+
+
 def _build_default_controller() -> AgentController:
     primary: ProviderConfig | None = None
     fallback_configs: list[ProviderConfig] = []
@@ -55,6 +67,7 @@ def _build_default_controller() -> AgentController:
             provider=cast(ProviderName, settings.llm_provider),
             model=settings.llm_model,
             api_key=_api_key_for(settings.llm_provider),
+            eval_pacer=_pacer_for(settings.llm_provider),
             timeout_seconds=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
         )
@@ -73,6 +86,7 @@ def _build_default_controller() -> AgentController:
                         provider=cast(ProviderName, prov),
                         model=model,
                         api_key=_api_key_for(prov),
+                        eval_pacer=_pacer_for(prov),
                         timeout_seconds=settings.llm_timeout_seconds,
                         max_retries=0,
                     )
@@ -83,6 +97,7 @@ def _build_default_controller() -> AgentController:
                 provider=cast(ProviderName, settings.llm_fallback_provider),
                 model=settings.llm_fallback_model,
                 api_key=_api_key_for(settings.llm_fallback_provider),
+                eval_pacer=_pacer_for(settings.llm_fallback_provider),
                 timeout_seconds=settings.llm_timeout_seconds,
                 max_retries=0,
             )

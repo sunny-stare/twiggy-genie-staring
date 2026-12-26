@@ -43,8 +43,20 @@ Run live LLM checks **only** when shipping changes to:
 - `providers.py` / model chain / `reasoning_effort`
 - `discovery.py` ranking/hints or policy error messages
 
+For internal validation, `scripts/run_evals.py` defaults to Gemini 3.5 Flash Lite → NVIDIA Super VL → Gemini 3.1 Flash Lite when both provider keys are available. The runner skips fallbacks with missing keys and records the effective chain in its report. To isolate Super VL during a fix session, run the synthetic benchmark from `backend/`:
+
+```powershell
+uv run python scripts/bench_models.py --env-file .env --candidate nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b --nvidia-rpm 30
+```
+
+Both evaluation CLIs pace each outbound NVIDIA inference request within one process. The default of 30 RPM leaves headroom under this account’s displayed maximum of 40 RPM. Split the budget across simultaneous runs or other clients sharing the account. HTTP 429 starts a cooldown for the next NVIDIA request using `Retry-After`, or 60 seconds if unavailable. A throttled case can still fail or fall back. Both CLIs accept `--timeout` in seconds. Ordinary text/tool evaluations use reasoning off.
+
+NVIDIA confirms it removed the old catalog credit system and says effective rates depend on model and concurrent demand. Trial duration and future availability remain at NVIDIA’s discretion. [Quota guidance](https://forums.developer.nvidia.com/t/cannot-find-the-amount-of-credits-left-on-nim-api/337051) · [Trial terms](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)
+
+If Super VL is unavailable for internal testing, the previously probed alternative is `openrouter:nvidia/nemotron-3.5-lightning:free` with an OpenRouter key.
+
 Steps:
-1. Run targeted live smoke (3–5 core prompts) — or full `10C` compound suite for major agent/policy releases — against the real chain (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite`).
+1. Run targeted live smoke (3–5 core prompts) — or full `10C` compound suite for major agent/policy releases — against the production configuration (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite`) using `--fallback-provider gemini --fallback-model gemini-3.1-flash-lite`.
 2. Confirm:
    - Exact tool calls succeed (no hallucinated writes, no leaked `conf_...`).
    - Failover works if `429` occurs.

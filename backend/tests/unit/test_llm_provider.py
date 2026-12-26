@@ -3,18 +3,48 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.agent.providers import (
+    EvalRequestPacer,
     LLMProviderError,
     ProviderConfig,
     chat_completion,
+    chat_completion_stream_with_fallback,
     chat_completion_with_fallback,
     estimate_cost_usd,
 )
+
+
+@pytest.mark.parametrize("header,expected_wait", [("7", 7), (None, 60), ("invalid", 60)])
+async def test_eval_throttle_paces_actual_attempts(monkeypatch, header, expected_wait) -> None:
+    now = 100.0
+    starts = []
+
+    async def advance(delay):
+        nonlocal now
+        now += delay
+
+    monkeypatch.setattr("app.agent.providers.time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr("app.agent.providers.asyncio", SimpleNamespace(sleep=advance))
+    cfg = ProviderConfig(
+        "nvidia", "nemotron", "test", max_retries=1, eval_pacer=EvalRequestPacer(30)
+    )
+
+    def handler(request):
+        starts.append(now)
+        if len(starts) == 1:
+            return httpx.Response(429, headers={"Retry-After": header} if header else {})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await chat_completion(cfg, [], client=client)
+        await chat_completion(cfg, [], client=client)
+    assert starts == [100, 100 + expected_wait, 102 + expected_wait]
 
 
 def _make_config(
@@ -40,6 +70,34 @@ def test_config_rejects_missing_key() -> None:
     with pytest.raises(LLMProviderError) as exc_info:
         cfg.validate()
     assert exc_info.value.kind == "missing_key"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("nvidia_status", [401, 403, 429])
+async def test_provider_chain_reports_last_model(stream: bool, nvidia_status: int, caplog) -> None:
+    primary = _make_config(model="gemini-3.5-flash-lite")
+    middle = _make_config(provider="nvidia", model="nvidia/nemotron-3.5-super-vl-120b-a12b")
+    last = _make_config(model="gemini-3.1-flash-lite")
+    attempts = []
+
+    def throttle(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        attempts.append(model)
+        return httpx.Response(nvidia_status if model == middle.model else 429)
+
+    call = chat_completion_stream_with_fallback if stream else chat_completion_with_fallback
+    async with httpx.AsyncClient(transport=httpx.MockTransport(throttle)) as client:
+        with pytest.raises(LLMProviderError) as failure:
+            await call(primary, [middle, last], [{"role": "user", "content": "Hi"}], client=client)
+
+    assert attempts == [primary.model, middle.model, last.model]
+    assert failure.value.model == last.model
+    reason = "rate_limited" if nvidia_status == 429 else "http_error"
+    transition = (
+        f"model={middle.model} reason={reason} status={nvidia_status} next_model={last.model}"
+    )
+    assert transition in caplog.text
+    assert f"model={last.model} reason=rate_limited status=429 next_model=None" in caplog.text
 
 
 def test_openrouter_requires_free_suffix_by_default() -> None:

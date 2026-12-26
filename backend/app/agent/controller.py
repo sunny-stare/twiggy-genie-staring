@@ -12,12 +12,14 @@ Runs a stateful conversation turn over a scoped MCP client:
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import count
 from typing import Any
 from urllib.parse import quote
 
@@ -62,6 +64,8 @@ from app.services import groups as groups_svc
 from app.services import identity as identity_svc
 from app.services import preferences as pref_svc
 from app.services.policy import current_serving_datetime
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You are Twiggy Genie, a sharp, warm food assistant for 6 Indian cities.
 You can ONLY inspect and modify commerce state via the provided MCP tools.
@@ -965,8 +969,15 @@ class AgentController:
         session.turn_count = turn_index
         session.updated_at = _utcnow()
 
+        # Message IDs break timestamp ties in replay order within this turn.
+        message_prefix = _new_id("msg")
+        message_sequence = count()
+
+        def next_message_id() -> str:
+            return f"{message_prefix}_{next(message_sequence):06d}"
+
         user_msg = AgentMessage(
-            id=_new_id("msg"),
+            id=next_message_id(),
             session_id=session.id,
             turn_index=turn_index,
             role="user",
@@ -997,7 +1008,7 @@ class AgentController:
             events.append(make_event("consent_required", reason="NO_PENDING_PREVIEW"))
             db.add(
                 AgentMessage(
-                    id=_new_id("msg"),
+                    id=next_message_id(),
                     session_id=session.id,
                     turn_index=turn_index,
                     role="assistant",
@@ -1034,7 +1045,7 @@ class AgentController:
             )
             db.add(
                 AgentMessage(
-                    id=_new_id("msg"),
+                    id=next_message_id(),
                     session_id=session.id,
                     turn_index=turn_index,
                     role="assistant",
@@ -1094,7 +1105,7 @@ class AgentController:
                     )
                     db.add(
                         AgentMessage(
-                            id=_new_id("msg"),
+                            id=next_message_id(),
                             session_id=session.id,
                             turn_index=turn_index,
                             role="assistant",
@@ -1153,7 +1164,7 @@ class AgentController:
                     )
                     db.add(
                         AgentMessage(
-                            id=_new_id("msg"),
+                            id=next_message_id(),
                             session_id=session.id,
                             turn_index=turn_index,
                             role="assistant",
@@ -1212,7 +1223,7 @@ class AgentController:
             )
             db.add(
                 AgentMessage(
-                    id=_new_id("msg"), session_id=session.id, turn_index=turn_index,
+                    id=next_message_id(), session_id=session.id, turn_index=turn_index,
                     role="assistant", content=reply,
                 )
             )
@@ -1385,6 +1396,36 @@ class AgentController:
                         on_reset=_on_reset if on_event is not None else None,
                     )
                     _record_usage(llm_resp)
+
+                remaining = self.fallback_configs
+                while (
+                    llm_resp is not None
+                    and not llm_resp.tool_calls
+                    and not llm_resp.content.strip()
+                    and remaining
+                    and self._llm_fn is None
+                ):
+                    # The provider layer may already have advanced through part of the chain.
+                    for index, cfg in enumerate(remaining):
+                        if (cfg.provider, cfg.model) == (llm_resp.provider, llm_resp.model):
+                            remaining = remaining[index + 1:]
+                            break
+                    if not remaining:
+                        break
+                    next_fb, *remaining = remaining
+                    logger.warning(
+                        "llm_empty_reply model=%s next_model=%s", llm_resp.model, next_fb.model
+                    )
+                    if streamed_this_step:
+                        await _on_reset()
+                    fallback = AgentController(primary_config=next_fb, fallback_configs=remaining)
+                    llm_resp = await fallback._call_llm(
+                        messages,
+                        filtered_schemas,
+                        on_delta=_on_delta if on_event is not None else None,
+                        on_reset=_on_reset if on_event is not None else None,
+                    )
+                    _record_usage(llm_resp)
             except LLMProviderError as err:
                 if streamed_this_step:
                     await _on_reset()
@@ -1395,7 +1436,7 @@ class AgentController:
                 )
                 db.add(
                     AgentMessage(
-                        id=_new_id("msg"),
+                        id=next_message_id(),
                         session_id=session.id,
                         turn_index=turn_index,
                         role="assistant",
@@ -1422,40 +1463,10 @@ class AgentController:
                     used_draft_shortcut=used_draft_shortcut,
                 )
 
-            if (
-                llm_resp is not None and not llm_resp.tool_calls and not llm_resp.content.strip()
-                and self.fallback_configs and self._llm_fn is None
-            ):
-                next_fb = next(
-                    (
-                        cfg
-                        for cfg in self.fallback_configs
-                        if (cfg.provider, cfg.model) != (llm_resp.provider, llm_resp.model)
-                    ),
-                    None,
-                )
-                if next_fb is not None:
-                    if streamed_this_step:
-                        await _on_reset()
-                    fallback = AgentController(
-                        primary_config=next_fb,
-                        fallback_configs=[c for c in self.fallback_configs if c is not next_fb],
-                    )
-                    try:
-                        llm_resp = await fallback._call_llm(
-                            messages,
-                            filtered_schemas,
-                            on_delta=_on_delta if on_event is not None else None,
-                            on_reset=_on_reset if on_event is not None else None,
-                        )
-                        _record_usage(llm_resp)
-                    except LLMProviderError:
-                        if streamed_this_step:
-                            await _on_reset()
-
             if llm_resp is not None and not llm_resp.tool_calls:
                 stripped = llm_resp.content.strip()
                 if not stripped:
+                    logger.warning("llm_empty_reply model=%s next_model=None", llm_resp.model)
                     if streamed_this_step:
                         await _on_reset()
                     terminated_reason = (
@@ -1473,7 +1484,7 @@ class AgentController:
                     await _emit("reply_delta", delta=final_reply)
                 db.add(
                     AgentMessage(
-                        id=_new_id("msg"),
+                        id=next_message_id(),
                         session_id=session.id,
                         turn_index=turn_index,
                         role="assistant",
@@ -1494,7 +1505,7 @@ class AgentController:
             assistant_tcs = [tc.to_openai_dict() for tc in tool_calls]
             db.add(
                 AgentMessage(
-                    id=_new_id("msg"),
+                    id=next_message_id(),
                     session_id=session.id,
                     turn_index=turn_index,
                     role="assistant",
@@ -1566,7 +1577,7 @@ class AgentController:
                     )
                     db.add(
                         AgentMessage(
-                            id=_new_id("msg"),
+                            id=next_message_id(),
                             session_id=session.id,
                             turn_index=turn_index,
                             role="tool",
@@ -1600,7 +1611,7 @@ class AgentController:
                     )
                     db.add(
                         AgentMessage(
-                            id=_new_id("msg"),
+                            id=next_message_id(),
                             session_id=session.id,
                             turn_index=turn_index,
                             role="tool",
@@ -1629,7 +1640,7 @@ class AgentController:
                     )
                     db.add(
                         AgentMessage(
-                            id=_new_id("msg"),
+                            id=next_message_id(),
                             session_id=session.id,
                             turn_index=turn_index,
                             role="tool",
@@ -1686,7 +1697,7 @@ class AgentController:
                         )
                         db.add(
                             AgentMessage(
-                                id=_new_id("msg"),
+                                id=next_message_id(),
                                 session_id=session.id,
                                 turn_index=turn_index,
                                 role="tool",
@@ -1756,7 +1767,7 @@ class AgentController:
                 await _emit("tool_call_completed", tool_run=recorded_run)
                 db.add(
                     AgentMessage(
-                        id=_new_id("msg"),
+                        id=next_message_id(),
                         session_id=session.id,
                         turn_index=turn_index,
                         role="tool",
@@ -1891,7 +1902,7 @@ class AgentController:
                 await _emit("reply_delta", delta=final_reply)
                 db.add(
                     AgentMessage(
-                        id=_new_id("msg"),
+                        id=next_message_id(),
                         session_id=session.id,
                         turn_index=turn_index,
                         role="assistant",

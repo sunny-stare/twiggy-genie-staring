@@ -40,7 +40,7 @@ from evals.graders.grade import compute_metrics, grade_case  # noqa: E402
 from app.agent.controller import AgentController, create_session  # noqa: E402
 from app.agent.mcp_client import MCPToolResult, mcp_tools_to_openai_schemas  # noqa: E402
 from app.agent.policy import sanitize_payload  # noqa: E402
-from app.agent.providers import PROVIDER_ENDPOINTS, ProviderConfig  # noqa: E402
+from app.agent.providers import PROVIDER_ENDPOINTS, EvalRequestPacer, ProviderConfig  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
@@ -173,29 +173,37 @@ def _build_controller(args: argparse.Namespace) -> AgentController:
     key = os.environ.get(key_name, "")
     if not key:
         raise SystemExit(f"Missing {key_name}")
+    pacer = EvalRequestPacer(args.nvidia_rpm)
     primary = ProviderConfig(
         provider=prov,
+        eval_pacer=pacer if prov == "nvidia" else None,
         model=args.model,
         api_key=key,
         timeout_seconds=args.timeout,
         max_retries=0,
     )
-    fallback: ProviderConfig | None = None
-    if args.fallback_provider and args.fallback_model:
-        fb_prov = cast(Literal["gemini", "nvidia", "openrouter"], args.fallback_provider)
+    fallbacks: list[ProviderConfig] = []
+    candidates = [(args.fallback_provider, args.fallback_model)]
+    if args.fallback_provider is None and args.fallback_model is None:
+        candidates = [
+            ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+            ("gemini", "gemini-3.1-flash-lite"),
+        ]
+    for fb_prov, fb_model in candidates:
+        if not fb_prov or not fb_model or (fb_prov, fb_model) == (prov, args.model):
+            continue
         fb_key_name, _ = PROVIDER_ENDPOINTS[fb_prov]
-        fb_key = os.environ.get(fb_key_name, "")
-        if fb_key:
-            fallback = ProviderConfig(
+        if fb_key := os.environ.get(fb_key_name):
+            fallbacks.append(ProviderConfig(
                 provider=fb_prov,
-                model=args.fallback_model,
+                model=fb_model,
                 api_key=fb_key,
                 timeout_seconds=args.timeout,
-                max_retries=0,
-            )
+                eval_pacer=pacer if fb_prov == "nvidia" else None,
+            ))
     return AgentController(
         primary_config=primary,
-        fallback_config=fallback,
+        fallback_configs=fallbacks,
         max_tool_calls_per_turn=6,
         disable_draft=bool(getattr(args, "no_draft", False)),
     )
@@ -446,6 +454,7 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
             engine.dispose()
 
     metrics = compute_metrics(case_outputs)
+    first_fallback = next(iter(controller.fallback_configs), None)
     report = {
         "run_id": run_id,
         "mode": args.mode,
@@ -454,8 +463,10 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
         "no_draft": bool(args.no_draft),
         "provider": args.provider,
         "model": args.model,
-        "fallback_provider": args.fallback_provider,
-        "fallback_model": args.fallback_model,
+        "fallback_provider": first_fallback.provider if first_fallback else None,
+        "fallback_model": first_fallback.model if first_fallback else None,
+        "fallback_chain": [f"{cfg.provider}:{cfg.model}" for cfg in controller.fallback_configs],
+        "nvidia_rpm": args.nvidia_rpm,
         "distinct_users_count": len(seen_users),
         "metrics": metrics,
         "cases": case_outputs,
@@ -476,13 +487,18 @@ def main() -> None:
     parser.add_argument("--dataset-dir", default="")
     parser.add_argument("--provider", choices=list(PROVIDER_ENDPOINTS), default="gemini")
     parser.add_argument("--model", default="gemini-3.5-flash-lite")
-    parser.add_argument("--fallback-provider", default="nvidia")
-    parser.add_argument("--fallback-model", default="nvidia/nemotron-3.5-lightning-30b-a3b")
+    parser.add_argument("--fallback-provider", choices=["", *PROVIDER_ENDPOINTS])
+    parser.add_argument("--fallback-model")
+    parser.add_argument("--nvidia-rpm", type=int, default=30)
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--env-file", default=str(BACKEND_DIR / ".env.local"))
     parser.add_argument("--out", default="")
     args = parser.parse_args()
+    if args.nvidia_rpm <= 0:
+        parser.error("--nvidia-rpm must be positive")
+    if bool(args.fallback_provider) != bool(args.fallback_model):
+        parser.error("Supply both fallback provider and model")
     _load_env_file(Path(args.env_file))
     asyncio.run(_run_suite(args))
 

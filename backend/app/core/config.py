@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     llm_fallback_chain: str = ""
     llm_timeout_seconds: float = 20.0
     llm_max_retries: int = 0
+    llm_nvidia_rpm: int = 0
     gemini_api_key: str = ""
     nvidia_api_key: str = ""
     openrouter_api_key: str = ""

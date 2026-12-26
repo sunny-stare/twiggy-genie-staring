@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.agent.providers import (  # noqa: E402
     PROVIDER_ENDPOINTS,
+    EvalRequestPacer,
     LLMProviderError,
     LLMResponse,
     ProviderConfig,
@@ -462,12 +463,14 @@ def run_candidate(
     model: str,
     api_key: str,
     timeout: float,
+    eval_pacer: EvalRequestPacer | None = None,
 ) -> dict[str, Any]:
     cfg = ProviderConfig(
         provider=provider,
         model=model,
         api_key=api_key,
         timeout_seconds=timeout,
+        eval_pacer=eval_pacer,
     )
     results: list[CaseResult] = []
     for case in CASES:
@@ -552,6 +555,7 @@ def main() -> None:
         choices=list(PROVIDER_ENDPOINTS),
         help="List accessible models",
     )
+    parser.add_argument("--nvidia-rpm", type=int, default=30)
     parser.add_argument("--timeout", type=float, default=25.0)
     parser.add_argument("--env-file", default=".env.local")
     parser.add_argument("--out", help="Write sanitized JSON summary to path")
@@ -572,6 +576,9 @@ def main() -> None:
     if not args.candidate:
         parser.error("Provide at least one --candidate provider:model")
 
+    if args.nvidia_rpm <= 0:
+        parser.error("--nvidia-rpm must be positive")
+    pacer = EvalRequestPacer(args.nvidia_rpm)
     summary: list[dict[str, Any]] = []
     for raw in args.candidate:
         if ":" not in raw:
@@ -585,7 +592,7 @@ def main() -> None:
         if not key:
             raise SystemExit(f"Missing {key_name} for {raw}")
         print(f"Running {prov}:{model} on {len(CASES)} cases...", flush=True)
-        res = run_candidate(prov, model, key, args.timeout)
+        res = run_candidate(prov, model, key, args.timeout, pacer if prov == "nvidia" else None)
         summary.append(res)
         print(
             f"  -> {res['passed']}/{res['total']} passed, "

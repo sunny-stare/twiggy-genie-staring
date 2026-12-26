@@ -6,13 +6,19 @@ and never leaks API keys into exceptions, logs, or returned payloads.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 ProviderName = Literal["gemini", "nvidia", "openrouter"]
 ErrorKind = Literal["missing_key", "timeout", "rate_limited", "http_error", "invalid_response"]
@@ -118,6 +124,36 @@ class LLMResponse:
     usage: LLMUsage
 
 
+class EvalRequestPacer:
+    """Space request starts and share throttle cooldowns within a serial evaluation run."""
+
+    def __init__(self, rpm: int) -> None:
+        if rpm <= 0:
+            raise ValueError("RPM must be positive")
+        self.interval = 60.0 / rpm
+        self.next_start = 0.0
+
+    def delay(self) -> float:
+        return max(0.0, self.next_start - time.monotonic())
+
+    def started(self) -> None:
+        self.next_start = time.monotonic() + self.interval
+
+    def throttled(self, retry_after: str | None) -> None:
+        # Wait a minute when the provider omits a usable Retry-After value.
+        wait = 60.0
+        if retry_after:
+            try:
+                if retry_after.isascii() and retry_after.isdecimal():
+                    wait = float(int(retry_after))
+                else:
+                    reset = parsedate_to_datetime(retry_after)
+                    wait = (reset - datetime.now(UTC)).total_seconds()
+            except (ValueError, TypeError, OverflowError):
+                pass
+        self.next_start = max(self.next_start, time.monotonic() + wait)
+
+
 @dataclass(frozen=True)
 class ProviderConfig:
     provider: ProviderName
@@ -128,6 +164,7 @@ class ProviderConfig:
     endpoint: str | None = None
     allow_paid_openrouter: bool = False
     disable_thinking: bool = True
+    eval_pacer: EvalRequestPacer | None = None
 
     def resolved_endpoint(self) -> str:
         if self.endpoint:
@@ -376,6 +413,8 @@ def _map_http_error(
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         if status == 429:
+            if config.eval_pacer:
+                config.eval_pacer.throttled(exc.response.headers.get("Retry-After"))
             kind: ErrorKind = "rate_limited"
             msg = f"{config.provider}/{config.model} rate limited (HTTP 429)"
         else:
@@ -428,6 +467,10 @@ async def chat_completion(
     last_error: LLMProviderError | None = None
 
     async def _send(http_client: httpx.AsyncClient) -> LLMResponse:
+        if config.eval_pacer:
+            while delay := config.eval_pacer.delay():
+                await asyncio.sleep(delay)
+            config.eval_pacer.started()
         started = time.monotonic()
         try:
             resp = await http_client.post(
@@ -462,9 +505,20 @@ def is_failover_error(err: LLMProviderError) -> bool:
     """Return True when a provider error warrants failing over to the fallback model."""
     if err.kind in {"timeout", "rate_limited"}:
         return True
+    if err.provider == "nvidia" and err.status_code in {401, 403}:
+        return True
     if err.kind == "http_error" and (err.status_code is None or err.status_code >= 500):
         return True
     return False
+
+
+def _log_provider_failure(chain: list[ProviderConfig], idx: int, err: LLMProviderError) -> bool:
+    next_cfg = chain[idx + 1] if idx + 1 < len(chain) and is_failover_error(err) else None
+    logger.warning(
+        "llm_provider_failure provider=%s model=%s reason=%s status=%s next_model=%s",
+        err.provider, err.model, err.kind, err.status_code, next_cfg.model if next_cfg else None,
+    )
+    return next_cfg is not None
 
 
 def _has_unsigned_tool_calls(messages: list[dict[str, Any]]) -> bool:
@@ -557,7 +611,7 @@ async def chat_completion_with_fallback(
             )
         except LLMProviderError as err:
             last_err = err
-            if idx + 1 < len(chain) and is_failover_error(err):
+            if _log_provider_failure(chain, idx, err):
                 continue
             raise
     assert last_err is not None
@@ -606,6 +660,10 @@ async def chat_completion_stream(
     endpoint = config.resolved_endpoint()
 
     async def _send(http_client: httpx.AsyncClient) -> LLMResponse:
+        if config.eval_pacer:
+            while delay := config.eval_pacer.delay():
+                await asyncio.sleep(delay)
+            config.eval_pacer.started()
         started = time.monotonic()
         content_parts: list[str] = []
         tc_acc: dict[int, dict[str, Any]] = {}
@@ -758,7 +816,7 @@ async def chat_completion_stream_with_fallback(
             )
         except LLMProviderError as err:
             last_err = err
-            if idx + 1 < len(chain) and is_failover_error(err):
+            if _log_provider_failure(chain, idx, err):
                 if emitted_any and on_reset is not None:
                     await on_reset()
                 continue
@@ -784,6 +842,10 @@ def chat_completion_sync(
         "Content-Type": "application/json",
     }
     endpoint = config.resolved_endpoint()
+    if config.eval_pacer:
+        while delay := config.eval_pacer.delay():
+            time.sleep(delay)
+        config.eval_pacer.started()
     started = time.monotonic()
     try:
         resp = httpx.post(
