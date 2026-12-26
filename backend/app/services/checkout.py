@@ -360,7 +360,7 @@ def approve_high_value(
             OrderConfirmation.user_id == user.id,
         )
     )
-    if conf is None:
+    if conf is None or conf.address_summary.startswith("Group:"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={
@@ -459,7 +459,7 @@ def place_order(
             OrderConfirmation.user_id == user.id,
         )
     )
-    if conf is None:
+    if conf is None or conf.address_summary.startswith("Group:"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={

@@ -1314,7 +1314,8 @@ describe("GroupOrderPanel shared-link ordering", () => {
         },
       ],
     });
-    vi.spyOn(api, "previewGroupCheckout").mockResolvedValue({
+    const previewPayload = {
+      confirmation_id: "conf_grp_1",
       group_id: "grp_1",
       version: 2,
       restaurant_name: "Spice Hub",
@@ -1322,8 +1323,15 @@ describe("GroupOrderPanel shared-link ordering", () => {
       item_count: 1,
       eta_minutes: 30,
       high_value_required: true,
+      high_value_approved: false,
       within_host_budget: true,
       host_budget: 5000,
+      expires_at: "2026-12-26T10:05:00Z",
+    };
+    vi.spyOn(api, "previewGroupCheckout").mockResolvedValue(previewPayload);
+    const approveSpy = vi.spyOn(api, "approveGroupCheckout").mockResolvedValue({
+      ...previewPayload,
+      high_value_approved: true,
     });
 
     render(
@@ -1343,9 +1351,15 @@ describe("GroupOrderPanel shared-link ordering", () => {
     });
     await user.click(screen.getByRole("button", { name: /Preview host checkout/i }));
     const placeBtn = await screen.findByRole("button", { name: /Place group order/i });
+    const approveBtn = screen.getByRole("button", { name: /Approve above ₹2,000/i });
     expect(placeBtn).toBeDisabled();
+    expect(approveBtn).toBeDisabled();
     await user.click(screen.getByRole("checkbox"));
-    expect(placeBtn).not.toBeDisabled();
+    expect(placeBtn).toBeDisabled();
+    expect(approveBtn).not.toBeDisabled();
+    await user.click(approveBtn);
+    await waitFor(() => expect(approveSpy).toHaveBeenCalledWith("tok", "grp_1", "conf_grp_1"));
+    await waitFor(() => expect(placeBtn).not.toBeDisabled());
   });
 });
 

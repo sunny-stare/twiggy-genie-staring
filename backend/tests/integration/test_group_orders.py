@@ -187,23 +187,29 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
 
     # Host previews & checks out atomically
     prev = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh).json()
+    assert prev["confirmation_id"]
     assert prev["total"] == 550
     assert prev["high_value_required"] is False
     ver = prev["version"]
+    conf_id = prev["confirmation_id"]
 
     # Stale version blocked
     stale = client.post(
         f"/api/groups/{gid}/checkout",
         headers=hh,
-        json={"expected_version": ver - 1, "high_value_approved": False},
+        json={"confirmation_id": conf_id, "expected_version": ver - 1},
     )
     assert stale.status_code == 409
+
+    # Personal place_order cannot consume a group confirmation
+    personal_bad = client.post("/api/orders", headers=hh, json={"confirmation_id": conf_id})
+    assert personal_bad.status_code in (404, 409)
 
     # Valid checkout creates real host-owned Order
     placed = client.post(
         f"/api/groups/{gid}/checkout",
         headers=hh,
-        json={"expected_version": ver, "high_value_approved": False},
+        json={"confirmation_id": conf_id, "expected_version": ver},
     )
     assert placed.status_code == 201
     order_id = placed.json()["id"]
@@ -213,7 +219,7 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     dup = client.post(
         f"/api/groups/{gid}/checkout",
         headers=hh,
-        json={"expected_version": ver, "high_value_approved": False},
+        json={"confirmation_id": conf_id, "expected_version": ver},
     )
     assert dup.status_code == 409
 
@@ -230,21 +236,107 @@ def test_group_high_value_gate_blocks_unapproved_above_2000(
     ).json()
     assert added["high_value_required"] is True
 
-    blocked = client.post(
-        f"/api/groups/{gid}/checkout",
-        headers=hh,
-        json={"expected_version": added["version"], "high_value_approved": False},
-    )
-    assert blocked.status_code == 403
-    assert blocked.json()["detail"]["code"] == "HIGH_VALUE_APPROVAL_REQUIRED"
-
-    ok = client.post(
+    # Client-supplied high_value_approved boolean is rejected (cannot bypass preview/approval).
+    bypass = client.post(
         f"/api/groups/{gid}/checkout",
         headers=hh,
         json={"expected_version": added["version"], "high_value_approved": True},
     )
+    assert bypass.status_code == 422
+
+    # Missing/fake confirmation_id rejected.
+    fake = client.post(
+        f"/api/groups/{gid}/checkout",
+        headers=hh,
+        json={"confirmation_id": "conf_fake", "expected_version": added["version"]},
+    )
+    assert fake.status_code == 404
+
+    # Server-side preview issues unapproved confirmation.
+    prev = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh).json()
+    conf_id = prev["confirmation_id"]
+    assert prev["high_value_required"] is True
+    assert prev["high_value_approved"] is False
+
+    # Checkout before separate approval fails with 403.
+    blocked = client.post(
+        f"/api/groups/{gid}/checkout",
+        headers=hh,
+        json={"confirmation_id": conf_id, "expected_version": prev["version"]},
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"]["code"] == "HIGH_VALUE_APPROVAL_REQUIRED"
+
+    # Separate host approval unlocks checkout.
+    approved = client.post(
+        f"/api/groups/{gid}/confirmations/{conf_id}/approve",
+        headers=hh,
+    )
+    assert approved.status_code == 200
+    assert approved.json()["high_value_approved"] is True
+
+    ok = client.post(
+        f"/api/groups/{gid}/checkout",
+        headers=hh,
+        json={"confirmation_id": conf_id, "expected_version": prev["version"]},
+    )
     assert ok.status_code == 201
     assert ok.json()["total"] == 2100
+
+
+def test_group_checkout_rechecks_member_diet_and_allergens(
+    db_session: Session, client: TestClient
+) -> None:
+    _seed_group_fixture(db_session)
+    host_tok = _mint(client, "veg", [], "Bengaluru", 5000)
+    friend_tok = _mint(client, "veg", [], "Bengaluru", 500)
+    hh = {"Authorization": f"Bearer {host_tok}"}
+    fh = {"Authorization": f"Bearer {friend_tok}"}
+
+    created = client.post("/api/groups", headers=hh, json={"title": "Team dinner"}).json()
+    gid = created["id"]
+    invite = created["invite_token"]
+    client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
+
+    # Friend adds DG02 (peanut dish) while they have no peanut allergy.
+    r = client.post(
+        f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG02", "quantity": 1}
+    )
+    assert r.status_code == 200
+
+    # Create a preview while still eligible.
+    prev = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh)
+    assert prev.status_code == 200
+    prev_data = prev.json()
+
+    # Friend now updates profile to add peanut allergy!
+    fprof = client.get("/api/profile", headers=fh).json()
+    upd = client.put(
+        "/api/profile",
+        headers=fh,
+        json={"allergens": ["peanut"], "expected_version": fprof["version"]},
+    )
+    assert upd.status_code == 200
+
+    # Checkout using earlier preview MUST fail with privacy-safe conflict!
+    chk = client.post(
+        f"/api/groups/{gid}/checkout",
+        headers=hh,
+        json={
+            "confirmation_id": prev_data["confirmation_id"],
+            "expected_version": prev_data["version"],
+        },
+    )
+    assert chk.status_code == 409
+    assert chk.json()["detail"]["code"] == "ALLERGEN_CONFLICT"
+    msg = chk.json()["detail"]["message"].lower()
+    assert "is no longer eligible under its member's current profile" in msg
+    assert "allergen" not in msg and "allergy" not in msg and "diet" not in msg
+
+    # New preview also fails until the conflicting item is removed.
+    prev2 = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh)
+    assert prev2.status_code == 409
+    assert prev2.json()["detail"]["code"] == "ALLERGEN_CONFLICT"
 
 
 def test_alembic_0006_roundtrip(tmp_path: Path, monkeypatch) -> None:
