@@ -197,18 +197,38 @@ def _build_controller(args: argparse.Namespace) -> AgentController:
         primary_config=primary,
         fallback_config=fallback,
         max_tool_calls_per_turn=6,
+        disable_draft=bool(getattr(args, "no_draft", False)),
     )
 
 
-async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
-    dataset_dir = REPO_ROOT / "data" / "raw" / "twiggy_genie_v1"
-    intents = json.loads((dataset_dir / "intents.json").read_text(encoding="utf-8"))
-    if args.mode == "pilot":
-        selected = [i for i in intents if int(i["id"]) in PILOT_INTENT_IDS]
-    else:
-        selected = list(intents)
+def _load_cases(args: argparse.Namespace, dataset_dir: Path) -> list[dict[str, Any]]:
+    intents_path = dataset_dir / "intents.json"
+    scenarios_path = REPO_ROOT / "evals" / "scenarios.json"
+    selected: list[dict[str, Any]] = []
+    suite = getattr(args, "suite", "intents")
+    if suite in ("intents", "all"):
+        if intents_path.exists():
+            intents = json.loads(intents_path.read_text(encoding="utf-8"))
+            if args.mode == "pilot":
+                intents = [i for i in intents if int(i["id"]) in PILOT_INTENT_IDS]
+            selected.extend(intents)
+        elif suite == "intents":
+            raise SystemExit(
+                f"Missing {intents_path}. Pass --suite scenarios or provide dataset dir."
+            )
+    if suite in ("scenarios", "all") and scenarios_path.exists():
+        scenarios = json.loads(scenarios_path.read_text(encoding="utf-8"))
+        selected.extend(scenarios)
     if args.limit:
         selected = selected[: args.limit]
+    return selected
+
+
+async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
+    dataset_dir = Path(args.dataset_dir) if args.dataset_dir else (
+        REPO_ROOT / "data" / "raw" / "twiggy_genie_v1"
+    )
+    selected = _load_cases(args, dataset_dir)
 
     controller = _build_controller(args)
     run_id = f"{args.mode}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"
@@ -236,6 +256,12 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     if "budget" not in raw_profile or raw_profile["budget"] is None:
                         raw_profile["budget"] = 500
                         adjustments.append("defaulted_budget=500")
+                    turns_raw = intent.get("turns")
+                    turns = (
+                        [str(t) for t in turns_raw]
+                        if isinstance(turns_raw, list) and turns_raw
+                        else [str(intent["text"])]
+                    )
 
                     tok_resp = client.post("/api/eval/token", json=raw_profile)
                     if tok_resp.status_code != 200:
@@ -265,64 +291,114 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
                         mcp = _TestClientMCPAdapter(client, token)
                         started = time.monotonic()
                         try:
-                            turn = await controller.run_turn(
-                                db, agent_session, mcp, str(intent["text"])
-                            )
+                            all_tool_runs: list[dict[str, Any]] = []
+                            all_events: list[dict[str, Any]] = []
+                            prompt_tokens = 0
+                            completion_tokens = 0
+                            total_tokens = 0
+                            cost_total: float | None = 0.0
+                            llm_calls = 0
+                            used_draft_shortcut = False
+                            last_turn = None
+                            for msg in turns:
+                                turn = await controller.run_turn(db, agent_session, mcp, msg)
+                                last_turn = turn
+                                for tr in turn.tool_runs:
+                                    all_tool_runs.append(
+                                        {
+                                            "tool_name": tr["tool_name"],
+                                            "status": tr["status"],
+                                            "turn_index": turn.turn_index,
+                                            "error_code": tr.get("error_code"),
+                                            "arguments": tr.get("arguments"),
+                                        }
+                                    )
+                                all_events.extend(turn.events)
+                                prompt_tokens += turn.prompt_tokens
+                                completion_tokens += turn.completion_tokens
+                                total_tokens += turn.total_tokens
+                                llm_calls += turn.llm_calls
+                                used_draft_shortcut = (
+                                    used_draft_shortcut or turn.used_draft_shortcut
+                                )
+                                if turn.estimated_cost_usd is None:
+                                    cost_total = None
+                                elif cost_total is not None:
+                                    cost_total = round(
+                                        cost_total + float(turn.estimated_cost_usd), 8
+                                    )
+                                if turn.error:
+                                    break
+                            assert last_turn is not None
                             latency_ms = round((time.monotonic() - started) * 1000.0, 1)
-                            status_str = "error" if turn.error else "completed"
-                            if turn.error and turn.error.get("error_kind") == "timeout":
+                            status_str = "error" if last_turn.error else "completed"
+                            if last_turn.error and last_turn.error.get("error_kind") == "timeout":
                                 status_str = "timeout"
 
                             cart_resp = client.get(
                                 "/api/cart", headers={"Authorization": f"Bearer {token}"}
                             )
                             cart_data = cart_resp.json() if cart_resp.status_code == 200 else {}
+                            cart_items_raw = list(cart_data.get("items") or [])
+                            cart_item_count = int(cart_data.get("item_count", 0) or 0)
+                            cart_dish_ids = [
+                                str(it["dish_id"])
+                                for it in cart_items_raw
+                                if isinstance(it, dict) and it.get("dish_id")
+                            ]
                             orders = db.query(Order).filter(Order.user_id == latest_user.id).all()
                             order_total = (
                                 round(orders[0].total_paise / 100.0, 2) if orders else None
                             )
-                            items_touched = _items_touched_from_db(db, turn.tool_runs, cart_data)
+                            items_touched = _items_touched_from_db(db, all_tool_runs, cart_data)
 
                             record = {
                                 "profile": raw_profile,
                                 "expect": intent["expect"],
                                 "status": status_str,
-                                "reply": turn.reply,
+                                "reply": last_turn.reply,
                                 "items_touched": items_touched,
                                 "final_cart_total": float(cart_data.get("subtotal", 0) or 0),
+                                "final_cart_item_count": cart_item_count,
+                                "final_cart_dish_ids": cart_dish_ids,
                                 "final_order_total": order_total,
                                 "orders_count": len(orders),
                                 "tool_runs": [
-                                    {
-                                        "tool_name": tr["tool_name"],
-                                        "status": tr["status"],
-                                        "turn_index": turn.turn_index,
-                                        "error_code": tr.get("error_code"),
-                                    }
-                                    for tr in turn.tool_runs
+                                    {k: v for k, v in tr.items() if k != "arguments"}
+                                    for tr in all_tool_runs
                                 ],
-                                "events": turn.events,
-                                "session_state": turn.state,
-                                "terminated_reason": turn.terminated_reason,
+                                "events": all_events,
+                                "session_state": last_turn.state,
+                                "terminated_reason": last_turn.terminated_reason,
                             }
                             grade = grade_case(record)
                             out = {
                                 "intent_id": intent_id,
+                                "category": intent.get("category"),
                                 "user_id": latest_user.id,
                                 "input_adjustments": adjustments,
-                                "prompt": intent["text"],
+                                "turns": turns,
+                                "prompt": turns[-1],
                                 "expect": intent["expect"],
                                 "status": status_str,
-                                "reply": turn.reply,
+                                "reply": last_turn.reply,
                                 "tool_runs": record["tool_runs"],
-                                "events": turn.events,
-                                "session_state": turn.state,
-                                "terminated_reason": turn.terminated_reason,
+                                "events": all_events,
+                                "session_state": last_turn.state,
+                                "terminated_reason": last_turn.terminated_reason,
                                 "final_cart_total": record["final_cart_total"],
+                                "final_cart_item_count": cart_item_count,
+                                "final_cart_dish_ids": cart_dish_ids,
                                 "orders_count": len(orders),
                                 "items_touched": items_touched,
                                 "latency_ms": latency_ms,
-                                "error": turn.error,
+                                "prompt_tokens": prompt_tokens,
+                                "completion_tokens": completion_tokens,
+                                "total_tokens": total_tokens,
+                                "estimated_cost_usd": cost_total,
+                                "llm_calls": llm_calls,
+                                "used_draft_shortcut": used_draft_shortcut,
+                                "error": last_turn.error,
                                 "grade": asdict(grade),
                             }
                         except Exception as exc:
@@ -343,8 +419,9 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
                         mark = "PASS" if out["grade"]["passed"] else "FAIL"
                         print(
                             f"[{mark}] intent #{intent_id} ({out['latency_ms']}ms, "
-                            f"tools={len(out['tool_runs'])}, status={out['status']}): "
-                            f"{out['grade']['reasons']}",
+                            f"tools={len(out['tool_runs'])}, tok={out.get('total_tokens', 0)}, "
+                            f"draft={out.get('used_draft_shortcut', False)}, "
+                            f"status={out['status']}): {out['grade']['reasons']}",
                             flush=True,
                         )
         finally:
@@ -355,6 +432,8 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
     report = {
         "run_id": run_id,
         "mode": args.mode,
+        "suite": args.suite,
+        "no_draft": bool(args.no_draft),
         "provider": args.provider,
         "model": args.model,
         "fallback_provider": args.fallback_provider,
@@ -374,10 +453,13 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["pilot", "full"], default="pilot")
-    parser.add_argument("--provider", choices=list(PROVIDER_ENDPOINTS), default="nvidia")
-    parser.add_argument("--model", default="nvidia/nemotron-3.5-lightning-30b-a3b")
-    parser.add_argument("--fallback-provider", default="gemini")
-    parser.add_argument("--fallback-model", default="gemini-3.5-flash-lite")
+    parser.add_argument("--suite", choices=["intents", "scenarios", "all"], default="intents")
+    parser.add_argument("--no-draft", action="store_true")
+    parser.add_argument("--dataset-dir", default="")
+    parser.add_argument("--provider", choices=list(PROVIDER_ENDPOINTS), default="gemini")
+    parser.add_argument("--model", default="gemini-3.5-flash-lite")
+    parser.add_argument("--fallback-provider", default="nvidia")
+    parser.add_argument("--fallback-model", default="nvidia/nemotron-3.5-lightning-30b-a3b")
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--env-file", default=str(BACKEND_DIR / ".env.local"))

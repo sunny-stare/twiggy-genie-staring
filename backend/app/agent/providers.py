@@ -34,6 +34,8 @@ PROVIDER_ENDPOINTS: dict[ProviderName, tuple[str, str]] = {
 
 # Known per-1M-token USD pricing for cost estimation.
 # Entries marked (0.0, 0.0) are verified free-tier endpoints used during development.
+# Standard paid-tier list rates are recorded for active production/fallback models so
+# evals report a published token-equivalent USD cost (dev free-tier keys may bill $0).
 # Missing models report cost_usd=None ("unknown").
 KNOWN_MODEL_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.30, 2.50),
@@ -41,6 +43,8 @@ KNOWN_MODEL_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-2.0-flash": (0.10, 0.40),
     "gemini-3.1-flash-lite": (0.0, 0.0),
     "gemini-3.1-flash-lite-preview": (0.0, 0.0),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "nvidia/nemotron-3.5-lightning-30b-a3b": (0.02, 0.10),
 }
 
 
