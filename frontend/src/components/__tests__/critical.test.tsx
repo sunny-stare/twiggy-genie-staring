@@ -422,7 +422,7 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
 
     expect(input).toHaveValue("");
     expect(screen.getByText("Hello Genie")).toBeInTheDocument();
-    expect(screen.getByText("Waiting for Genie")).toBeInTheDocument();
+    expect(screen.getByText("working on your order")).toBeInTheDocument();
 
     resolveTurn({
       session_id: "ags_test",
@@ -439,7 +439,7 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
     });
 
     await waitFor(() =>
-      expect(screen.queryByText("Waiting for Genie")).not.toBeInTheDocument(),
+      expect(screen.queryByText("working on your order")).not.toBeInTheDocument(),
     );
     // 0-tool turn must NOT fall back to old session.tool_runs
     expect(screen.queryByText(/MCP trace/i)).not.toBeInTheDocument();
@@ -1070,7 +1070,7 @@ describe("G1 streaming replies and live tool-call trace", () => {
       capturedCallbacks.onReplyDelta?.("is empty.");
     });
 
-    expect(screen.getByText("Genie is replying")).toBeInTheDocument();
+    expect(screen.getByText("typing")).toBeInTheDocument();
     expect(screen.getByLabelText("Streaming reply")).toHaveTextContent("Your cart is empty.");
     expect(screen.getByText("42ms")).toBeInTheDocument();
 
@@ -1443,6 +1443,98 @@ describe("GroupOrderPanel shared-link ordering", () => {
     await waitFor(() => expect(menuSpy).toHaveBeenCalledWith("tok", "R999"));
     expect(searchSpy).not.toHaveBeenCalled();
     expect(await screen.findByRole("button", { name: /\+ Crispy Dosa/i })).toBeInTheDocument();
+  });
+});
+
+describe("Pending approval item summary & WhatsApp-style typing status", () => {
+  it("renders 'n × item_name' inside pending approval card", () => {
+    const base = makePendingSession({ total: 686, highValueRequired: false });
+    const prev = base.referenced_ids.pending_preview as Record<string, unknown>;
+    const session: AgentSessionResponse = {
+      ...base,
+      referenced_ids: {
+        ...base.referenced_ids,
+        pending_preview: {
+          ...prev,
+          restaurant_name: "Chaat Hub 1",
+          items: [{ dish_id: "D0001", name: "Mysore Masala Dosa", quantity: 2, line_total: 686 }],
+        },
+      },
+    };
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={session}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText("Preview items")).toHaveTextContent("2 × Mysore Masala Dosa");
+  });
+
+  it("shows live MCP action label like 'checking through restaurants' while running", async () => {
+    const user = userEvent.setup();
+    let capturedCallbacks: Parameters<typeof api.streamAgentMessage>[3] | null = null;
+    let resolveStream!: (v: Awaited<ReturnType<typeof api.streamAgentMessage>>) => void;
+    vi.spyOn(api, "streamAgentMessage").mockImplementation((_t, _s, _m, cbs) => {
+      capturedCallbacks = cbs;
+      return new Promise((res) => {
+        resolveStream = res;
+      });
+    });
+
+    const base = makePendingSession({ total: 500, highValueRequired: false });
+    base.pending_confirmation_id = null;
+    vi.spyOn(api, "getAgentSession").mockResolvedValue(base);
+
+    render(
+      <ChatPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        session={base}
+        onSessionChange={vi.fn()}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onNewSession={vi.fn().mockResolvedValue(undefined)}
+        onGoToMenu={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Message Twiggy Genie"), {
+      target: { value: "find dosa and add to ABC group" },
+    });
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(screen.getByText("working on your order")).toBeInTheDocument();
+
+    act(() => {
+      capturedCallbacks?.onToolCallStarted?.({ tool_name: "search_restaurants", turn_index: 2 });
+    });
+    expect(screen.getByText("checking through restaurants")).toBeInTheDocument();
+
+    act(() => {
+      capturedCallbacks?.onToolCallStarted?.({ tool_name: "manage_group_order", turn_index: 2 });
+    });
+    expect(screen.getByText("updating your group order")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveStream({
+        session_id: base.session_id,
+        turn_index: 2,
+        state: "BROWSING",
+        reply: "Done",
+        pending_confirmation_id: null,
+        active_restrictions: {},
+        referenced_ids: {},
+        tool_runs: [],
+        events: [],
+        terminated_reason: "completed",
+        error: null,
+      });
+    });
   });
 });
 

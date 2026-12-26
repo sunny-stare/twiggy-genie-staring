@@ -55,6 +55,35 @@ export interface PrefillPrompt {
   text: string;
 }
 
+const TOOL_LOADING_LABELS: Record<string, string> = {
+  search_restaurants: "checking through restaurants",
+  get_menu: "reading the menu",
+  add_to_cart: "updating your cart",
+  view_cart: "checking your cart",
+  preview_order: "preparing checkout preview",
+  place_order: "placing your order",
+  track_order: "checking order status",
+  cancel_order: "updating cancellation",
+  manage_group_order: "updating your group order",
+};
+
+function getLiveStatusText(
+  activity: { tool_name: string; status: "running" | "ok" | "error" }[],
+  streamingReply: string,
+): string {
+  if (streamingReply) return "typing";
+  for (let i = activity.length - 1; i >= 0; i -= 1) {
+    if (activity[i].status === "running") {
+      return TOOL_LOADING_LABELS[activity[i].tool_name] ?? "working on your order";
+    }
+  }
+  if (activity.length > 0) {
+    const last = activity[activity.length - 1];
+    return TOOL_LOADING_LABELS[last.tool_name] ?? "working on your order";
+  }
+  return "working on your order";
+}
+
 interface ChatPanelProps {
   token: string;
   profile: ProfileResponse;
@@ -557,6 +586,12 @@ export function ChatPanel({
         restaurant_name?: string;
         cart_version?: number;
         profile_version?: number;
+        items?: {
+          dish_id?: string;
+          name: string;
+          quantity: number;
+          line_total?: number;
+        }[];
         high_value_required?: boolean;
         high_value_approved?: boolean;
         first_approval_granted?: boolean;
@@ -754,8 +789,12 @@ export function ChatPanel({
         {busy && (
           <div className="chat-busy-bubble">
             <div className="chat-busy-top">
-              <span className="busy-dot" aria-hidden="true" />
-              <strong>{streamingReply ? "Genie is replying" : "Waiting for Genie"}</strong>
+              <span className="typing-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <strong>{getLiveStatusText(liveToolActivity, streamingReply)}</strong>
               <span className="busy-timer tabular" aria-hidden="true">
                 <IconClock size={13} />
                 {formatElapsedSeconds(elapsedSec)}
@@ -820,6 +859,20 @@ export function ChatPanel({
                 </strong>
               )}
             </div>
+            {pendingSnap.items && pendingSnap.items.length > 0 && (
+              <ul className="approval-items" aria-label="Preview items">
+                {pendingSnap.items.map((it, idx) => (
+                  <li key={it.dish_id || `${it.name}-${idx}`} className="approval-item-row">
+                    <span>
+                      <strong>{it.quantity} × {it.name}</strong>
+                    </span>
+                    {typeof it.line_total === "number" && (
+                      <span className="tabular muted">{formatINR(it.line_total)}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="row" style={{ gap: "0.35rem" }}>
               <span className="badge badge-neutral mono">
                 Cart v{pendingSnap.cart_version ?? "?"}

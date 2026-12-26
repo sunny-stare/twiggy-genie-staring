@@ -208,12 +208,32 @@ def build_pending_preview_snapshot(
     created_turn_index: int,
 ) -> dict[str, Any]:
     """Build sanitized preview metadata persisted inside AgentSession.referenced_ids_json."""
+    raw_items = preview_data.get("items")
+    compact_items: list[dict[str, Any]] = []
+    if isinstance(raw_items, list):
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("name") or it.get("dish_name") or "").strip()
+            qty = it.get("quantity")
+            if not name or not isinstance(qty, int):
+                continue
+            entry: dict[str, Any] = {
+                "dish_id": str(it.get("dish_id", "")),
+                "name": name,
+                "quantity": qty,
+            }
+            if isinstance(it.get("line_total"), (int, float)):
+                entry["line_total"] = it["line_total"]
+            compact_items.append(entry)
     return {
         "confirmation_id": str(preview_data.get("confirmation_id", "")),
+        "restaurant_name": str(preview_data.get("restaurant_name", "")),
         "cart_version": preview_data.get("cart_version"),
         "profile_version": preview_data.get("profile_version"),
         "total": preview_data.get("total"),
         "eta_minutes": preview_data.get("eta_minutes"),
+        "items": compact_items,
         "high_value_required": bool(
             preview_data.get("high_value_required")
             or preview_data.get("high_value_approval_required")
