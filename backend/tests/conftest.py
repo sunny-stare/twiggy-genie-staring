@@ -11,11 +11,19 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.models  # noqa: F401
+from app.api import auth as auth_api
 from app.core.config import settings
 from app.core.database import Base, get_db
 from app.main import app
 
 settings.lifecycle_worker_enabled = False
+
+
+@pytest.fixture(autouse=True)
+def _reset_eval_rate_limit() -> Generator[None, None, None]:
+    auth_api._eval_requests.clear()
+    yield
+    auth_api._eval_requests.clear()
 
 
 @pytest.fixture()
