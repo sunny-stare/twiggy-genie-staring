@@ -210,11 +210,12 @@ export function AuthPanel({
           >
             {mode === "signup" && (
               <div className="field">
-                <label htmlFor="auth-name">Display name</label>
+                <label htmlFor="auth-name">Display name (optional)</label>
                 <input
                   id="auth-name"
                   className="input"
                   type="text"
+                  maxLength={120}
                   autoComplete="name"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
@@ -230,6 +231,7 @@ export function AuthPanel({
                 className="input"
                 type="email"
                 required
+                maxLength={255}
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -245,10 +247,11 @@ export function AuthPanel({
                 type="password"
                 required
                 minLength={mode === "signup" ? 8 : 1}
+                maxLength={mode === "signup" ? 128 : undefined}
                 autoComplete={mode === "login" ? "current-password" : "new-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === "signup" ? "At least 8 characters" : "Your password"}
+                placeholder={mode === "signup" ? "8–128 characters" : "Your password"}
               />
             </div>
 
@@ -295,10 +298,15 @@ export function AuthPanel({
                     className="input tabular"
                     type="number"
                     min={0}
-                    step={10}
+                    max={10_000_000}
+                    step={1}
                     value={budget}
                     onChange={(e) => setBudget(e.target.value)}
+                    placeholder="Leave blank for no cap"
                   />
+                  <span className="muted" style={{ fontSize: "0.78rem" }}>
+                    Whole rupees (0–10,000,000). Leave blank for no cap.
+                  </span>
                 </div>
 
                 <div className="field">

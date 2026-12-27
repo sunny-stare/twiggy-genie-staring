@@ -2,9 +2,32 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_EMAIL_RE = re.compile(
+    r"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+
+
+def normalize_email(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    if len(cleaned) < 3 or len(cleaned) > 255 or not _EMAIL_RE.fullmatch(cleaned):
+        raise ValueError("Enter a valid email address (3-255 characters)")
+    local = cleaned.split("@", 1)[0]
+    if len(local) > 64 or local.startswith(".") or local.endswith(".") or ".." in local:
+        raise ValueError("Enter a valid email address (3-255 characters)")
+    return cleaned
+
+
+def _reject_bool(value: object) -> object:
+    if isinstance(value, bool):
+        raise ValueError("budget must be an integer or null")
+    return value
 
 DietType = Literal["veg", "jain", "eggetarian", "nonveg"]
 
@@ -89,7 +112,7 @@ def validate_known_allergens(items: list[str]) -> list[str]:
 
 
 class SignupRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
+    email: str = Field(min_length=1, max_length=512)
     password: str = Field(min_length=8, max_length=128)
     display_name: str = Field(default="", max_length=120)
     diet: DietType = "veg"
@@ -98,10 +121,25 @@ class SignupRequest(BaseModel):
     budget: int | None = Field(default=500, ge=0, le=10_000_000)
     delivery_address: str | None = Field(default=None, max_length=255)
 
+    @field_validator("email")
+    @classmethod
+    def _check_email(cls, value: str) -> str:
+        return normalize_email(value)
+
+    @field_validator("city")
+    @classmethod
+    def _check_city(cls, value: str) -> str:
+        return validate_known_city(value)
+
+    @field_validator("budget", mode="before")
+    @classmethod
+    def _reject_bool_budget(cls, value: object) -> object:
+        return _reject_bool(value)
+
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=1024)
+    password: str = Field(max_length=1024)
 
 
 class AuthResponse(BaseModel):
@@ -130,9 +168,7 @@ class EvalTokenRequest(BaseModel):
     @field_validator("budget", mode="before")
     @classmethod
     def _reject_bool_budget(cls, value: object) -> object:
-        if isinstance(value, bool):
-            raise ValueError("budget must be an integer or null")
-        return value
+        return _reject_bool(value)
 
 
 class EvalTokenResponse(BaseModel):
@@ -175,3 +211,15 @@ class ProfileUpdateRequest(BaseModel):
     budget: int | None = Field(default=None, ge=0, le=10_000_000)
     delivery_address: str | None = Field(default=None, max_length=255)
     expected_version: int | None = Field(default=None, ge=1)
+
+    @field_validator("city")
+    @classmethod
+    def _check_city(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_known_city(value)
+
+    @field_validator("budget", mode="before")
+    @classmethod
+    def _reject_bool_budget(cls, value: object) -> object:
+        return _reject_bool(value)

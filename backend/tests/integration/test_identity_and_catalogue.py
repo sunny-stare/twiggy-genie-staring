@@ -298,3 +298,119 @@ def test_seed_invalid_fk_rolls_back(db_session: Session, tmp_path: Path) -> None
         seed_from_dir(db_session, tmp_path)
     assert db_session.scalars(select(Restaurant)).all() == []
     assert db_session.scalars(select(Dish)).all() == []
+
+
+def test_auth_validation_alignment_and_login_compat(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.security import hash_password
+    from app.models.identity import UserProfile
+
+    monkeypatch.setattr(auth._signup_limiter, "limit", 20)
+    monkeypatch.setattr(auth._login_limiter, "limit", 20)
+
+    # Malformed / overlong emails rejected on signup
+    for bad_email in ("not-an-email", "a@b", "   ", f"a@{'b' * 252}.com", ".a@example.com"):
+        r = client.post(
+            "/api/auth/signup", json={"email": bad_email, "password": "ValidPassword1!"}
+        )
+        assert r.status_code == 422, bad_email
+
+    # Unsupported city, bool budget, overlong display_name, over-cap budget rejected
+    assert (
+        client.post(
+            "/api/auth/signup",
+            json={"email": "city@example.com", "password": "ValidPassword1!", "city": "Atlantis"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/auth/signup",
+            json={"email": "bool@example.com", "password": "ValidPassword1!", "budget": True},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/auth/signup",
+            json={
+                "email": "name@example.com",
+                "password": "ValidPassword1!",
+                "display_name": "x" * 121,
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/auth/signup",
+            json={"email": "cap@example.com", "password": "ValidPassword1!", "budget": 10_000_001},
+        ).status_code
+        == 422
+    )
+
+    # Trimmed email normalized, password spaces kept, blank name, ₹505 budget, city normalized
+    secret_pw = "  Pass With Spaces  "
+    s = client.post(
+        "/api/auth/signup",
+        json={
+            "email": "  Trim.Me@Example.COM  ",
+            "password": secret_pw,
+            "display_name": "",
+            "city": "mumbai",
+            "budget": 505,
+        },
+    )
+    assert s.status_code == 201
+    headers = {"Authorization": f"Bearer {s.json()['token']}"}
+    prof = client.get("/api/profile", headers=headers).json()
+    assert prof["email"] == "trim.me@example.com"
+    assert prof["display_name"] == ""
+    assert prof["city"] == "Mumbai"
+    assert prof["budget"] == 505
+
+    # Unsupported city & bool budget rejected on profile update
+    assert client.put("/api/profile", headers=headers, json={"city": "Atlantis"}).status_code == 422
+    assert client.put("/api/profile", headers=headers, json={"budget": False}).status_code == 422
+
+    # Exact password whitespace required on login
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": "trim.me@example.com", "password": secret_pw.strip()},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": "  TRIM.ME@example.com ", "password": secret_pw},
+        ).status_code
+        == 200
+    )
+
+    # Malformed or overlong login email keeps generic 401 response
+    for bad_login in ("not-an-email", "", f"a@{'b' * 255}.com"):
+        r = client.post("/api/auth/login", json={"email": bad_login, "password": "wrong"})
+        assert r.status_code == 401
+        assert r.json()["detail"]["message"] == "Invalid email or password"
+
+    # Legacy short password account still logs in cleanly
+    legacy = User(
+        id="usr-legacy-short",
+        email="legacy@example.com",
+        password_hash=hash_password("short"),
+        is_eval=False,
+    )
+    db_session.add(legacy)
+    db_session.add(
+        UserProfile(user_id=legacy.id, display_name="Legacy", diet="veg", city="Pune", version=1)
+    )
+    db_session.commit()
+    assert (
+        client.post(
+            "/api/auth/login", json={"email": "legacy@example.com", "password": "short"}
+        ).status_code
+        == 200
+    )

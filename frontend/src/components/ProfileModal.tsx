@@ -204,10 +204,11 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
 
         <form onSubmit={handleSubmit} className="profile-form">
           <div className="field">
-            <label htmlFor="prof-name">Display name</label>
+            <label htmlFor="prof-name">Display name (optional)</label>
             <input
               id="prof-name"
               className="input"
+              maxLength={120}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
             />
@@ -251,14 +252,18 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
             <label htmlFor="prof-budget">Budget cap (₹)</label>
             <input
               id="prof-budget"
-              className="input"
+              className="input tabular"
               type="number"
               min={0}
-              step={10}
+              max={10_000_000}
+              step={1}
               value={budget}
               onChange={(e) => setBudget(e.target.value)}
               placeholder="Leave blank for no cap"
             />
+            <span className="muted" style={{ fontSize: "0.78rem" }}>
+              Whole rupees (0–10,000,000). Leave blank for no cap.
+            </span>
           </div>
 
           <div className="field">

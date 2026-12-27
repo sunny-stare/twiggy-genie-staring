@@ -28,6 +28,7 @@ from app.schemas.identity import (
     SavedAddressResponse,
     SignupRequest,
     normalize_allergens,
+    normalize_email,
 )
 from app.services import stream_signals
 from app.services.weather import CITY_COORDS
@@ -275,7 +276,7 @@ def delete_address(db: Session, user: User, address_id: str) -> list[SavedAddres
 
 
 def signup_user(db: Session, req: SignupRequest) -> tuple[User, str]:
-    email = req.email.strip().lower()
+    email = normalize_email(req.email)
     existing = db.scalar(select(User).where(User.email == email))
     if existing is not None:
         raise HTTPException(
@@ -318,7 +319,13 @@ def signup_user(db: Session, req: SignupRequest) -> tuple[User, str]:
 
 
 def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
-    normalized = email.strip().lower()
+    try:
+        normalized = normalize_email(email)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "UNAUTHORIZED", "message": "Invalid email or password"},
+        ) from exc
     user = db.scalar(select(User).where(User.email == normalized, User.is_eval.is_(False)))
     if user is None or not verify_password(password, user.password_hash):
         raise HTTPException(

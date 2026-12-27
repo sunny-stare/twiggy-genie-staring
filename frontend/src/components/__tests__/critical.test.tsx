@@ -2921,3 +2921,69 @@ describe("Mobile & compact cart tab and floating preview", () => {
     }
   });
 });
+
+describe("AuthPanel & ProfileModal validation alignment", () => {
+  it("mirrors signup field limits, preserves password whitespace, accepts ₹505, and keeps login unbounded", async () => {
+    const user = userEvent.setup();
+    const signupSpy = vi.spyOn(api, "signup").mockResolvedValue({ token: "tok", user_id: "u1" });
+    const onAuth = vi.fn().mockResolvedValue(undefined);
+    render(
+      <AuthPanel
+        onAuthenticated={onAuth}
+        themeMode="morning"
+        resolvedTheme="morning"
+        onThemeModeChange={vi.fn()}
+      />,
+    );
+
+    const loginPw = screen.getByLabelText("Password");
+    expect(loginPw).toHaveAttribute("minLength", "1");
+    expect(loginPw).not.toHaveAttribute("maxLength");
+    expect(screen.getByLabelText("Email")).toHaveAttribute("maxLength", "255");
+
+    await user.click(screen.getByRole("tab", { name: "Create account" }));
+    const nameInput = screen.getByLabelText("Display name (optional)");
+    const emailInput = screen.getByLabelText("Email");
+    const pwInput = screen.getByLabelText("Password");
+    const budgetInput = screen.getByLabelText("Budget cap (₹)");
+
+    expect(nameInput).toHaveAttribute("maxLength", "120");
+    expect(emailInput).toHaveAttribute("maxLength", "255");
+    expect(pwInput).toHaveAttribute("minLength", "8");
+    expect(pwInput).toHaveAttribute("maxLength", "128");
+    expect(budgetInput).toHaveAttribute("min", "0");
+    expect(budgetInput).toHaveAttribute("max", "10000000");
+    expect(budgetInput).toHaveAttribute("step", "1");
+    expect(screen.getByText(/Leave blank for no cap/i)).toBeInTheDocument();
+
+    await user.type(emailInput, "  align@example.com  ");
+    await user.type(pwInput, "  pass space  ");
+    await user.clear(budgetInput);
+    await user.type(budgetInput, "505");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+
+    await waitFor(() => expect(signupSpy).toHaveBeenCalledTimes(1));
+    expect(signupSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: "align@example.com",
+        password: "  pass space  ",
+        display_name: "",
+        budget: 505,
+      }),
+    );
+
+    render(
+      <ProfileModal
+        token="tok"
+        profile={BASE_PROFILE}
+        onClose={vi.fn()}
+        onSaved={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getAllByLabelText("Display name (optional)")[1]).toHaveAttribute("maxLength", "120");
+    const profBudget = screen.getAllByLabelText("Budget cap (₹)")[1];
+    expect(profBudget).toHaveAttribute("min", "0");
+    expect(profBudget).toHaveAttribute("max", "10000000");
+    expect(profBudget).toHaveAttribute("step", "1");
+  });
+});
