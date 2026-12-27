@@ -120,6 +120,7 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           VAR_WORKER: ${{ vars.LIFECYCLE_WORKER_ENABLED }}
           INPUT_WORKER: ${{ inputs.lifecycle_worker_enabled }}
+          PRODUCTION_EVAL_TOKEN_ENABLED: ${{ vars.PRODUCTION_EVAL_TOKEN_ENABLED == 'true' && 'true' || 'false' }}
         run: |
           WORKER="${INPUT_WORKER:-${VAR_WORKER:-false}}"
           echo "lifecycle_worker_enabled=$WORKER"
@@ -134,6 +135,7 @@ jobs:
                   "ports": {"8080": "HTTP"},
                   "environment": {
                       "APP_ENV": "production",
+                      "PRODUCTION_EVAL_TOKEN_ENABLED": os.environ["PRODUCTION_EVAL_TOKEN_ENABLED"],
                       "PORT": "8080",
                       "CADDY_TRUSTED_PROXIES": "private_ranges",
                       "MCP_ALLOWED_HOSTS": "127.0.0.1:8000," + urlsplit(os.environ["LIGHTSAIL_PUBLIC_URL"]).netloc,
@@ -227,9 +229,12 @@ jobs:
         env:
           SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
           SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
+          PRODUCTION_EVAL_TOKEN_ENABLED: ${{ vars.PRODUCTION_EVAL_TOKEN_ENABLED == 'true' && 'true' || 'false' }}
         run: |
           smoke_flags=(--production)
-          if [[ -z "$SMOKE_EMAIL" || -z "$SMOKE_PASSWORD" ]]; then
+          if [[ "$PRODUCTION_EVAL_TOKEN_ENABLED" == "true" ]]; then
+            smoke_flags+=(--expect-eval-token)
+          elif [[ -z "$SMOKE_EMAIL" || -z "$SMOKE_PASSWORD" ]]; then
             echo "::warning::Smoke credentials missing. Running public checks only."
             smoke_flags+=(--public-only)
           fi

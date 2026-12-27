@@ -112,6 +112,30 @@ def test_production_auth_config(client: TestClient, monkeypatch: pytest.MonkeyPa
     assert response.status_code == 404
 
 
+def test_production_eval_opt_in_keeps_isolation_and_limits(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "production_eval_token_enabled", True)
+    monkeypatch.setattr(settings, "eval_token_rate_limit_per_min", 2)
+    payload = {"diet": "jain", "allergens": ["peanut"], "city": "Pune", "budget": 500}
+    owners = []
+    for _ in range(2):
+        issued = client.post("/api/eval/token", json=payload)
+        assert issued.status_code == 200
+        assert set(issued.json()) == {"token"}
+        headers = {"Authorization": f"Bearer {issued.json()['token']}"}
+        profile = client.get("/api/profile", headers=headers).raise_for_status().json()
+        assert all(profile[key] == value for key, value in payload.items())
+        owners.append(profile["user_id"])
+        assert client.post("/api/auth/logout", headers=headers).status_code == 204
+        assert client.get("/api/profile", headers=headers).status_code == 401
+    assert owners[0] != owners[1]
+    limited = client.post("/api/eval/token", json=payload)
+    assert limited.status_code == 429
+    assert int(limited.headers["Retry-After"]) > 0
+
+
 def test_all_four_diets_roundtrip_via_eval_token(client: TestClient) -> None:
     for diet in ("veg", "jain", "eggetarian", "nonveg"):
         tok = client.post(

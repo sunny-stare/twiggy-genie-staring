@@ -26,10 +26,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url")
     parser.add_argument("--production", action="store_true")
+    parser.add_argument("--expect-eval-token", action="store_true")
     parser.add_argument("--public-only", action="store_true")
     args = parser.parse_args()
     if args.public_only and not args.production:
         parser.error("--public-only requires --production")
+    if args.public_only and args.expect_eval_token:
+        parser.error("--expect-eval-token requires authenticated checks")
     url = urlsplit(args.url)
     if url.scheme != "https" and not (
         url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1"}
@@ -58,8 +61,11 @@ def main() -> None:
             "/api/eval/token",
             json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
         )
-        if args.production and response.status_code != 404:
-            raise SystemExit("Production evaluation token gate did not return 404")
+        expected = 404 if args.production and not args.expect_eval_token else 200
+        if response.status_code != expected:
+            raise SystemExit(
+                f"Evaluation token route returned {response.status_code}, expected {expected}"
+            )
         if response.status_code == 404:
             email = os.environ.get("SMOKE_EMAIL")
             password = os.environ.get("SMOKE_PASSWORD")

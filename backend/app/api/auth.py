@@ -77,7 +77,7 @@ def eval_token(
     req: EvalTokenRequest,
     db: Session = Depends(get_db),  # noqa: B008
 ) -> EvalTokenResponse:
-    if settings.production:
+    if settings.production and not settings.production_eval_token_enabled:
         raise HTTPException(404, "Not found")
     # Shared issuance budget for the single-worker Day 1 deployment.
     with _eval_requests_lock:

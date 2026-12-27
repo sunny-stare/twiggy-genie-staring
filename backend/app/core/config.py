@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://twiggy:twiggy_dev_password@localhost:5432/twiggy_genie"
     secret_key: str = "dev-only-insecure-secret-change-me"
     access_token_expire_minutes: int = 60
+    production_eval_token_enabled: bool = False
     eval_token_expire_minutes: int = 30
     eval_token_rate_limit_per_min: int = 30
 
