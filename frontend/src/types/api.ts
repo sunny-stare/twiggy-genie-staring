@@ -3,6 +3,13 @@ export type DietType = "veg" | "jain" | "eggetarian" | "nonveg";
 export interface AuthResponse {
   token: string;
   user_id: string;
+  onboarding_required?: boolean;
+  google_linked?: boolean;
+}
+
+export interface AuthConfigResponse {
+  google_enabled: boolean;
+  google_client_id: string | null;
 }
 
 export interface EvalTokenRequest {
@@ -34,6 +41,8 @@ export interface ProfileResponse {
   delivery_address?: string | null;
   delivery_address_label?: string | null;
   delivery_address_id?: string | null;
+  onboarding_required?: boolean;
+  google_linked?: boolean;
   version: number;
 }
 
@@ -58,6 +67,7 @@ export interface ProfileUpdateRequest {
   city?: string;
   budget?: number | null;
   delivery_address?: string | null;
+  complete_onboarding?: boolean;
   expected_version?: number;
 }
 

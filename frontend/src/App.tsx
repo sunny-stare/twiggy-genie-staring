@@ -19,6 +19,7 @@ import {
   IconX,
 } from "./components/Icons";
 import { OrdersPanel } from "./components/OrdersPanel";
+import { OnboardingPanel } from "./components/OnboardingPanel";
 import { ProfileModal } from "./components/ProfileModal";
 import { PaymentPage, type PaymentPageTarget } from "./components/PaymentPage";
 import { QuoteModal } from "./components/QuoteModal";
@@ -583,6 +584,20 @@ export default function App() {
           )}
         </div>
       </div>
+    );
+  }
+
+  if (profile.onboarding_required) {
+    return (
+      <OnboardingPanel
+        token={token}
+        profile={profile}
+        onCompleted={async (updated) => {
+          setProfile(updated);
+          await hydrateAll(token);
+        }}
+        onSignOut={() => void handleLogout()}
+      />
     );
   }
 

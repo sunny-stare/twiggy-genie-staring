@@ -347,6 +347,7 @@ def create_preview(
     req: PreviewOrderRequest,
 ) -> PreviewOrderResponse:
     """Create a five-minute single-use confirmation bound to owner, cart/profile version, total."""
+    identity_svc.ensure_onboarding_complete(db, user)
     cart = cart_svc._load_or_create_cart(db, user.id)
     if req.expected_version is not None and cart.version != req.expected_version:
         cart_svc._raise_stale_version(req.expected_version, cart.version)
@@ -526,6 +527,7 @@ def place_order(
                 },
             )
 
+    identity_svc.ensure_onboarding_complete(db, user)
     cid = req.confirmation_id.strip()
     conf = db.scalar(
         select(OrderConfirmation).where(

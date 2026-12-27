@@ -145,6 +145,19 @@ class LoginRequest(BaseModel):
 class AuthResponse(BaseModel):
     token: str
     user_id: str
+    onboarding_required: bool = False
+    google_linked: bool = False
+
+
+class AuthConfigResponse(BaseModel):
+    google_enabled: bool
+    google_client_id: str | None = None
+
+
+class GoogleAuthRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    credential: str = Field(min_length=1, max_length=4096)
 
 
 class EvalTokenRequest(BaseModel):
@@ -186,6 +199,8 @@ class ProfileResponse(BaseModel):
     delivery_address: str | None = None
     delivery_address_label: str | None = None
     delivery_address_id: str | None = None
+    onboarding_required: bool = False
+    google_linked: bool = False
     version: int
 
 
@@ -210,6 +225,7 @@ class ProfileUpdateRequest(BaseModel):
     city: str | None = Field(default=None, max_length=64)
     budget: int | None = Field(default=None, ge=0, le=10_000_000)
     delivery_address: str | None = Field(default=None, max_length=255)
+    complete_onboarding: bool | None = None
     expected_version: int | None = Field(default=None, ge=1)
 
     @field_validator("city")

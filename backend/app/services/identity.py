@@ -30,8 +30,10 @@ from app.schemas.identity import (
     normalize_allergens,
     normalize_email,
 )
-from app.services import stream_signals
+from app.services import google_auth, stream_signals
 from app.services.weather import CITY_COORDS
+
+GOOGLE_ONLY_PASSWORD_SENTINEL = "!google-only!"
 
 
 def _issue_session(db: Session, user: User, scope: str, minutes: int) -> str:
@@ -336,6 +338,130 @@ def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
     return user, token
 
 
+def ensure_onboarding_complete(db: Session, user: User) -> None:
+    profile = db.get(UserProfile, user.id)
+    if profile is not None and not profile.onboarding_completed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ONBOARDING_REQUIRED",
+                "message": "Complete your diet, allergens, city, and budget setup before ordering.",
+            },
+        )
+
+
+def google_login_or_signup(db: Session, credential: str) -> tuple[User, str, bool]:
+    g = google_auth.verify_google_id_token(credential)
+    user = db.scalar(select(User).where(User.google_sub == g.sub, User.is_eval.is_(False)))
+    if user is not None:
+        profile = db.get(UserProfile, user.id)
+        onboarding_required = profile is not None and not profile.onboarding_completed
+        token = _issue_session(
+            db, user, scope="browser", minutes=settings.access_token_expire_minutes
+        )
+        return user, token, onboarding_required
+
+    existing_by_email = db.scalar(
+        select(User).where(User.email == g.email, User.is_eval.is_(False))
+    )
+    if existing_by_email is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "GOOGLE_LINK_REQUIRED",
+                "message": (
+                    "An account with this email already exists. Sign in with your password "
+                    "to link Google and keep your cart, profile, and order history."
+                ),
+                "email": g.email,
+            },
+        )
+
+    user = User(
+        id=f"usr-{uuid.uuid4().hex}",
+        email=g.email,
+        google_sub=g.sub,
+        password_hash=GOOGLE_ONLY_PASSWORD_SENTINEL,
+        is_eval=False,
+    )
+    db.add(user)
+    db.add(
+        UserProfile(
+            user_id=user.id,
+            display_name=g.name[:120],
+            diet="veg",
+            city="Bengaluru",
+            budget_paise=_rupees_to_paise(500),
+            onboarding_completed=False,
+            version=1,
+        )
+    )
+    try:
+        db.flush()
+        token = _issue_session(
+            db, user, scope="browser", minutes=settings.access_token_expire_minutes
+        )
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "GOOGLE_LINK_REQUIRED",
+                "message": "An account with this email already exists. Sign in to link Google.",
+                "email": g.email,
+            },
+        ) from exc
+    return user, token, True
+
+
+def link_google_account(db: Session, user: User, credential: str) -> ProfileResponse:
+    if user.is_eval:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "EVAL_USER_FORBIDDEN", "message": "Demo accounts cannot link Google."},
+        )
+    g = google_auth.verify_google_id_token(credential)
+    if g.email != user.email.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "EMAIL_MISMATCH",
+                "message": "Google account email must match your signed-in account email.",
+            },
+        )
+    if user.google_sub is not None and user.google_sub != g.sub:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "GOOGLE_ALREADY_LINKED",
+                "message": "A different Google account is already linked to this profile.",
+            },
+        )
+    other = db.scalar(select(User).where(User.google_sub == g.sub, User.id != user.id))
+    if other is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "GOOGLE_SUB_IN_USE",
+                "message": "This Google account is already linked to another Twiggy account.",
+            },
+        )
+    if user.google_sub != g.sub:
+        user.google_sub = g.sub
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "GOOGLE_SUB_IN_USE",
+                    "message": "This Google account is already linked to another Twiggy account.",
+                },
+            ) from exc
+    return get_profile(db, user)
+
+
 def create_eval_user_token(db: Session, req: EvalTokenRequest) -> str:
     """Create a fresh isolated eval user on every call and return a DB-backed bearer token."""
     uid = f"eval-{uuid.uuid4().hex}"
@@ -447,6 +573,8 @@ def get_profile(db: Session, user: User) -> ProfileResponse:
         ),
         delivery_address_label=default_addr.label if default_addr is not None else None,
         delivery_address_id=default_addr.id if default_addr is not None else None,
+        onboarding_required=not profile.onboarding_completed,
+        google_linked=user.google_sub is not None,
         version=profile.version,
     )
 
@@ -473,6 +601,8 @@ def update_profile(db: Session, user: User, req: ProfileUpdateRequest) -> Profil
         profile.diet = req.diet
     if req.city is not None:
         profile.city = req.city.strip()
+    if req.complete_onboarding:
+        profile.onboarding_completed = True
     if "budget" in req.model_fields_set:
         profile.budget_paise = _rupees_to_paise(req.budget)
     if req.allergens is not None:

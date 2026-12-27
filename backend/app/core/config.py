@@ -24,6 +24,7 @@ class Settings(BaseSettings):
 
     login_rate_limit_per_min: int = 15
     signup_rate_limit_per_min: int = 5
+    google_client_id: str = ""
     mcp_allowed_hosts: str = "localhost,localhost:*,127.0.0.1,127.0.0.1:*,[::1],[::1]:*"
     render_external_hostname: str = ""
 

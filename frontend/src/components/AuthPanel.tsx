@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
 import { ALLERGEN_OPTIONS, CITY_OPTIONS, DIET_OPTIONS } from "../lib/events";
 import type { DietType } from "../types/api";
@@ -12,6 +12,57 @@ import {
 } from "./Icons";
 import { ThemeToggle } from "./ThemeToggle";
 import { getMealGreeting, type ResolvedTheme, type ThemeMode } from "../lib/theme";
+
+interface GoogleCredentialResponse {
+  credential?: string;
+}
+
+interface GoogleAccountsId {
+  initialize: (options: {
+    client_id: string;
+    callback: (response: GoogleCredentialResponse) => void;
+    auto_select?: boolean;
+  }) => void;
+  renderButton: (
+    parent: HTMLElement,
+    options: { theme?: string; size?: string; width?: number; text?: string },
+  ) => void;
+}
+
+declare global {
+  interface Window {
+    google?: { accounts?: { id?: GoogleAccountsId } };
+  }
+}
+
+const GIS_SCRIPT_ID = "google-identity-services";
+
+function loadGsiScript(): Promise<void> {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const existing = document.getElementById(GIS_SCRIPT_ID) as HTMLScriptElement | null;
+    if (existing) {
+      if (existing.dataset.loaded === "1") {
+        resolve();
+        return;
+      }
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener("error", () => reject(new Error("GSI load failed")), { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.id = GIS_SCRIPT_ID;
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.addEventListener("load", () => {
+      script.dataset.loaded = "1";
+      resolve();
+    });
+    script.addEventListener("error", () => reject(new Error("GSI load failed")));
+    document.head.appendChild(script);
+  });
+}
 
 interface AuthPanelProps {
   onAuthenticated: (token: string) => Promise<void>;
@@ -37,6 +88,94 @@ export function AuthPanel({
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const [pendingGoogleCredential, setPendingGoogleCredential] = useState<string | null>(null);
+  const [pendingGoogleEmail, setPendingGoogleEmail] = useState<string | null>(null);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const onAuthenticatedRef = useRef(onAuthenticated);
+  onAuthenticatedRef.current = onAuthenticated;
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getAuthConfig()
+      .then((cfg) => {
+        if (active && cfg.google_enabled && cfg.google_client_id) {
+          setGoogleClientId(cfg.google_client_id);
+        }
+      })
+      .catch(() => {
+        // Google sign-in stays hidden when config endpoint fails
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!googleClientId || !googleBtnRef.current) return;
+    let active = true;
+    loadGsiScript()
+      .then(() => {
+        if (!active || !googleBtnRef.current || !window.google?.accounts?.id) return;
+        const gsi = window.google.accounts.id;
+        gsi.initialize({
+          client_id: googleClientId,
+          callback: (resp) => {
+            if (!resp.credential) {
+              setError("Google sign-in did not return a credential.");
+              return;
+            }
+            void handleGoogleCredential(resp.credential);
+          },
+        });
+        googleBtnRef.current.innerHTML = "";
+        gsi.renderButton(googleBtnRef.current, {
+          theme: resolvedTheme === "night" ? "filled_black" : "outline",
+          size: "large",
+          text: mode === "login" ? "signin_with" : "signup_with",
+          width: 320,
+        });
+      })
+      .catch(() => {
+        // Keep password auth usable if Google script cannot load
+      });
+    return () => {
+      active = false;
+    };
+  }, [googleClientId, mode, resolvedTheme]);
+
+  async function handleGoogleCredential(credential: string) {
+    setError(null);
+    setInfo(null);
+    setBusy(true);
+    try {
+      const res = await api.googleAuth(credential);
+      setPendingGoogleCredential(null);
+      setPendingGoogleEmail(null);
+      await onAuthenticatedRef.current(res.token);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "GOOGLE_LINK_REQUIRED") {
+        const linkedEmail =
+          typeof err.detail?.email === "string" ? err.detail.email : email.trim();
+        setMode("login");
+        if (linkedEmail) setEmail(linkedEmail);
+        setPendingGoogleCredential(credential);
+        setPendingGoogleEmail(linkedEmail || null);
+        setInfo(
+          err.message ||
+            "Sign in with your password to link Google and keep your cart, profile, and orders.",
+        );
+      } else {
+        setError(
+          err instanceof ApiError ? err.message : "Google sign-in failed. Please try again.",
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function toggleAllergen(value: string) {
     setAllergens((prev) =>
@@ -47,6 +186,7 @@ export function AuthPanel({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setInfo(null);
     setBusy(true);
     try {
       const numericBudget = budget.trim() === "" ? null : Number(budget);
@@ -68,6 +208,25 @@ export function AuthPanel({
                     : null,
               delivery_address: deliveryAddress.trim() || null,
             });
+      if (
+        mode === "login" &&
+        pendingGoogleCredential &&
+        (!pendingGoogleEmail ||
+          email.trim().toLowerCase() === pendingGoogleEmail.toLowerCase())
+      ) {
+        try {
+          await api.linkGoogle(res.token, pendingGoogleCredential);
+        } catch (linkErr) {
+          setError(
+            linkErr instanceof ApiError
+              ? `Signed in, but could not link Google: ${linkErr.message}`
+              : "Signed in, but could not link Google.",
+          );
+        } finally {
+          setPendingGoogleCredential(null);
+          setPendingGoogleEmail(null);
+        }
+      }
       await onAuthenticated(res.token);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Authentication failed. Please try again.");
@@ -194,6 +353,27 @@ export function AuthPanel({
               Create account
             </button>
           </div>
+
+          {info && (
+            <div className="banner banner-info" role="status">
+              <div className="between" style={{ gap: "0.5rem", width: "100%" }}>
+                <span>{info}</span>
+                {pendingGoogleCredential && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setPendingGoogleCredential(null);
+                      setPendingGoogleEmail(null);
+                      setInfo(null);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="banner banner-error" role="alert">
@@ -349,6 +529,17 @@ export function AuthPanel({
               {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}
             </button>
           </form>
+
+          {googleClientId && (
+            <>
+              <div className="auth-divider">or</div>
+              <div
+                ref={googleBtnRef}
+                data-testid="google-signin-button"
+                style={{ display: "flex", justifyContent: "center", minHeight: 40 }}
+              />
+            </>
+          )}
 
           {import.meta.env.DEV && (
             <>

@@ -3,6 +3,7 @@ import type {
   AgentSessionResponse,
   AgentToolRunItem,
   AgentTurnResponse,
+  AuthConfigResponse,
   AuthResponse,
   CreateAddressRequest,
   CartResponse,
@@ -117,6 +118,21 @@ export const api = {
     return request<AuthResponse>("/api/auth/login", null, {
       method: "POST",
       body: JSON.stringify({ email, password }),
+    });
+  },
+  getAuthConfig(): Promise<AuthConfigResponse> {
+    return request<AuthConfigResponse>("/api/auth/config", null);
+  },
+  googleAuth(credential: string): Promise<AuthResponse> {
+    return request<AuthResponse>("/api/auth/google", null, {
+      method: "POST",
+      body: JSON.stringify({ credential }),
+    });
+  },
+  linkGoogle(token: string, credential: string): Promise<ProfileResponse> {
+    return request<ProfileResponse>("/api/auth/google/link", token, {
+      method: "POST",
+      body: JSON.stringify({ credential }),
     });
   },
   logout(token: string): Promise<void> {

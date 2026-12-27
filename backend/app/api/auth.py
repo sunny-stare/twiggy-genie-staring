@@ -15,10 +15,12 @@ from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.identity import User, UserSession
 from app.schemas.identity import (
+    AuthConfigResponse,
     AuthResponse,
     CreateAddressRequest,
     EvalTokenRequest,
     EvalTokenResponse,
+    GoogleAuthRequest,
     LoginRequest,
     ProfileResponse,
     ProfileUpdateRequest,
@@ -61,6 +63,39 @@ def login(request: Request, req: LoginRequest, db: Session = Depends(get_db)) ->
     _limit_auth(request, _login_limiter)
     user, token = identity_svc.login_user(db, req.email, req.password)
     return AuthResponse(token=token, user_id=user.id)
+
+
+@router.get("/auth/config", response_model=AuthConfigResponse)
+def auth_config() -> AuthConfigResponse:
+    client_id = settings.google_client_id.strip()
+    return AuthConfigResponse(
+        google_enabled=bool(client_id),
+        google_client_id=client_id or None,
+    )
+
+
+@router.post("/auth/google", response_model=AuthResponse)
+def google_auth(
+    request: Request, req: GoogleAuthRequest, db: Session = Depends(get_db)  # noqa: B008
+) -> AuthResponse:
+    _limit_auth(request, _login_limiter)
+    user, token, onboarding_required = identity_svc.google_login_or_signup(db, req.credential)
+    return AuthResponse(
+        token=token,
+        user_id=user.id,
+        onboarding_required=onboarding_required,
+        google_linked=True,
+    )
+
+
+@router.post("/auth/google/link", response_model=ProfileResponse)
+def google_link(
+    req: GoogleAuthRequest,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ProfileResponse:
+    user, _ = us
+    return identity_svc.link_google_account(db, user, req.credential)
 
 
 @router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)

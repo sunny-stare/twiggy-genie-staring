@@ -189,7 +189,12 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
           <span className="profile-email-truncate" title={profile.email}>
             {profile.email}
           </span>
-          <span className="badge badge-neutral mono">v{profile.version}</span>
+          <div className="row" style={{ gap: "0.35rem" }}>
+            {profile.google_linked && (
+              <span className="badge badge-ok">Google linked</span>
+            )}
+            <span className="badge badge-neutral mono">v{profile.version}</span>
+          </div>
         </div>
         <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
           Changes immediately update deterministic policy checks across Genie, Menu, and Cart, and

@@ -1642,6 +1642,7 @@ def checkout_group(
                 "message": "Group order changed — please refresh and review the total again.",
             },
         )
+    identity_svc.ensure_onboarding_complete(db, host)
 
     conf = _load_and_validate_group_confirmation(db, host, group, req.confirmation_id)
     conf_mode = _extract_conf_delivery_mode(conf, group.id)

@@ -16,6 +16,7 @@ import { CartDrawer } from "../CartDrawer";
 import { ChatPanel } from "../ChatPanel";
 import { DaypartPoster } from "../DaypartPoster";
 import { GroupOrderPanel } from "../GroupOrderPanel";
+import { OnboardingPanel } from "../OnboardingPanel";
 import { PaymentPage } from "../PaymentPage";
 import { OrdersPanel } from "../OrdersPanel";
 import { ProfileModal } from "../ProfileModal";
@@ -2985,5 +2986,90 @@ describe("AuthPanel & ProfileModal validation alignment", () => {
     expect(profBudget).toHaveAttribute("min", "0");
     expect(profBudget).toHaveAttribute("max", "10000000");
     expect(profBudget).toHaveAttribute("step", "1");
+  });
+
+  it("handles Google sign-in link-required flow and OnboardingPanel completion", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getAuthConfig").mockResolvedValue({
+      google_enabled: true,
+      google_client_id: "test-client.apps.googleusercontent.com",
+    });
+    vi.spyOn(api, "googleAuth").mockRejectedValue(
+      new ApiError(
+        409,
+        "Sign in with your password to link Google.",
+        "GOOGLE_LINK_REQUIRED",
+        { email: "existing@example.com" },
+      ),
+    );
+    const loginSpy = vi
+      .spyOn(api, "login")
+      .mockResolvedValue({ token: "pw-tok", user_id: "u-existing" });
+    const linkSpy = vi
+      .spyOn(api, "linkGoogle")
+      .mockResolvedValue({ ...BASE_PROFILE, email: "existing@example.com", google_linked: true });
+    const onAuth = vi.fn().mockResolvedValue(undefined);
+
+    let gsiCallback: ((resp: { credential?: string }) => void) | undefined;
+    window.google = {
+      accounts: {
+        id: {
+          initialize: ({ callback }) => {
+            gsiCallback = callback;
+          },
+          renderButton: (el) => {
+            el.textContent = "GoogleBtn";
+          },
+        },
+      },
+    };
+
+    try {
+      render(
+        <AuthPanel
+          onAuthenticated={onAuth}
+          themeMode="morning"
+          resolvedTheme="morning"
+          onThemeModeChange={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(screen.getByTestId("google-signin-button")).toHaveTextContent("GoogleBtn"));
+      act(() => {
+        gsiCallback?.({ credential: "fake-id-token" });
+      });
+      expect(await screen.findByRole("status")).toHaveTextContent(/link Google/i);
+      expect(screen.getByLabelText("Email")).toHaveValue("existing@example.com");
+      await user.type(screen.getByLabelText("Password"), "StrongPass1!");
+      await user.click(screen.getByRole("button", { name: "Sign in" }));
+      await waitFor(() => expect(linkSpy).toHaveBeenCalledWith("pw-tok", "fake-id-token"));
+      expect(loginSpy).toHaveBeenCalledWith("existing@example.com", "StrongPass1!");
+      expect(onAuth).toHaveBeenCalledWith("pw-tok");
+    } finally {
+      delete window.google;
+    }
+
+    const updateSpy = vi
+      .spyOn(api, "updateProfile")
+      .mockResolvedValue({ ...BASE_PROFILE, onboarding_required: false, budget: 505 });
+    const onCompleted = vi.fn().mockResolvedValue(undefined);
+    render(
+      <OnboardingPanel
+        token="g-tok"
+        profile={{ ...BASE_PROFILE, onboarding_required: true, budget: 500 }}
+        onCompleted={onCompleted}
+        onSignOut={vi.fn()}
+      />,
+    );
+    const budget = screen.getByLabelText("Budget cap (₹)");
+    await user.clear(budget);
+    await user.type(budget, "505");
+    await user.click(screen.getByRole("button", { name: "Save & continue" }));
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith(
+        "g-tok",
+        expect.objectContaining({ budget: 505, complete_onboarding: true }),
+      ),
+    );
+    expect(onCompleted).toHaveBeenCalledTimes(1);
   });
 });

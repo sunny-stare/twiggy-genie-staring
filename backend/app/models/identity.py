@@ -19,6 +19,9 @@ class User(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    google_sub: Mapped[str | None] = mapped_column(
+        String(255), unique=True, index=True, nullable=True
+    )
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_eval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -47,6 +50,7 @@ class UserProfile(Base):
     diet: Mapped[str] = mapped_column(String(32), default="veg", nullable=False)
     city: Mapped[str] = mapped_column(String(64), default="Bengaluru", nullable=False)
     budget_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
