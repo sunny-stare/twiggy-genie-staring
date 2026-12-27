@@ -814,7 +814,18 @@ def set_item_quantity(
         projected_total, eff_budget_paise, strict=eff_strict
     ):
         assert eff_budget_paise is not None
-        _raise_budget_exceeded(projected_total, eff_budget_paise, strict=eff_strict)
+        other_paise = max(0, projected_subtotal - dish.price_paise * req.quantity)
+        _raise_budget_exceeded(
+            projected_total,
+            eff_budget_paise,
+            strict=eff_strict,
+            unit_price_paise=dish.price_paise,
+            requested_quantity=req.quantity,
+            other_items_paise=other_paise,
+            quote_total=lambda subtotal: _cart_price(
+                db, user, profile.city, restaurant, subtotal
+            ).total_paise,
+        )
 
     target.quantity = req.quantity
     target.unit_price_paise = dish.price_paise

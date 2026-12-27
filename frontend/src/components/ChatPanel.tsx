@@ -65,6 +65,7 @@ const TOOL_LOADING_LABELS: Record<string, string> = {
   track_order: "checking order status",
   cancel_order: "updating cancellation",
   manage_group_order: "updating your group order",
+  manage_address: "updating your delivery address",
 };
 
 function getLiveStatusText(
@@ -124,6 +125,8 @@ const LIVE_TOOL_LABELS: Record<string, { running: string; done: string }> = {
   place_order: { running: "Placing order…", done: "Order placed" },
   track_order: { running: "Checking order status…", done: "Status checked" },
   cancel_order: { running: "Cancelling order…", done: "Cancelled" },
+  manage_group_order: { running: "Updating group order…", done: "Group updated" },
+  manage_address: { running: "Updating address…", done: "Address updated" },
 };
 
 function getLiveToolLabel(toolName: string, status: "running" | "ok" | "error"): string {

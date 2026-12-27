@@ -214,7 +214,11 @@ def build_meal_combos(
 ) -> MealComboResponse:
     """Build deterministic same-restaurant Main + Side/Sweet combos within budget & policy."""
     profile = identity_svc.get_profile(db, user)
-    cap_rupees = max_budget if max_budget is not None else (profile.budget or 500)
+    cap_rupees = (
+        max_budget
+        if max_budget is not None
+        else (profile.budget if profile.budget is not None else 500)
+    )
     cap_paise = cap_rupees * 100
 
     restaurants = list(

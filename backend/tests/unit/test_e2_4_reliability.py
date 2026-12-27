@@ -424,3 +424,39 @@ def test_over_budget_matches_empty_when_exact_match_exists(
     )
     assert resp.total_restaurants > 0
     assert resp.over_budget_matches == []
+
+
+def test_search_restaurants_accepts_quantity_and_rejects_invalid() -> None:
+    from app.agent.policy import validate_tool_arguments
+
+    ok, err = validate_tool_arguments("search_restaurants", {"query": "pulao", "quantity": 2})
+    assert ok is True and err is None
+    for bad in (0, 51, True, "2"):
+        ok_bad, _ = validate_tool_arguments(
+            "search_restaurants", {"query": "pulao", "quantity": bad}
+        )
+        assert ok_bad is False
+    ok_addr, _ = validate_tool_arguments(
+        "manage_address",
+        {"action": "add", "label": "Home", "address_line": "12 MG Rd", "set_default": "yes"},
+    )
+    assert ok_addr is False
+
+
+def test_combo_budget_accepts_full_profile_range(client: TestClient) -> None:
+    tok = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 0},
+    )
+    assert tok.status_code == 200
+    headers = {"Authorization": f"Bearer {tok.json()['token']}"}
+
+    r_high = client.get("/api/recommendations/combo?max_budget=6000", headers=headers)
+    assert r_high.status_code == 200, r_high.text
+    assert r_high.json()["budget_cap"] == 6000
+
+    r_zero = client.get("/api/recommendations/combo", headers=headers)
+    assert r_zero.status_code == 200, r_zero.text
+    assert r_zero.json()["budget_cap"] == 0
+    assert r_zero.json()["combos"] == []
+

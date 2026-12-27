@@ -37,7 +37,7 @@ def list_recommendations(
 @router.get("/recommendations/combo", response_model=fav_svc.MealComboResponse)
 def get_meal_combos(
     us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
-    max_budget: Annotated[int | None, Query(ge=50, le=5000)] = None,
+    max_budget: Annotated[int | None, Query(ge=0, le=10_000_000)] = None,
     spicy: Annotated[bool, Query()] = False,
     limit: Annotated[int, Query(ge=1, le=5)] = 3,
     db: Session = Depends(get_db),  # noqa: B008

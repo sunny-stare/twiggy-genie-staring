@@ -105,6 +105,7 @@ _TOOL_PARAM_SPECS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
                 "diet",
                 "exclude_allergens",
                 "query",
+                "quantity",
                 "max_price",
                 "max_price_lt",
                 "min_rating",
@@ -200,6 +201,11 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
     missing = sorted(k for k in required if k not in arguments or arguments[k] in (None, ""))
     if missing:
         return False, f"Missing required argument(s) for {tool_name}: {', '.join(missing)}"
+    if tool_name == "search_restaurants":
+        if "quantity" in arguments:
+            qty = arguments["quantity"]
+            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1 or qty > 50:
+                return False, "quantity must be an integer between 1 and 50"
     if tool_name == "add_to_cart":
         if "set_quantity" in arguments and not isinstance(arguments["set_quantity"], bool):
             return False, "set_quantity must be a boolean"
@@ -247,6 +253,8 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
         if action not in {"list", "add", "select", "delete"}:
             return False, "action must be one of: list, add, select, delete"
         if action == "add":
+            if "set_default" in arguments and not isinstance(arguments["set_default"], bool):
+                return False, "set_default must be a boolean"
             lbl = arguments.get("label")
             line = arguments.get("address_line")
             if not isinstance(lbl, str) or not lbl.strip():

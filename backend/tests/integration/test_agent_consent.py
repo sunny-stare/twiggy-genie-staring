@@ -505,3 +505,262 @@ async def test_place_order_schema_hidden_until_turn_consent_granted(
     assert replacement_turn.tool_runs[-1]["error_code"] == "CONFIRMATION_MISMATCH"
     assert db_session.query(Order).filter(Order.user_id == uid).count() == 0
 
+
+def test_budget_revision_detector_cases() -> None:
+    from app.agent.controller import _detect_budget_revision_request
+
+    assert _detect_budget_revision_request("increase my budget to 4000", current_budget=500) == (
+        "over_2k",
+        4000,
+    )
+    assert _detect_budget_revision_request(
+        "raise budget cap to Rs 2,500", current_budget=500
+    ) == ("over_2k", 2500)
+    assert _detect_budget_revision_request(
+        "set my budget to ₹1,00,000", current_budget=500
+    ) == ("over_2k", 100000)
+    assert _detect_budget_revision_request("set my budget to 3k", current_budget=500) == (
+        "over_2k",
+        3000,
+    )
+    assert _detect_budget_revision_request("make my budget 2.5k", current_budget=500) == (
+        "over_2k",
+        2500,
+    )
+    assert _detect_budget_revision_request("update budget to 2001", current_budget=500) == (
+        "over_2k",
+        2001,
+    )
+    assert _detect_budget_revision_request("increase my budget by 2000", current_budget=500) == (
+        "over_2k",
+        2500,
+    )
+    assert _detect_budget_revision_request("remove my budget limit", current_budget=500) == (
+        "over_2k",
+        None,
+    )
+    assert _detect_budget_revision_request("set unlimited budget", current_budget=500) == (
+        "over_2k",
+        None,
+    )
+    assert _detect_budget_revision_request("mera budget 4000 kar do", current_budget=500) == (
+        "over_2k",
+        4000,
+    )
+    assert _detect_budget_revision_request("mera budget badha do 3000", current_budget=500) == (
+        "over_2k",
+        3000,
+    )
+    assert _detect_budget_revision_request("increase my budget to 2000", current_budget=500) == (
+        "manual",
+        2000,
+    )
+    assert _detect_budget_revision_request("increase my budget by 1000", current_budget=500) == (
+        "manual",
+        1500,
+    )
+    assert _detect_budget_revision_request("increase my budget", current_budget=500) == (
+        "manual",
+        None,
+    )
+    assert (
+        _detect_budget_revision_request("Find veg biryani under 4000", current_budget=500) is None
+    )
+    assert (
+        _detect_budget_revision_request("Order pizza within 500", current_budget=500) is None
+    )
+    assert _detect_budget_revision_request("What is my budget?", current_budget=500) is None
+    assert (
+        _detect_budget_revision_request("update my cart to fit my budget", current_budget=500)
+        is None
+    )
+    assert (
+        _detect_budget_revision_request(
+            "remove an item so it fits my budget", current_budget=500
+        )
+        is None
+    )
+    assert (
+        _detect_budget_revision_request(
+            "increase my budget to 4000 and add chilli paneer", current_budget=500
+        )
+        == ("over_2k", 4000)
+    )
+    # Same-turn pronoun follow-ups
+    assert _detect_budget_revision_request(
+        "my budget is 500, raise it to 4000", current_budget=500
+    ) == ("over_2k", 4000)
+    assert _detect_budget_revision_request(
+        "my budget is ₹500. Increase it to 3k", current_budget=500
+    ) == ("over_2k", 3000)
+    assert _detect_budget_revision_request(
+        "budget cap is 500; bump it by 2000", current_budget=500
+    ) == ("over_2k", 2500)
+    assert _detect_budget_revision_request(
+        "my budget is 500, make it 2,500", current_budget=500
+    ) == ("over_2k", 2500)
+    assert _detect_budget_revision_request(
+        "my budget is 500, remove it", current_budget=500
+    ) == ("over_2k", None)
+    assert _detect_budget_revision_request(
+        "budget limit is 500, turn it off", current_budget=500
+    ) == ("over_2k", None)
+    assert _detect_budget_revision_request(
+        "my budget is 500, make it unlimited", current_budget=500
+    ) == ("over_2k", None)
+    assert _detect_budget_revision_request(
+        "mera budget 500 hai, ise 4000 kar do", current_budget=500
+    ) == ("over_2k", 4000)
+    assert _detect_budget_revision_request(
+        "mera budget kam hai, isko badha do 2500", current_budget=500
+    ) == ("over_2k", 2500)
+    assert _detect_budget_revision_request(
+        "my budget is 500, raise it to 1500", current_budget=500
+    ) == ("manual", 1500)
+    assert _detect_budget_revision_request(
+        "my budget is 500, raise it", current_budget=500
+    ) == ("manual", None)
+    # Must NOT false-positive on food/cart pronoun usage
+    assert (
+        _detect_budget_revision_request(
+            "add paneer under my budget, make it 2", current_budget=500
+        )
+        is None
+    )
+    assert (
+        _detect_budget_revision_request(
+            "pick a dish within my budget, remove it", current_budget=500
+        )
+        is None
+    )
+    assert (
+        _detect_budget_revision_request(
+            "my cart is over my budget, remove it", current_budget=500
+        )
+        is None
+    )
+    assert (
+        _detect_budget_revision_request(
+            "my budget is 500, order something under it", current_budget=500
+        )
+        is None
+    )
+    assert (
+        _detect_budget_revision_request(
+            "my budget is 500, find veg biryani within it", current_budget=500
+        )
+        is None
+    )
+    # Cross-turn pronoun follow-ups (only after budget-only turn)
+    assert _detect_budget_revision_request(
+        "raise it to 4000", current_budget=500, previous_user_text="what is my budget?"
+    ) == ("over_2k", 4000)
+    assert _detect_budget_revision_request(
+        "bump it by 2000",
+        current_budget=500,
+        previous_user_text="increase my budget to 4000",
+    ) == ("over_2k", 2500)
+    assert _detect_budget_revision_request(
+        "ok raise it to 1500",
+        current_budget=500,
+        previous_user_text="increase my budget to 4000",
+    ) == ("manual", 1500)
+    assert _detect_budget_revision_request(
+        "remove it", current_budget=500, previous_user_text="what is my budget?"
+    ) == ("over_2k", None)
+    assert (
+        _detect_budget_revision_request(
+            "make it 2", current_budget=500, previous_user_text="add Paneer Biryani"
+        )
+        is None
+    )
+    assert (
+        _detect_budget_revision_request(
+            "remove it", current_budget=500, previous_user_text="add Paneer Biryani"
+        )
+        is None
+    )
+    assert (
+        _detect_budget_revision_request(
+            "make it 2",
+            current_budget=500,
+            previous_user_text="show veg biryani under my budget",
+        )
+        is None
+    )
+
+
+async def test_chat_blocks_budget_revision_without_llm_or_tools(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_consent_fixture(db_session)
+    tok, uid = _signup(client, email="budgetrev@example.com", budget=500)
+    user = db_session.get(User, uid)
+    assert user is not None
+    session = create_session(db_session, user)
+    mcp = _TestClientMCPAdapter(client, tok)
+
+    called_llm = False
+
+    async def should_not_run(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+    ) -> LLMResponse:
+        nonlocal called_llm
+        called_llm = True
+        return _llm_msg(content="I updated your budget.")
+
+    ctrl = AgentController(llm_fn=should_not_run)
+    r1 = await ctrl.run_turn(db_session, session, mcp, "increase my budget to 4000")
+    assert called_llm is False
+    assert r1.terminated_reason == "budget_revision_blocked"
+    assert r1.tool_runs == []
+    assert r1.reply.startswith("Sorry, budget revisions more than 2k need to be updated manually.")
+    assert "500" in r1.reply
+    assert r1.events[0]["event"] == "budget_revision_blocked"
+    assert r1.events[0]["reason"] == "BUDGET_REVISION_ABOVE_2K"
+
+    r2 = await ctrl.run_turn(db_session, session, mcp, "increase my budget to 1500")
+    assert called_llm is False
+    assert r2.terminated_reason == "budget_revision_manual"
+    assert r2.tool_runs == []
+    assert "Profile settings" in r2.reply
+    assert "500" in r2.reply
+
+    # Same-turn pronoun follow-up
+    r3 = await ctrl.run_turn(db_session, session, mcp, "my budget is 500, raise it to 4000")
+    assert called_llm is False
+    assert r3.terminated_reason == "budget_revision_blocked"
+    assert r3.tool_runs == []
+    assert r3.reply.startswith("Sorry, budget revisions more than 2k need to be updated manually.")
+    assert r3.events[0]["proposed_budget"] == 4000
+
+    # Cross-turn pronoun follow-up immediately after a budget-only turn
+    r4 = await ctrl.run_turn(db_session, session, mcp, "raise it to 3k")
+    assert called_llm is False
+    assert r4.terminated_reason == "budget_revision_blocked"
+    assert r4.tool_runs == []
+    assert r4.reply.startswith("Sorry, budget revisions more than 2k need to be updated manually.")
+    assert r4.events[0]["proposed_budget"] == 3000
+
+    # Cross-turn pronoun follow-up <= 2k stays manual without LLM hallucination
+    r5 = await ctrl.run_turn(db_session, session, mcp, "ok set it to 1500")
+    assert called_llm is False
+    assert r5.terminated_reason == "budget_revision_manual"
+    assert r5.tool_runs == []
+    assert "Profile settings" in r5.reply
+
+    # A non-budget user turn breaks the pronoun chain
+    r6 = await ctrl.run_turn(db_session, session, mcp, "add Paneer Biryani")
+    assert called_llm is True
+    assert r6.terminated_reason == "completed"
+    called_llm = False
+    r7 = await ctrl.run_turn(db_session, session, mcp, "make it 2")
+    assert r7.terminated_reason == "completed"
+    assert r7.events == []
+    assert "budget" not in r7.reply.lower()
+    assert r7.reply == "Which dish or cuisine would you like?"
+
+    prof = client.get("/api/profile", headers={"Authorization": f"Bearer {tok}"}).json()
+    assert prof["budget"] == 500
+
+
