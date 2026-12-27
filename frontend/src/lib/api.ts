@@ -168,6 +168,7 @@ export const api = {
       max_price?: number;
       max_eta?: number;
       spicy?: boolean;
+      include_closed?: boolean;
       limit?: number;
     } = {},
   ): Promise<SearchRestaurantsResponse> {
@@ -179,6 +180,7 @@ export const api = {
     if (params.max_price !== undefined) q.set("max_price", String(params.max_price));
     if (params.max_eta !== undefined) q.set("max_eta", String(params.max_eta));
     if (params.spicy) q.set("spicy", "true");
+    if (params.include_closed) q.set("include_closed", "true");
     if (params.limit !== undefined) q.set("limit", String(params.limit));
     const qs = q.toString();
     return request<SearchRestaurantsResponse>(`/api/restaurants${qs ? `?${qs}` : ""}`, token);

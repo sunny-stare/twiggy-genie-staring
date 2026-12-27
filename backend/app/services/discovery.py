@@ -169,11 +169,10 @@ def search_restaurants(
     stmt = (
         select(Restaurant)
         .options(selectinload(Restaurant.dishes).selectinload(Dish.allergens))
-        .where(
-            func.lower(Restaurant.city) == user_city.strip().lower(),
-            Restaurant.is_open.is_(True),
-        )
+        .where(func.lower(Restaurant.city) == user_city.strip().lower())
     )
+    if not req.include_closed:
+        stmt = stmt.where(Restaurant.is_open.is_(True))
     if req.cuisine is not None and req.cuisine.strip():
         cuisine_term = req.cuisine.strip().lower()
         stmt = stmt.where(func.lower(Restaurant.cuisine).contains(cuisine_term))
@@ -184,6 +183,7 @@ def search_restaurants(
     query_term = req.query.strip().lower() if req.query and req.query.strip() else None
 
     results: list[RestaurantDiscoveryItem] = []
+    closed_results: list[RestaurantDiscoveryItem] = []
     total_dishes = 0
     has_price_bound = max_price_paise is not None or max_price_lt_paise is not None
     track_over_budget = has_price_bound and (
@@ -203,19 +203,48 @@ def search_restaurants(
         )
 
         rest_serving = evaluate_serving_window(rest)
-        if rest_serving.serving_status == "CLOSED_FOR_HOURS":
+        if not rest.is_open or rest_serving.serving_status == "CLOSED_FOR_HOURS":
             rest_matches_filter = (
                 query_term is None
                 or rest_name_matches
                 or any(dish_matches_query(d.name.lower(), query_term) for d in rest.dishes)
             )
-            if rest_matches_filter and rest_serving.opens_at:
+            if (
+                rest_serving.serving_status == "CLOSED_FOR_HOURS"
+                and rest_matches_filter
+                and rest_serving.opens_at
+            ):
                 closed_for_hours_info.append(
                     (
                         rest_serving.minutes_until_open or 0,
                         rest.name,
                         rest_serving.open_hours,
                         rest_serving.opens_at,
+                    )
+                )
+            if req.include_closed and rest_matches_filter:
+                closed_results.append(
+                    RestaurantDiscoveryItem(
+                        id=rest.id,
+                        name=rest.name,
+                        city=rest.city,
+                        cuisine=rest.cuisine,
+                        rating=rest.rating,
+                        open_hours=rest.open_hours,
+                        is_open=False,
+                        price_band=rest.price_band,
+                        serving_status=rest_serving.serving_status,
+                        closes_at=rest_serving.closes_at,
+                        opens_at=rest_serving.opens_at,
+                        minutes_until_close=None,
+                        minutes_until_open=rest_serving.minutes_until_open,
+                        closing_warning=rest_serving.closing_warning,
+                        distance_km=dist_km,
+                        travel_minutes=travel_mins,
+                        min_eta_minutes=0,
+                        is_eta_estimated=is_estimated,
+                        score=0.0,
+                        matching_dishes=[],
                     )
                 )
             continue
@@ -524,6 +553,13 @@ def search_restaurants(
                 "inform the user clearly without adding an unrequested item to the cart."
             )
 
+    closed_results.sort(
+        key=lambda r: (
+            r.minutes_until_open if r.minutes_until_open is not None else 9999,
+            r.name,
+            r.id,
+        )
+    )
     return SearchRestaurantsResponse(
         city=user_city,
         eta_basis="saved_address" if not is_estimated else "city_mean_estimate",
@@ -537,6 +573,7 @@ def search_restaurants(
         safe_alternatives=safe_alternatives,
         over_budget_matches=over_budget_matches,
         relaxed_filters=relaxed_filters if safe_alternatives else [],
+        closed_restaurants=closed_results if req.include_closed else [],
     )
 
 

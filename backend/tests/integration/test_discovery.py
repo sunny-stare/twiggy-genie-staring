@@ -229,3 +229,40 @@ def test_stable_ranking_for_tied_ranks(
     assert r1["restaurants"][0]["distance_km"] == 0.0
     assert r1["restaurants"][0]["travel_minutes"] == 0
     assert r1["restaurants"][0]["min_eta_minutes"] == 10
+
+
+def test_include_closed_returns_closed_shops_with_opens_at_and_no_items(
+    client: TestClient, db_session: Session
+) -> None:
+    db_session.add(
+        Restaurant(
+            id="R_CLOSED_UI",
+            name="Midnight Closed Cafe",
+            city="Bengaluru",
+            cuisine="North Indian",
+            description="Safe",
+            lat=12.9716,
+            lng=77.5946,
+            rating=4.2,
+            open_hours="11:00-23:00",
+            is_open=False,
+            price_band="2",
+        )
+    )
+    db_session.commit()
+
+    headers = _auth_header(client, diet="veg", city="Bengaluru")
+    # Default (agent/MCP safe) omits closed restaurants completely
+    default_res = client.get("/api/restaurants", headers=headers).json()
+    assert default_res["closed_restaurants"] == []
+    assert all(r["id"] != "R_CLOSED_UI" for r in default_res["restaurants"])
+
+    # Menu UI (include_closed=true) includes closed shop in faded list with opens_at & no items
+    ui_res = client.get("/api/restaurants?include_closed=true", headers=headers).json()
+    assert all(r["id"] != "R_CLOSED_UI" for r in ui_res["restaurants"])
+    closed = [r for r in ui_res["closed_restaurants"] if r["id"] == "R_CLOSED_UI"]
+    assert len(closed) == 1
+    assert closed[0]["is_open"] is False
+    assert closed[0]["opens_at"] == "11:00"
+    assert closed[0]["matching_dishes"] == []
+

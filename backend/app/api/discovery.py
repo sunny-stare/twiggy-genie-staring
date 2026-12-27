@@ -37,6 +37,7 @@ def list_restaurants(
     min_spice: int | None = Query(default=None, ge=0, le=5),
     max_spice: int | None = Query(default=None, ge=0, le=5),
     spicy: bool | None = None,
+    include_closed: bool = Query(default=False),
     limit: int = Query(default=20, ge=1, le=100),
 ) -> SearchRestaurantsResponse:
     user, _ = us
@@ -53,6 +54,7 @@ def list_restaurants(
         min_spice=min_spice,
         max_spice=max_spice,
         spicy=spicy,
+        include_closed=include_closed,
         limit=limit,
     )
     return discovery_svc.search_restaurants(db, user, req)

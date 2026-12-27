@@ -135,6 +135,7 @@ export function DiscoveryPanel({
         max_price: maxPrice.trim() ? Number(maxPrice) : undefined,
         max_eta: maxEta.trim() ? Number(maxEta) : undefined,
         spicy: spicy || undefined,
+        include_closed: true,
         limit: 20,
       });
       if (seq !== searchSeqRef.current) return;
@@ -554,7 +555,7 @@ export function DiscoveryPanel({
             </div>
           )}
 
-          {results.restaurants.length === 0 ? (
+          {results.restaurants.length === 0 && (results.closed_restaurants?.length ?? 0) === 0 ? (
             <div className="card empty-state">
               <IconSearch size={24} className="empty-state-icon" />
               <h3>No matching safe restaurants</h3>
@@ -752,6 +753,34 @@ export function DiscoveryPanel({
                         </div>
                       </article>
                     ))}
+                  </div>
+                </section>
+              ))}
+              {(results.closed_restaurants ?? []).map((r) => (
+                <section
+                  key={r.id}
+                  className="card restaurant-card restaurant-card-closed"
+                  aria-label={`${r.name} (closed)`}
+                >
+                  <div className="restaurant-head">
+                    <div>
+                      <h3 className="restaurant-title">{r.name}</h3>
+                      <p className="muted restaurant-meta">
+                        <span>{r.cuisine}</span>
+                        <span>·</span>
+                        <span className="inline-rating">
+                          <IconStar size={13} />
+                          {r.rating.toFixed(1)}
+                        </span>
+                        <span>·</span>
+                        <span className="tabular">{r.distance_km.toFixed(1)} km</span>
+                        <span>·</span>
+                        <span className="badge badge-neutral">Closed</span>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="closed-opening-banner">
+                    {r.opens_at ? `Opening at ${r.opens_at}` : "Currently closed"}
                   </div>
                 </section>
               ))}

@@ -135,6 +135,7 @@ export interface SearchRestaurantsResponse {
   safe_alternatives?: SafeAlternativeItem[];
   over_budget_matches?: SafeAlternativeItem[];
   relaxed_filters?: string[];
+  closed_restaurants?: RestaurantDiscoveryItem[];
 }
 
 export type TimeBucket =

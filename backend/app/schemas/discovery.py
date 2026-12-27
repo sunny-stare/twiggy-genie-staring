@@ -27,6 +27,7 @@ class SearchRestaurantsRequest(BaseModel):
     min_spice: int | None = Field(default=None, ge=0, le=5)
     max_spice: int | None = Field(default=None, ge=0, le=5)
     spicy: bool | None = None
+    include_closed: bool = False
     limit: int = Field(default=20, ge=1, le=100)
 
 
@@ -109,6 +110,7 @@ class SearchRestaurantsResponse(BaseModel):
     safe_alternatives: list[SafeAlternativeItem] = Field(default_factory=list)
     over_budget_matches: list[SafeAlternativeItem] = Field(default_factory=list)
     relaxed_filters: list[str] = Field(default_factory=list)
+    closed_restaurants: list[RestaurantDiscoveryItem] = Field(default_factory=list)
 
 
 class RestaurantInfo(BaseModel):

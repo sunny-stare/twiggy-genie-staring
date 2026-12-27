@@ -1814,6 +1814,21 @@ button:disabled {
   flex-direction: column;
   gap: 0.15rem;
 }
+.restaurant-card-closed {
+  opacity: 0.62;
+  filter: grayscale(0.85);
+  border-style: dashed;
+}
+.closed-opening-banner {
+  margin-top: 0.55rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
 .menu-detail-head {
   padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--border);
