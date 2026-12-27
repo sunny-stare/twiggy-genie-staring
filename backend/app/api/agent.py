@@ -252,8 +252,10 @@ async def send_agent_message(
         )
     auth_header = request.headers.get("authorization", "")
     bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
-    base_url = str(request.base_url).rstrip("/")
-    internal_mcp_url = settings.mcp_internal_url.strip() or f"{base_url}{settings.mcp_path}"
+    internal_mcp_url = (
+        settings.mcp_internal_url.strip()
+        or f"http://127.0.0.1:{settings.app_port}{settings.mcp_path}"
+    )
     mcp_client = StreamableHTTPMCPClient(
         mcp_url=internal_mcp_url,
         bearer_token=bearer,
@@ -296,9 +298,13 @@ async def stream_agent_message(
     bind = db.get_bind()
     auth_header = request.headers.get("authorization", "")
     bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
-    base_url = str(request.base_url).rstrip("/")
-    internal_mcp_url = settings.mcp_internal_url.strip() or f"{base_url}{settings.mcp_path}"
+    internal_mcp_url = (
+        settings.mcp_internal_url.strip()
+        or f"http://127.0.0.1:{settings.app_port}{settings.mcp_path}"
+    )
     message_text = body.message
+    # Release request-scoped DB session before holding the streaming response open.
+    db.close()
 
     def _sse(event_name: str, data: dict[str, Any]) -> str:
         return f"event: {event_name}\ndata: {json.dumps(data, default=str)}\n\n"

@@ -105,6 +105,20 @@ async def stream_order_events(
     initial_order = checkout_svc.get_order(db, user, order_id)
     initial_events = lifecycle_svc.list_order_events(db, user, order_id)
     bind = db.get_bind()
+    # Release request-scoped DB session before holding the long-lived SSE stream open.
+    db.close()
+
+    def _poll_order_sync() -> tuple[bool, OrderResponse | None, list[OrderEventResponse]]:
+        with SessionLocal(bind=bind) as poll_db:
+            sess = poll_db.get(UserSession, session_id)
+            if sess is None or sess.revoked_at is not None:
+                return False, None, []
+            owner = poll_db.get(User, user_id)
+            if owner is None:
+                return False, None, []
+            cur_order = checkout_svc.get_order(poll_db, owner, order_id)
+            cur_events = lifecycle_svc.list_order_events(poll_db, owner, order_id)
+            return True, cur_order, cur_events
 
     async def event_generator() -> AsyncIterator[str]:
         last_seq = after_seq
@@ -135,17 +149,10 @@ async def stream_order_events(
                     return
                 except TimeoutError:
                     pass
-                with SessionLocal(bind=bind) as poll_db:
-                    sess = poll_db.get(UserSession, session_id)
-                    if sess is None or sess.revoked_at is not None:
-                        yield 'event: done\ndata: {"reason":"unauthorized"}\n\n'
-                        return
-                    owner = poll_db.get(User, user_id)
-                    if owner is None:
-                        yield 'event: done\ndata: {"reason":"unauthorized"}\n\n'
-                        return
-                    current_order = checkout_svc.get_order(poll_db, owner, order_id)
-                    current_events = lifecycle_svc.list_order_events(poll_db, owner, order_id)
+                ok, current_order, current_events = await asyncio.to_thread(_poll_order_sync)
+                if not ok or current_order is None:
+                    yield 'event: done\ndata: {"reason":"unauthorized"}\n\n'
+                    return
                 emitted = False
                 for ev in current_events:
                     if ev.seq > last_seq:

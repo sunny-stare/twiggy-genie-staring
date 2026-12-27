@@ -36,6 +36,7 @@ from typing import Any, Literal, cast
 from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import CursorResult, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
@@ -56,6 +57,19 @@ from app.services.policy import (
 
 _GROUP_TTL_HOURS = 2
 _HIGH_VALUE_THRESHOLD_PAISE = 200_000
+_MAX_INT32 = 2_147_483_647
+_MAX_GROUP_ITEM_QTY = 10_000
+
+
+class AddGroupItemRequest(BaseModel):
+    dish_id: str = Field(..., min_length=1, max_length=32)
+    quantity: int = Field(default=1, ge=1, le=_MAX_GROUP_ITEM_QTY)
+
+
+class UpdateGroupItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quantity: int = Field(..., ge=0, le=_MAX_GROUP_ITEM_QTY)
 
 DeliveryMode = Literal["JOINT", "SOLO"]
 PaymentMethod = Literal["PAY_ON_DELIVERY"]
@@ -69,11 +83,6 @@ class CreateGroupRequest(BaseModel):
 
 class JoinGroupRequest(BaseModel):
     invite_token: str = Field(..., min_length=8, max_length=128)
-
-
-class AddGroupItemRequest(BaseModel):
-    dish_id: str = Field(..., min_length=1, max_length=32)
-    quantity: int = Field(default=1, ge=1)
 
 
 class UpdateDeliveryModeRequest(BaseModel):
@@ -271,7 +280,18 @@ def _estimate_member_eta(
     return travel + max_prep
 
 
-def _load_group_for_member(db: Session, user: User, group_id: str) -> GroupOrder:
+def _load_group_for_member(
+    db: Session, user: User, group_id: str, *, for_update: bool = False
+) -> GroupOrder:
+    if for_update and db.get_bind().dialect.name != "sqlite":
+        locked = db.scalar(
+            select(GroupOrder).where(GroupOrder.id == group_id).with_for_update()
+        )
+        if locked is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "GROUP_NOT_FOUND", "message": "Group order not found."},
+            )
     group = db.scalar(
         select(GroupOrder)
         .options(selectinload(GroupOrder.members), selectinload(GroupOrder.items))
@@ -290,6 +310,42 @@ def _load_group_for_member(db: Session, user: User, group_id: str) -> GroupOrder
             detail={"code": "FORBIDDEN", "message": "Join this group via invite link first."},
         )
     return group
+
+
+def _assert_safe_paise(amount_paise: int, label: str = "amount") -> None:
+    if amount_paise < 0 or amount_paise > _MAX_INT32:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": f"Order {label} exceeds maximum supported value.",
+            },
+        )
+
+
+def _address_signature(plans: list[_MemberOrderPlan]) -> str:
+    payload = [
+        {
+            "member_id": p.member.id,
+            "addr_id": p.dest_addr_id,
+            "lat": round(p.dest_lat, 5),
+            "lng": round(p.dest_lng, 5),
+            "rest_id": p.restaurant.id,
+        }
+        for p in sorted(plans, key=lambda x: x.member.id)
+    ]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _extract_conf_address_signature(conf: OrderConfirmation) -> str | None:
+    try:
+        parsed = json.loads(conf.items_snapshot_json or "[]")
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, dict):
+        sig = parsed.get("address_sig")
+        return str(sig) if sig else None
+    return None
 
 
 def _serialize_group(
@@ -397,6 +453,7 @@ def _serialize_group(
 
     # STRICT PRIVACY ISOLATION for non-host members:
     # Return ONLY self in members, ONLY own items, ONLY own total, NEVER group size/confirm state.
+    # Mask global version so polling cannot infer other members' activity.
     return GroupOrderView(
         id=group.id,
         title=group.title,
@@ -406,7 +463,7 @@ def _serialize_group(
         restaurant_id=my_rest_id,
         restaurant_name=my_rest_name,
         status=group.status,
-        version=group.version,
+        version=1,
         is_host=False,
         my_confirmed=my_confirmed,
         all_confirmed=None,
@@ -566,11 +623,14 @@ def get_group(db: Session, user: User, group_id: str) -> GroupOrderView:
 
 def join_group(db: Session, user: User, req: JoinGroupRequest) -> GroupOrderView:
     token_hash = _hash_token(req.invite_token)
-    group = db.scalar(
+    stmt = (
         select(GroupOrder)
         .options(selectinload(GroupOrder.members), selectinload(GroupOrder.items))
         .where(GroupOrder.invite_token_hash == token_hash)
     )
+    if db.get_bind().dialect.name != "sqlite":
+        stmt = stmt.with_for_update()
+    group = db.scalar(stmt)
     if group is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -605,7 +665,10 @@ def join_group(db: Session, user: User, req: JoinGroupRequest) -> GroupOrderView
     db.add(member)
     group.version += 1
     group.updated_at = _utcnow()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
     loaded = _load_group_for_member(db, user, group.id)
     return _serialize_group(loaded, user, db=db)
 
@@ -616,7 +679,7 @@ def add_group_item(
     group_id: str,
     req: AddGroupItemRequest,
 ) -> GroupOrderView:
-    group = _load_group_for_member(db, user, group_id)
+    group = _load_group_for_member(db, user, group_id, for_update=True)
     _assert_open_and_unexpired(group)
     member = next((m for m in group.members if m.user_id == user.id), None)
     if member is None:
@@ -643,12 +706,25 @@ def add_group_item(
         None,
     )
     if existing_item is not None:
-        existing_item.quantity += req.quantity
+        new_qty = existing_item.quantity + req.quantity
+        if new_qty > _MAX_GROUP_ITEM_QTY:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "code": "VALIDATION_ERROR",
+                    "message": f"Quantity cannot exceed {_MAX_GROUP_ITEM_QTY} per dish.",
+                },
+            )
+        new_line_total = new_qty * dish.price_paise
+        _assert_safe_paise(new_line_total, "line total")
+        existing_item.quantity = new_qty
         existing_item.restaurant_id = rest.id
         existing_item.restaurant_name = rest.name
         existing_item.unit_price_paise = dish.price_paise
-        existing_item.line_total_paise = existing_item.quantity * dish.price_paise
+        existing_item.line_total_paise = new_line_total
     else:
+        line_total = dish.price_paise * req.quantity
+        _assert_safe_paise(line_total, "line total")
         db.add(
             GroupOrderItem(
                 id=_new_id("gi"),
@@ -661,16 +737,58 @@ def add_group_item(
                 dish_name=dish.name,
                 quantity=req.quantity,
                 unit_price_paise=dish.price_paise,
-                line_total_paise=dish.price_paise * req.quantity,
+                line_total_paise=line_total,
                 created_at=_utcnow(),
             )
         )
 
     group.version += 1
     group.updated_at = _utcnow()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "GROUP_VERSION_CONFLICT",
+                "message": "Item was updated concurrently — please retry.",
+            },
+        ) from exc
     loaded = _load_group_for_member(db, user, group.id)
     return _serialize_group(loaded, user, db=db)
+
+
+def update_group_item_by_id(
+    db: Session,
+    user: User,
+    group_id: str,
+    item_id: str,
+    quantity: int,
+) -> GroupOrderView:
+    """Set exact quantity (0 removes) for an owned group item by item_id."""
+    if quantity < 0 or quantity > _MAX_GROUP_ITEM_QTY:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": f"quantity must be between 0 and {_MAX_GROUP_ITEM_QTY}.",
+            },
+        )
+    group = _load_group_for_member(db, user, group_id, for_update=True)
+    _assert_open_and_unexpired(group)
+    item = next((it for it in group.items if it.id == item_id), None)
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "ITEM_NOT_FOUND", "message": "Group item not found."},
+        )
+    if item.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "You can only update your own items."},
+        )
+    return set_group_item_quantity(db, user, group_id, item.dish_id, quantity)
 
 
 def set_group_item_quantity(
@@ -681,12 +799,15 @@ def set_group_item_quantity(
     quantity: int,
 ) -> GroupOrderView:
     """Set exact quantity (0 removes) for THIS member's dish in an open same-city group."""
-    if quantity < 0:
+    if quantity < 0 or quantity > _MAX_GROUP_ITEM_QTY:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"code": "VALIDATION_ERROR", "message": "quantity must be 0 or greater."},
+            detail={
+                "code": "VALIDATION_ERROR",
+                "message": f"quantity must be between 0 and {_MAX_GROUP_ITEM_QTY}.",
+            },
         )
-    group = _load_group_for_member(db, user, group_id)
+    group = _load_group_for_member(db, user, group_id, for_update=True)
     _assert_open_and_unexpired(group)
     member = next((m for m in group.members if m.user_id == user.id), None)
     if member is None:
@@ -724,12 +845,14 @@ def set_group_item_quantity(
         member.restaurant_id = rest.id
         member.restaurant_name = rest.name
 
+    line_total = quantity * dish.price_paise
+    _assert_safe_paise(line_total, "line total")
     if existing_item is not None:
         existing_item.quantity = quantity
         existing_item.restaurant_id = rest.id
         existing_item.restaurant_name = rest.name
         existing_item.unit_price_paise = dish.price_paise
-        existing_item.line_total_paise = quantity * dish.price_paise
+        existing_item.line_total_paise = line_total
     else:
         db.add(
             GroupOrderItem(
@@ -743,13 +866,23 @@ def set_group_item_quantity(
                 dish_name=dish.name,
                 quantity=quantity,
                 unit_price_paise=dish.price_paise,
-                line_total_paise=dish.price_paise * quantity,
+                line_total_paise=line_total,
                 created_at=_utcnow(),
             )
         )
     group.version += 1
     group.updated_at = _utcnow()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "GROUP_VERSION_CONFLICT",
+                "message": "Item was updated concurrently — please retry.",
+            },
+        ) from exc
     loaded = _load_group_for_member(db, user, group.id)
     return _serialize_group(loaded, user, db=db)
 
@@ -781,26 +914,36 @@ def get_active_group_summaries_for_agent(db: Session, user: User) -> list[dict[s
         my_rest_id, my_rest_name = (
             _effective_member_restaurant(g, my_member) if my_member else (None, None)
         )
-        out.append(
-            {
-                "id": g.id,
-                "title": g.title,
-                "city": g.city,
-                "restaurant_id": my_rest_id,
-                "restaurant_name": my_rest_name,
-                "is_host": g.host_user_id == user.id,
-                "is_confirmed": my_member.confirmed_at is not None if my_member else False,
-                "my_items": [
-                    {
-                        "dish_id": it.dish_id,
-                        "dish_name": it.dish_name,
-                        "quantity": it.quantity,
-                    }
-                    for it in g.items
-                    if it.user_id == user.id
-                ],
-            }
-        )
+        my_items = [it for it in g.items if it.user_id == user.id]
+        my_total_paise = sum(it.line_total_paise for it in my_items)
+        is_host = g.host_user_id == user.id
+        entry: dict[str, Any] = {
+            "id": g.id,
+            "title": g.title,
+            "city": g.city,
+            "delivery_mode": "SOLO" if g.delivery_mode == "SOLO" else "JOINT",
+            "payment_method": "PAY_ON_DELIVERY",
+            "restaurant_id": my_rest_id,
+            "restaurant_name": my_rest_name,
+            "is_host": is_host,
+            "is_confirmed": my_member.confirmed_at is not None if my_member else False,
+            "my_total": paise_to_rupees_value(my_total_paise),
+            "my_items": [
+                {
+                    "dish_id": it.dish_id,
+                    "dish_name": it.dish_name,
+                    "quantity": it.quantity,
+                }
+                for it in my_items
+            ],
+        }
+        if is_host:
+            confirmed_count = sum(1 for m in g.members if m.confirmed_at is not None)
+            entry["member_count"] = len(g.members)
+            entry["confirmed_count"] = confirmed_count
+            entry["all_confirmed"] = len(g.members) > 0 and confirmed_count == len(g.members)
+            entry["total"] = paise_to_rupees_value(sum(it.line_total_paise for it in g.items))
+        out.append(entry)
     return out
 
 
@@ -810,7 +953,7 @@ def remove_group_item(
     group_id: str,
     item_id: str,
 ) -> GroupOrderView:
-    group = _load_group_for_member(db, user, group_id)
+    group = _load_group_for_member(db, user, group_id, for_update=True)
     _assert_open_and_unexpired(group)
     item = next((it for it in group.items if it.id == item_id), None)
     if item is None:
@@ -850,7 +993,7 @@ def remove_group_item(
 
 def confirm_member_order(db: Session, user: User, group_id: str) -> GroupOrderView:
     """Confirm the authenticated member's own selection in an open group order."""
-    group = _load_group_for_member(db, user, group_id)
+    group = _load_group_for_member(db, user, group_id, for_update=True)
     _assert_open_and_unexpired(group)
     member = next((m for m in group.members if m.user_id == user.id), None)
     if member is None:
@@ -943,7 +1086,7 @@ def confirm_member_order(db: Session, user: User, group_id: str) -> GroupOrderVi
 
 def unconfirm_member_order(db: Session, user: User, group_id: str) -> GroupOrderView:
     """Allow a member (or host) to reopen their own selection before final placement."""
-    group = _load_group_for_member(db, user, group_id)
+    group = _load_group_for_member(db, user, group_id, for_update=True)
     _assert_open_and_unexpired(group)
     member = next((m for m in group.members if m.user_id == user.id), None)
     if member is None:
@@ -964,7 +1107,7 @@ def update_delivery_mode(
     db: Session, host: User, group_id: str, req: UpdateDeliveryModeRequest
 ) -> GroupOrderView:
     """Host-only toggle between JOINT (host's address) and SOLO (each member's address)."""
-    group = _load_group_for_member(db, host, group_id)
+    group = _load_group_for_member(db, host, group_id, for_update=True)
     if group.host_user_id != host.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1224,19 +1367,27 @@ def _build_member_order_plans(
 
 def _get_or_create_user_cart(db: Session, user_id: str, now: datetime) -> Cart:
     cart = db.scalar(select(Cart).where(Cart.user_id == user_id))
-    if cart is None:
-        cart = Cart(
-            id=_new_id("cart"),
-            user_id=user_id,
-            restaurant_id=None,
-            status="active",
-            version=1,
-            created_at=now,
-            updated_at=now,
-        )
-        db.add(cart)
-        db.flush()
-    return cart
+    if cart is not None:
+        return cart
+    cart = Cart(
+        id=_new_id("cart"),
+        user_id=user_id,
+        restaurant_id=None,
+        status="active",
+        version=1,
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        with db.begin_nested():
+            db.add(cart)
+            db.flush()
+        return cart
+    except IntegrityError:
+        existing = db.scalar(select(Cart).where(Cart.user_id == user_id))
+        if existing is not None:
+            return existing
+        raise
 
 
 def _build_preview_response(
@@ -1291,7 +1442,7 @@ def _build_preview_response(
         high_value_approved=conf.high_value_approved_at is not None,
         approval_url=(
             f"/api/groups/{group.id}/confirmations/{conf.id}/approve"
-            if conf.high_value_required
+            if conf.high_value_required and conf.high_value_approved_at is None
             else None
         ),
         within_host_budget=True,
@@ -1306,7 +1457,7 @@ def preview_group_checkout(
     group_id: str,
     req: GroupCheckoutPreviewRequest | None = None,
 ) -> GroupCheckoutPreviewResponse:
-    group = _load_group_for_member(db, host, group_id)
+    group = _load_group_for_member(db, host, group_id, for_update=True)
     if group.host_user_id != host.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1326,6 +1477,7 @@ def preview_group_checkout(
         group.updated_at = _utcnow()
 
     plans, total_paise = _build_member_order_plans(db, host, group, delivery_mode)
+    _assert_safe_paise(total_paise, "total")
     host_plan = next((p for p in plans if p.member.user_id == host.id), plans[0])
     host_profile = identity_svc.get_profile(db, host)
     high_value_required = total_paise > _HIGH_VALUE_THRESHOLD_PAISE
@@ -1352,15 +1504,18 @@ def preview_group_checkout(
         high_value_approved_at=None,
         status="pending",
         items_snapshot_json=json.dumps(
-            [
-                {
-                    "member_id": p.member.id,
-                    "dish_id": dish.id,
-                    "qty": it.quantity,
-                }
-                for p in plans
-                for it, dish in p.resolved_items
-            ]
+            {
+                "items": [
+                    {
+                        "member_id": p.member.id,
+                        "dish_id": dish.id,
+                        "qty": it.quantity,
+                    }
+                    for p in plans
+                    for it, dish in p.resolved_items
+                ],
+                "address_sig": _address_signature(plans),
+            }
         ),
         expires_at=expires_at,
         consumed_at=None,
@@ -1386,7 +1541,7 @@ def approve_group_checkout(
     confirmation_id: str,
 ) -> GroupCheckoutPreviewResponse:
     """Explicit host-only second approval for group quotes strictly above ₹2,000."""
-    group = _load_group_for_member(db, host, group_id)
+    group = _load_group_for_member(db, host, group_id, for_update=True)
     if group.host_user_id != host.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1398,6 +1553,15 @@ def approve_group_checkout(
         "SOLO" if group.delivery_mode == "SOLO" else "JOINT"
     )
     plans, total_paise = _build_member_order_plans(db, host, group, delivery_mode)
+    expected_addr_sig = _extract_conf_address_signature(conf)
+    if expected_addr_sig is not None and _address_signature(plans) != expected_addr_sig:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_INVALID",
+                "message": "A delivery address changed since preview — please preview again.",
+            },
+        )
     host_profile = identity_svc.get_profile(db, host)
     if host_profile.version != conf.profile_version or total_paise != conf.total_paise:
         raise HTTPException(
@@ -1409,7 +1573,27 @@ def approve_group_checkout(
         )
     now = _utcnow()
     if conf.high_value_required and conf.high_value_approved_at is None:
-        conf.high_value_approved_at = now
+        upd_res = cast(
+            CursorResult[Any],
+            db.execute(
+                update(OrderConfirmation)
+                .where(
+                    OrderConfirmation.id == conf.id,
+                    OrderConfirmation.user_id == host.id,
+                    OrderConfirmation.status == "pending",
+                )
+                .values(high_value_approved_at=now)
+            ),
+        )
+        if upd_res.rowcount != 1:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "CONFIRMATION_INVALID",
+                    "message": "Group checkout confirmation is no longer pending.",
+                },
+            )
         db.commit()
         db.refresh(conf)
     return _build_preview_response(
@@ -1428,7 +1612,7 @@ def checkout_group(
     group_id: str,
     req: GroupCheckoutRequest,
 ) -> OrderResponse:
-    group = _load_group_for_member(db, host, group_id)
+    group = _load_group_for_member(db, host, group_id, for_update=True)
     if group.host_user_id != host.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1477,6 +1661,16 @@ def checkout_group(
         )
 
     plans, total_paise = _build_member_order_plans(db, host, group, delivery_mode)
+    _assert_safe_paise(total_paise, "total")
+    expected_addr_sig = _extract_conf_address_signature(conf)
+    if expected_addr_sig is not None and _address_signature(plans) != expected_addr_sig:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CONFIRMATION_INVALID",
+                "message": "A delivery address changed since preview — please preview again.",
+            },
+        )
     if total_paise != conf.total_paise:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1592,7 +1786,10 @@ def checkout_group(
             )
             db.flush()
 
-        addr_summary = f"{plan.dest_summary} (Group {mode_label}: {group.title})"[:255]
+        if delivery_mode == "JOINT" and not is_host_plan:
+            addr_summary = f"Host's delivery address (Group {mode_label}: {group.title})"[:255]
+        else:
+            addr_summary = f"{plan.dest_summary} (Group {mode_label}: {group.title})"[:255]
         order = Order(
             id=_new_id("ord"),
             user_id=plan.member.user_id,
@@ -1672,20 +1869,43 @@ def checkout_group(
 
 
 def cancel_group(db: Session, host: User, group_id: str) -> GroupOrderView:
-    group = _load_group_for_member(db, host, group_id)
+    group = _load_group_for_member(db, host, group_id, for_update=True)
     if group.host_user_id != host.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "HOST_ONLY", "message": "Only the host can cancel this group."},
         )
-    if group.status == "CHECKED_OUT":
+    now = _utcnow()
+    res = cast(
+        CursorResult[Any],
+        db.execute(
+            update(GroupOrder)
+            .where(
+                GroupOrder.id == group.id,
+                GroupOrder.host_user_id == host.id,
+                GroupOrder.status == "OPEN",
+            )
+            .values(status="CANCELLED", version=GroupOrder.version + 1, updated_at=now)
+        ),
+    )
+    if res.rowcount != 1:
+        db.rollback()
+        fresh = db.get(GroupOrder, group.id)
+        if fresh is not None and fresh.status == "CHECKED_OUT":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "ALREADY_CHECKED_OUT",
+                    "message": "Group order was already placed.",
+                },
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "ALREADY_CHECKED_OUT", "message": "Group order was already placed."},
+            detail={
+                "code": "GROUP_NOT_OPEN",
+                "message": "Group order is no longer open and cannot be cancelled.",
+            },
         )
-    group.status = "CANCELLED"
-    group.version += 1
-    group.updated_at = _utcnow()
     db.commit()
     loaded = _load_group_for_member(db, host, group.id)
     return _serialize_group(loaded, host, db=db)

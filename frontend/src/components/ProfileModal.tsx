@@ -141,17 +141,14 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
       onClose();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setError("Your profile changed in another tab. Refreshing latest preferences…");
         try {
           const fresh = await api.getProfile(token);
           await onSaved(fresh);
-          setDisplayName(fresh.display_name);
-          setDiet(fresh.diet);
-          setAllergens(fresh.allergens);
-          setCity(fresh.city);
-          setBudget(fresh.budget !== null ? String(fresh.budget) : "");
+          setError(
+            "Your profile changed in another tab and was synced to the latest version. Review and save again.",
+          );
         } catch {
-          // keep conflict message
+          setError("Your profile changed in another tab. Please reopen and try again.");
         }
       } else {
         setError(err instanceof ApiError ? err.message : "Could not save profile.");
@@ -272,7 +269,9 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
                 className="select"
                 style={{ flex: 1, minWidth: 0 }}
                 value={selectedAddressId}
-                disabled={busy || addrBusy || addresses.length === 0}
+                disabled={
+                  busy || addrBusy || addresses.length === 0 || city !== profile.city
+                }
                 onChange={(e) => void handleSelectAddress(e.target.value)}
                 aria-label="Delivery address"
               >
@@ -295,8 +294,8 @@ export function ProfileModal({ token, profile, onClose, onSaved }: ProfileModalP
                 type="button"
                 className="btn btn-sm"
                 aria-label="Add new delivery address"
-                title="Add new address"
-                disabled={busy || addrBusy}
+                title={city !== profile.city ? "Save city change first" : "Add new address"}
+                disabled={busy || addrBusy || city !== profile.city}
                 onClick={() => setShowAddAddress((v) => !v)}
               >
                 <IconPlus size={15} />

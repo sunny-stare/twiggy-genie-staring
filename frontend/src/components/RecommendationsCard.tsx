@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { ApiError } from "../lib/api";
 import type { RecommendationsResponse, TimeBucket } from "../types/api";
 import { formatINR } from "../lib/events";
 import { DaypartPoster } from "./DaypartPoster";
@@ -24,6 +26,21 @@ export function RecommendationsCard({
   onAskGenie,
   onAddDish,
 }: RecommendationsCardProps) {
+  const [addingId, setAddingId] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+
+  async function safeAdd(dishId: string) {
+    setAddingId(dishId);
+    setAddError(null);
+    try {
+      await onAddDish(dishId);
+    } catch (err) {
+      setAddError(err instanceof ApiError ? err.message : "Could not add dish to cart.");
+    } finally {
+      setAddingId(null);
+    }
+  }
+
   if (!data) return null;
   const showUsuals = !memoryHidden && data.usual_orders.length > 0;
 
@@ -63,6 +80,12 @@ export function RecommendationsCard({
             </p>
           )}
 
+          {addError && (
+            <div className="banner banner-warn" role="alert">
+              <span>{addError}</span>
+            </div>
+          )}
+
           {showUsuals && (
             <div className="recs-grid">
               {data.usual_orders.map((u) => (
@@ -79,9 +102,10 @@ export function RecommendationsCard({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() => void onAddDish(u.dish_id)}
+                      disabled={addingId === u.dish_id}
+                      onClick={() => void safeAdd(u.dish_id)}
                     >
-                      Add usual
+                      {addingId === u.dish_id ? "Adding…" : "Add usual"}
                     </button>
                     <button
                       type="button"

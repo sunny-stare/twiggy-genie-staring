@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 
 import jwt
 from fastapi import HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -99,20 +100,19 @@ def _upsert_default_address(
     )
 
 
+def _lock_profile(db: Session, user_id: str) -> UserProfile | None:
+    stmt = select(UserProfile).where(UserProfile.user_id == user_id)
+    if db.get_bind().dialect.name != "sqlite":
+        stmt = stmt.with_for_update()
+    return db.scalar(stmt)
+
+
 def _get_default_address(db: Session, user_id: str, city: str) -> UserAddress | None:
-    addr = db.scalar(
-        select(UserAddress).where(
-            UserAddress.user_id == user_id,
-            UserAddress.is_default.is_(True),
-            UserAddress.city == city,
-        )
-    )
-    if addr is not None:
-        return addr
     return db.scalar(
         select(UserAddress).where(
             UserAddress.user_id == user_id,
             UserAddress.is_default.is_(True),
+            func.lower(UserAddress.city) == city.strip().lower(),
         )
     )
 
@@ -130,7 +130,7 @@ def list_addresses(
     profile = db.get(UserProfile, user.id)
     stmt = select(UserAddress).where(UserAddress.user_id == user.id)
     if city_only and profile is not None:
-        stmt = stmt.where(UserAddress.city == profile.city)
+        stmt = stmt.where(func.lower(UserAddress.city) == profile.city.strip().lower())
     rows = list(db.scalars(stmt.order_by(UserAddress.is_default.desc(), UserAddress.label)).all())
     return [
         SavedAddressResponse(
@@ -153,7 +153,7 @@ def _bump_profile_version(db: Session, user_id: str) -> None:
 def add_address(
     db: Session, user: User, req: CreateAddressRequest
 ) -> SavedAddressResponse:
-    profile = db.get(UserProfile, user.id)
+    profile = _lock_profile(db, user.id)
     if profile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -169,12 +169,15 @@ def add_address(
     city = profile.city.strip()
     existing_same_city = list(
         db.scalars(
-            select(UserAddress).where(UserAddress.user_id == user.id, UserAddress.city == city)
+            select(UserAddress).where(
+                UserAddress.user_id == user.id,
+                func.lower(UserAddress.city) == city.lower(),
+            )
         ).all()
     )
     make_default = req.set_default or not any(a.is_default for a in existing_same_city)
     if make_default:
-        for a in db.scalars(select(UserAddress).where(UserAddress.user_id == user.id)).all():
+        for a in existing_same_city:
             a.is_default = False
     lat, lng = CITY_COORDS.get(city.lower(), (12.9716, 77.5946))
     addr = UserAddress(
@@ -202,7 +205,7 @@ def add_address(
 
 
 def select_default_address(db: Session, user: User, address_id: str) -> SavedAddressResponse:
-    profile = db.get(UserProfile, user.id)
+    profile = _lock_profile(db, user.id)
     if profile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -225,7 +228,12 @@ def select_default_address(db: Session, user: User, address_id: str) -> SavedAdd
                 ),
             },
         )
-    for row in db.scalars(select(UserAddress).where(UserAddress.user_id == user.id)).all():
+    for row in db.scalars(
+        select(UserAddress).where(
+            UserAddress.user_id == user.id,
+            func.lower(UserAddress.city) == profile.city.strip().lower(),
+        )
+    ).all():
         row.is_default = row.id == target.id
     _bump_profile_version(db, user.id)
     db.commit()
@@ -240,7 +248,7 @@ def select_default_address(db: Session, user: User, address_id: str) -> SavedAdd
 
 
 def delete_address(db: Session, user: User, address_id: str) -> list[SavedAddressResponse]:
-    profile = db.get(UserProfile, user.id)
+    profile = _lock_profile(db, user.id)
     target = db.get(UserAddress, address_id.strip())
     if target is None or target.user_id != user.id:
         raise HTTPException(
@@ -252,10 +260,11 @@ def delete_address(db: Session, user: User, address_id: str) -> list[SavedAddres
     db.delete(target)
     db.flush()
     if was_default:
+        target_city = (profile.city if profile is not None else city).strip().lower()
         replacement = db.scalar(
             select(UserAddress).where(
                 UserAddress.user_id == user.id,
-                UserAddress.city == (profile.city if profile is not None else city),
+                func.lower(UserAddress.city) == target_city,
             )
         )
         if replacement is not None:
@@ -294,8 +303,17 @@ def signup_user(db: Session, req: SignupRequest) -> tuple[User, str]:
         db.add(UserAllergen(user_id=user.id, allergen=allergen))
     if req.delivery_address and req.delivery_address.strip():
         _upsert_default_address(db, user.id, req.city.strip(), req.delivery_address)
-    db.flush()
-    token = _issue_session(db, user, scope="browser", minutes=settings.access_token_expire_minutes)
+    try:
+        db.flush()
+        token = _issue_session(
+            db, user, scope="browser", minutes=settings.access_token_expire_minutes
+        )
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "EMAIL_EXISTS", "message": "Email already registered"},
+        ) from exc
     return user, token
 
 
@@ -427,7 +445,7 @@ def get_profile(db: Session, user: User) -> ProfileResponse:
 
 
 def update_profile(db: Session, user: User, req: ProfileUpdateRequest) -> ProfileResponse:
-    profile = db.get(UserProfile, user.id)
+    profile = _lock_profile(db, user.id)
     if profile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../lib/api";
 import { CITY_OPTIONS, formatINR } from "../lib/events";
 import {
@@ -86,6 +86,9 @@ export function DiscoveryPanel({
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
   const [favoritesVersion, setFavoritesVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const searchSeqRef = useRef(0);
+  const menuSeqRef = useRef(0);
+  const lastProfileVersionRef = useRef(profile.version);
 
   const handleFavoritesLoaded = useCallback((ids: Set<string>) => {
     setFavoriteIds(ids);
@@ -122,6 +125,7 @@ export function DiscoveryPanel({
     (spicy ? 1 : 0);
 
   const runSearch = useCallback(async () => {
+    const seq = ++searchSeqRef.current;
     setBusy(true);
     setError(null);
     try {
@@ -133,30 +137,51 @@ export function DiscoveryPanel({
         spicy: spicy || undefined,
         limit: 20,
       });
+      if (seq !== searchSeqRef.current) return;
       setResults(res);
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : "Could not load restaurants.");
     } finally {
-      setBusy(false);
+      if (seq === searchSeqRef.current) {
+        setBusy(false);
+      }
     }
-  }, [token, city, query, maxPrice, maxEta, spicy]);
+  }, [token, city, query, maxPrice, maxEta, spicy, profile.version]);
 
   useEffect(() => {
-    void runSearch();
+    const timer = window.setTimeout(() => {
+      void runSearch();
+    }, 200);
+    return () => window.clearTimeout(timer);
   }, [runSearch]);
 
   async function openMenu(restaurantId: string) {
+    const seq = ++menuSeqRef.current;
     setMenuLoading(true);
     setError(null);
     try {
       const menu = await api.getMenu(token, restaurantId);
+      if (seq !== menuSeqRef.current) return;
       setSelectedMenu(menu);
     } catch (err) {
+      if (seq !== menuSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : "Could not load menu.");
     } finally {
-      setMenuLoading(false);
+      if (seq === menuSeqRef.current) {
+        setMenuLoading(false);
+      }
     }
   }
+
+  useEffect(() => {
+    if (lastProfileVersionRef.current !== profile.version) {
+      lastProfileVersionRef.current = profile.version;
+      if (selectedMenu) {
+        void openMenu(selectedMenu.restaurant.id);
+      }
+    }
+  }, [profile.version]);
 
   async function handleAdd(
     dishId: string,
@@ -174,7 +199,9 @@ export function DiscoveryPanel({
       if (
         conflictRestaurant &&
         err instanceof ApiError &&
-        (err.code === "DIFFERENT_RESTAURANT" || err.status === 409)
+        err.status === 409 &&
+        (err.code === "DIFFERENT_RESTAURANT" ||
+          Boolean(err.detail && "restaurant_conflict" in err.detail))
       ) {
         setPendingReplace({ dishId, dishName, restaurantName });
       } else {
@@ -571,6 +598,7 @@ export function DiscoveryPanel({
                           <button
                             type="button"
                             className="btn btn-sm"
+                            disabled={addingId === alt.dish_id}
                             onClick={() =>
                               void handleAdd(
                                 alt.dish_id,
@@ -580,7 +608,7 @@ export function DiscoveryPanel({
                               )
                             }
                           >
-                            Add to cart
+                            {addingId === alt.dish_id ? "Adding…" : "Add to cart"}
                           </button>
                           <button
                             type="button"

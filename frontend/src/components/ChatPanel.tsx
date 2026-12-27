@@ -492,6 +492,7 @@ export function ChatPanel({
     try {
       cancelSpeech();
       const loaded = await api.getAgentSession(token, targetId);
+      hasHydratedMessagesRef.current = false;
       setLastTurnToolRuns(null);
       setStreamingReply("");
       setLiveToolActivity([]);
@@ -572,6 +573,12 @@ export function ChatPanel({
         setError(
           "This confirmation is stale because your cart or profile changed. Request a fresh quote.",
         );
+        try {
+          const refreshed = await api.getAgentSession(token, session.session_id);
+          onSessionChange(refreshed);
+        } catch {
+          // keep stale message
+        }
       } else {
         setError(err instanceof ApiError ? err.message : "Could not approve order.");
       }

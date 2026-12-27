@@ -86,7 +86,10 @@ class GroupOrderMember(Base):
 
 class GroupOrderItem(Base):
     __tablename__ = "group_order_items"
-    __table_args__ = (CheckConstraint("quantity >= 1", name="ck_group_item_qty_positive"),)
+    __table_args__ = (
+        CheckConstraint("quantity >= 1", name="ck_group_item_qty_positive"),
+        UniqueConstraint("member_id", "dish_id", name="uq_group_item_member_dish"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     group_id: Mapped[str] = mapped_column(

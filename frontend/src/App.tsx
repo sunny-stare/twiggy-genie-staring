@@ -59,6 +59,8 @@ export default function App() {
     }
   });
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
+  const profileRef = useRef<ProfileResponse | null>(null);
+  profileRef.current = profile;
   const [cart, setCart] = useState<CartResponse | null>(null);
   const [lastCartUpdate, setLastCartUpdate] = useState<string | null>(null);
   const cartRef = useRef<CartResponse | null>(null);
@@ -94,6 +96,7 @@ export default function App() {
   });
   const [recentOrderIds, setRecentOrderIds] = useState<string[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [groupShareTokens, setGroupShareTokens] = useState<Record<string, string>>({});
   const [agentSession, setAgentSession] = useState<AgentSessionResponse | null>(null);
   const [preview, setPreview] = useState<PreviewOrderResponse | null>(null);
   const [tab, setTab] = useState<Tab>("chat");
@@ -131,9 +134,12 @@ export default function App() {
 
   const clearSession = useCallback(() => {
     try {
+      const uid = profileRef.current?.user_id;
       localStorage.removeItem(TOKEN_STORAGE_KEY);
       localStorage.removeItem(SESSION_STORAGE_KEY);
       localStorage.removeItem(MEMORY_HIDDEN_KEY);
+      sessionStorage.removeItem(GROUP_INVITE_KEY);
+      if (uid) sessionStorage.removeItem(`twiggy_group_shares_${uid}`);
     } catch {
       // ignore storage failure
     }
@@ -144,14 +150,20 @@ export default function App() {
     setLastCartUpdate(null);
     setOrders([]);
     setRecommendations(null);
+    setSelectedDaypart(undefined);
+    setPendingGroupInvite(null);
+    setGroupShareTokens({});
     setMemoryHidden(false);
     setRecentOrderIds([]);
     setSelectedOrderId(null);
     setAgentSession(null);
     setPreview(null);
+    setTab("chat");
+    setShowProfile(false);
     setShowCartSheet(false);
     setShowGenieDrawer(false);
     setPrefillPrompt(null);
+    setGlobalError(null);
   }, []);
 
   const applyCartUpdate = useCallback((next: CartResponse, trackChange = true) => {
@@ -180,6 +192,14 @@ export default function App() {
           api.getRecommendations(activeToken).catch(() => null),
         ]);
         setProfile(prof);
+        try {
+          const rawShares = sessionStorage.getItem(`twiggy_group_shares_${prof.user_id}`);
+          if (rawShares) {
+            setGroupShareTokens(JSON.parse(rawShares) as Record<string, string>);
+          }
+        } catch {
+          // ignore storage failure
+        }
         applyCartUpdate(cartData, false);
         setOrders(orderList);
         setRecommendations(recs);
@@ -383,12 +403,12 @@ export default function App() {
       const updated = await api.addCartItem(token, {
         dish_id: dishId,
         quantity: 1,
-        expected_version: cart?.version,
+        expected_version: cartRef.current?.version,
         replace_restaurant: replaceRestaurant,
       });
       applyCartUpdate(updated, true);
     },
-    [token, cart?.version, applyCartUpdate],
+    [token, applyCartUpdate],
   );
 
   const handleReorderDish = useCallback(
@@ -397,12 +417,31 @@ export default function App() {
       const updated = await api.addCartItem(token, {
         dish_id: dishId,
         quantity,
-        expected_version: cart?.version,
+        expected_version: cartRef.current?.version,
       });
       applyCartUpdate(updated, true);
-      setTab("menu");
     },
-    [token, cart?.version, applyCartUpdate],
+    [token, applyCartUpdate],
+  );
+
+  const handleSaveGroupShareToken = useCallback(
+    (groupId: string, rawToken: string) => {
+      setGroupShareTokens((prev) => {
+        const next = { ...prev, [groupId]: rawToken };
+        if (profile?.user_id) {
+          try {
+            sessionStorage.setItem(
+              `twiggy_group_shares_${profile.user_id}`,
+              JSON.stringify(next),
+            );
+          } catch {
+            // ignore storage failure
+          }
+        }
+        return next;
+      });
+    },
+    [profile?.user_id],
   );
 
   const handleOpenPreview = useCallback(async () => {
@@ -480,7 +519,7 @@ export default function App() {
   }, [cart]);
 
   const chatCreatedShareTokens = useMemo(() => {
-    const map: Record<string, string> = {};
+    const map: Record<string, string> = { ...groupShareTokens };
     for (const run of agentSession?.tool_runs ?? []) {
       if (run.tool_name !== "manage_group_order" || run.status !== "ok" || !run.result) continue;
       if (run.result.action !== "create") continue;
@@ -495,7 +534,7 @@ export default function App() {
       }
     }
     return map;
-  }, [agentSession?.tool_runs]);
+  }, [agentSession?.tool_runs, groupShareTokens]);
 
   if (!token) {
     return (
@@ -512,11 +551,29 @@ export default function App() {
     return (
       <div className="auth-page">
         <div className="loading-card" role="status" aria-live="polite">
-          <BrandMark size={44} className="brand-mark-pulse" />
-          <h2 style={{ margin: 0, fontSize: "1.18rem" }}>Loading Twiggy Genie…</h2>
+          <BrandMark size={44} className={hydrating ? "brand-mark-pulse" : ""} />
+          <h2 style={{ margin: 0, fontSize: "1.18rem" }}>
+            {hydrating ? "Loading Twiggy Genie…" : "Could not load your account"}
+          </h2>
           <p className="muted" style={{ margin: 0 }}>
-            Syncing your dietary profile, cart, and order history.
+            {hydrating
+              ? "Syncing your dietary profile, cart, and order history."
+              : globalError ?? "Please check your connection and try again."}
           </p>
+          {!hydrating && (
+            <div className="row" style={{ gap: "0.5rem", justifyContent: "center" }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => token && void hydrateAll(token)}
+              >
+                Retry
+              </button>
+              <button type="button" className="btn btn-sm" onClick={clearSession}>
+                Sign out
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -718,8 +775,10 @@ export default function App() {
               profile={profile}
               pendingInviteToken={pendingGroupInvite}
               extraShareTokens={chatCreatedShareTokens}
+              onShareTokenCreated={handleSaveGroupShareToken}
               onInviteConsumed={handleGroupInviteConsumed}
               onOrderPlaced={(order) => handleOrderPlaced(order, true)}
+              onRefreshOrders={refreshOrders}
               onGoToOrders={() => setTab("orders")}
             />
           )}
@@ -736,8 +795,10 @@ export default function App() {
               onGoToGenie={() => setTab("chat")}
               onGoToMenu={() => setTab("menu")}
               onFindFaster={(prompt) => {
+                setPrefillPrompt({ id: Date.now(), text: prompt });
+                setShowCartSheet(false);
+                setShowGenieDrawer(false);
                 setTab("chat");
-                handleAskGenie(prompt);
               }}
               streamState={orderStreamState}
             />

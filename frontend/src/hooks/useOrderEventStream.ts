@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, streamOrderEvents } from "../lib/api";
+import { api, ApiError, streamOrderEvents } from "../lib/api";
 import {
   mergeOrderEvents,
   reconcileOrderSnapshot,
@@ -140,12 +140,16 @@ export function useOrderEventStream({
           window.clearTimeout(safetyAbortTimer);
           safetyAbortTimer = undefined;
         }
-      } catch {
+      } catch (err) {
         if (safetyAbortTimer !== undefined) {
           window.clearTimeout(safetyAbortTimer);
           safetyAbortTimer = undefined;
         }
         if (!active || controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          setStreamState("idle");
+          return;
+        }
         setStreamState("reconnecting");
         try {
           const fresh = await api.getOrder(token, current.id);
@@ -154,7 +158,11 @@ export function useOrderEventStream({
             orderRef.current = merged;
             onOrderUpdatedRef.current(merged);
           }
-        } catch {
+        } catch (fetchErr) {
+          if (fetchErr instanceof ApiError && fetchErr.status === 401) {
+            setStreamState("idle");
+            return;
+          }
           // retry loop below
         }
         if (

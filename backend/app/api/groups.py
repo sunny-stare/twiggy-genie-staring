@@ -66,6 +66,18 @@ def add_item(
     return grp_svc.add_group_item(db, user, group_id, body)
 
 
+@router.patch("/{group_id}/items/{item_id}", response_model=grp_svc.GroupOrderView)
+def update_item(
+    group_id: str,
+    item_id: str,
+    body: grp_svc.UpdateGroupItemRequest,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> grp_svc.GroupOrderView:
+    user, _ = us
+    return grp_svc.update_group_item_by_id(db, user, group_id, item_id, body.quantity)
+
+
 @router.delete("/{group_id}/items/{item_id}", response_model=grp_svc.GroupOrderView)
 def remove_item(
     group_id: str,

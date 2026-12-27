@@ -2549,7 +2549,7 @@ describe("Batch C: Safety Shield & OrdersPanel ETA/Receipt/Find-Faster", () => {
       expect(writeText.mock.calls[0][0]).toContain("Twiggy Genie Receipt — ord_live_1");
 
       await user.click(screen.getByRole("button", { name: /Cancel & find faster/i }));
-      const cancelButtons = screen.getAllByRole("button", { name: "Cancel order" });
+      const cancelButtons = screen.getAllByRole("button", { name: "Cancel & find faster" });
       await user.click(cancelButtons[cancelButtons.length - 1]);
       await waitFor(() => expect(cancelSpy).toHaveBeenCalledTimes(1));
       expect(findFasterSpy).toHaveBeenCalledWith(

@@ -29,7 +29,7 @@ _YES_PATTERNS = re.compile(
 
 _APPROVAL_ACTION = (
     r"(?:confirm|approve|place)(?: (?:it|(?:(?:the|this|my) )?order))?"
-    r"|confirmed|approved|proceed|go ahead|(?:confirm |order |place )?kar do"
+    r"|confirmed|approved|proceed|go ahead|(?:confirm|order|place) kar do"
 )
 _EXPLICIT_APPROVAL_RE = re.compile(
     r"(?:(?:yes|yeah|yep|yup|haan|ha)(?:[\s,]+(?:please )?(?:" + _APPROVAL_ACTION + r"))?"

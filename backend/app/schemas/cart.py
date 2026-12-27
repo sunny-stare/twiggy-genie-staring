@@ -60,8 +60,8 @@ class AddCartItemRequest(BaseModel):
     replace_restaurant: bool = False
     extra_diet: DietType | None = None
     extra_allergens: list[str] = Field(default_factory=list)
-    max_budget: int | None = Field(default=None, ge=0)
-    max_budget_lt: int | None = Field(default=None, ge=0)
+    max_budget: int | None = Field(default=None, ge=0, le=10_000_000)
+    max_budget_lt: int | None = Field(default=None, ge=0, le=10_000_000)
 
     @model_validator(mode="after")
     def _validate_mode(self) -> AddCartItemRequest:
@@ -88,7 +88,7 @@ class SwapCartItemRequest(BaseModel):
 class UpdateCartConstraintsRequest(BaseModel):
     diet: DietType | None = None
     allergens: list[str] | None = None
-    budget: int | None = Field(default=None, ge=0)
+    budget: int | None = Field(default=None, ge=0, le=10_000_000)
     budget_strict: bool | None = None
     approve_budget_increase: bool = False
     expected_version: int | None = Field(default=None, ge=1)

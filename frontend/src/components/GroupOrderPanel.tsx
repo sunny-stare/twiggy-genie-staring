@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
 import { formatINR } from "../lib/events";
 import type {
@@ -16,8 +16,10 @@ interface GroupOrderPanelProps {
   profile: ProfileResponse;
   pendingInviteToken?: string | null;
   extraShareTokens?: Record<string, string>;
+  onShareTokenCreated?: (groupId: string, rawToken: string) => void;
   onInviteConsumed?: () => void;
   onOrderPlaced: (order: OrderResponse) => Promise<void>;
+  onRefreshOrders?: () => Promise<void>;
   onGoToOrders?: () => void;
 }
 
@@ -39,8 +41,10 @@ export function GroupOrderPanel({
   profile,
   pendingInviteToken,
   extraShareTokens,
+  onShareTokenCreated,
   onInviteConsumed,
   onOrderPlaced,
+  onRefreshOrders,
   onGoToOrders,
 }: GroupOrderPanelProps) {
   const [groups, setGroups] = useState<GroupOrderView[]>([]);
@@ -56,18 +60,23 @@ export function GroupOrderPanel({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const mutationSeqRef = useRef(0);
 
   const selected = groups.find((g) => g.id === selectedId) ?? groups[0] ?? null;
 
   const refreshGroups = useCallback(async () => {
+    const seq = ++mutationSeqRef.current;
     try {
       const list = await api.listGroups(token);
+      if (seq !== mutationSeqRef.current) return;
       setGroups(list);
       if (list.length > 0) {
         setSelectedId((prev) => prev ?? list[0].id);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load group orders.");
+      if (seq === mutationSeqRef.current) {
+        setError(err instanceof ApiError ? err.message : "Could not load group orders.");
+      }
     }
   }, [token]);
 
@@ -75,21 +84,51 @@ export function GroupOrderPanel({
     void refreshGroups();
   }, [refreshGroups]);
 
+  // Clear stale checkout preview whenever selected group version/status changes.
+  useEffect(() => {
+    if (!preview || !selected) return;
+    if (
+      selected.id !== preview.group_id ||
+      selected.status !== "OPEN" ||
+      selected.version !== preview.version
+    ) {
+      setPreview(null);
+      setHvConfirmed(false);
+    }
+  }, [selected?.id, selected?.status, selected?.version, preview]);
+
   // Lightweight 4s poll while viewing an OPEN group order so confirmations update live.
   useEffect(() => {
     if (!selected || selected.status !== "OPEN") return;
+    let cancelled = false;
+    const targetId = selected.id;
+    const wasOpen = selected.status === "OPEN";
     const id = window.setInterval(() => {
+      const seqAtStart = mutationSeqRef.current;
       void api
-        .getGroup(token, selected.id)
+        .getGroup(token, targetId)
         .then((fresh) => {
-          setGroups((prev) => prev.map((g) => (g.id === fresh.id ? fresh : g)));
+          if (cancelled || seqAtStart !== mutationSeqRef.current) return;
+          setGroups((prev) =>
+            prev.map((g) => {
+              if (g.id !== fresh.id) return g;
+              if (fresh.is_host && g.is_host && fresh.version < g.version) return g;
+              return fresh;
+            }),
+          );
+          if (wasOpen && fresh.status === "CHECKED_OUT") {
+            void onRefreshOrders?.();
+          }
         })
         .catch(() => {
           // ignore transient poll error
         });
     }, 4_000);
-    return () => window.clearInterval(id);
-  }, [token, selected?.id, selected?.status]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [token, selected?.id, selected?.status, onRefreshOrders]);
 
   const handleJoinToken = useCallback(
     async (raw: string) => {
@@ -143,6 +182,7 @@ export function GroupOrderPanel({
       setPreview(null);
       if (created.invite_token) {
         setShareTokens((prev) => ({ ...prev, [created.id]: created.invite_token! }));
+        onShareTokenCreated?.(created.id, created.invite_token);
       }
       setInfo("Group created! Share the invite link, add your items, and confirm your order.");
     } catch (err) {
@@ -231,8 +271,26 @@ export function GroupOrderPanel({
     }
   }
 
+  async function handleUpdateItemQty(itemId: string, nextQty: number) {
+    if (!selected) return;
+    mutationSeqRef.current += 1;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api.updateGroupItem(token, selected.id, itemId, nextQty);
+      setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      setPreview(null);
+      setHvConfirmed(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update item quantity.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleRemoveItem(itemId: string) {
     if (!selected) return;
+    mutationSeqRef.current += 1;
     setBusy(true);
     setError(null);
     try {
@@ -481,7 +539,12 @@ export function GroupOrderPanel({
               onClick={() => {
                 setSelectedId(g.id);
                 setPreview(null);
+                setHvConfirmed(false);
                 setSearchResults([]);
+                setDishQuery("");
+                setError(null);
+                setInfo(null);
+                setCopied(false);
               }}
             >
               {g.title} ({g.status})
@@ -503,7 +566,7 @@ export function GroupOrderPanel({
                     ? ` · Your restaurant: ${selected.restaurant_name}`
                     : " · Pick your first item to lock your restaurant"
                   : ""}
-                {" · "}v{selected.version}
+                {selected.is_host ? ` · v${selected.version}` : ""}
               </span>
             </div>
             <div className="row" style={{ gap: "0.4rem" }}>
@@ -645,6 +708,15 @@ export function GroupOrderPanel({
                         </div>
                         <div className="row" style={{ gap: "0.4rem" }}>
                           <span className="tabular">{formatINR(it.line_total)}</span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            aria-label={`Remove one ${it.dish_name}`}
+                            onClick={() => void handleUpdateItemQty(it.id, it.quantity - 1)}
+                            disabled={busy}
+                          >
+                            -1
+                          </button>
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"

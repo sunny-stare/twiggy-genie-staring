@@ -44,7 +44,8 @@ export function extractGroundedDishes(
     out.push(item);
   }
 
-  for (const run of toolRuns) {
+  for (let i = toolRuns.length - 1; i >= 0; i -= 1) {
+    const run = toolRuns[i];
     if (run.status !== "ok" || !run.result || typeof run.result !== "object") continue;
     const res = run.result;
 

@@ -20,11 +20,13 @@ _CLAUSE_SPLIT_RE = re.compile(
 )
 
 _GROUP_CANCEL_RE = re.compile(
-    r"\b(?:delete|cancel|remove|close|drop)\b.*\bgroup\b|\bgroup\b.*\b(?:delete|cancel|remove)\b",
+    r"\b(?:delete|cancel|close|drop)\s+(?:the\s+|my\s+|this\s+|that\s+|open\s+)?group\b"
+    r"|\bgroup(?:\s+order)?\s+(?:delete|cancel|close)\b",
     re.IGNORECASE,
 )
 _GROUP_CREATE_RE = re.compile(
-    r"\b(?:make|create|start|open|new|initiate)\b.*\bgroup\b",
+    r"\b(?:make|create|start|open|initiate)\s+(?:a\s+|an\s+)?(?:new\s+)?group\b"
+    r"|\bnew\s+group\s+(?:order|link)\b",
     re.IGNORECASE,
 )
 _GROUP_ADD_RE = re.compile(
@@ -47,7 +49,9 @@ _ORDER_RE = re.compile(
     re.IGNORECASE,
 )
 _QTY_RE = re.compile(
-    r"\b(\d+|one|two|three|four|five)\s*(?:servings?|plates?|x|×|of\b)?",
+    r"\b(\d+|one|two|three|four|five)\s+(?:servings?|plates?|pieces?|bowls?|items?|x|×)\b"
+    r"|\b(\d+|one|two|three|four|five)\s*x\b"
+    r"|\b(?:for|qty|quantity)\s+(\d+|one|two|three|four|five)\b",
     re.IGNORECASE,
 )
 _WORD_NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
@@ -108,7 +112,7 @@ class TurnPlan:
 
 def _extract_qty(text: str) -> int | None:
     for m in _QTY_RE.finditer(text):
-        raw = m.group(1).lower()
+        raw = next((g for g in m.groups() if g), "").lower()
         val = int(raw) if raw.isdecimal() else _WORD_NUM.get(raw)
         if val is not None and 1 <= val <= 20:
             return val

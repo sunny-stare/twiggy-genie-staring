@@ -318,6 +318,21 @@ export const api = {
       body: JSON.stringify({ dish_id: dishId, quantity }),
     });
   },
+  updateGroupItem(
+    token: string,
+    groupId: string,
+    itemId: string,
+    quantity: number,
+  ): Promise<GroupOrderView> {
+    return request<GroupOrderView>(
+      `/api/groups/${encodeURIComponent(groupId)}/items/${encodeURIComponent(itemId)}`,
+      token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ quantity }),
+      },
+    );
+  },
   removeGroupItem(
     token: string,
     groupId: string,

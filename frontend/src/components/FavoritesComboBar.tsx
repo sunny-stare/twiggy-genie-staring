@@ -3,6 +3,7 @@ import { api, ApiError } from "../lib/api";
 import { formatINR } from "../lib/events";
 import { formatEtaLabel, humanizeAllergen } from "../lib/format";
 import type { FavoriteDishView, MealComboView, ProfileResponse } from "../types/api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { IconHeart, IconPlus, IconSparkles, IconTrash } from "./Icons";
 
 interface FavoritesComboBarProps {
@@ -29,6 +30,7 @@ export function FavoritesComboBar({
   const [comboLoading, setComboLoading] = useState(false);
   const [spicyOnly, setSpicyOnly] = useState(false);
   const [addingKey, setAddingKey] = useState<string | null>(null);
+  const [confirmReplaceCombo, setConfirmReplaceCombo] = useState<MealComboView | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadFavorites = useCallback(async () => {
@@ -76,15 +78,38 @@ export function FavoritesComboBar({
     }
   }
 
-  async function handleAddCombo(combo: MealComboView) {
+  async function handleAddCombo(combo: MealComboView, replaceFirst = false) {
     setAddingKey(combo.restaurant_id);
     setError(null);
     try {
       for (let i = 0; i < combo.items.length; i += 1) {
-        await onAddDish(combo.items[i].dish_id, i === 0);
+        await onAddDish(combo.items[i].dish_id, replaceFirst && i === 0);
       }
+      setConfirmReplaceCombo(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not add combo to cart.");
+      if (
+        !replaceFirst &&
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.detail &&
+        "restaurant_conflict" in err.detail
+      ) {
+        setConfirmReplaceCombo(combo);
+      } else {
+        setError(err instanceof ApiError ? err.message : "Could not add combo to cart.");
+      }
+    } finally {
+      setAddingKey(null);
+    }
+  }
+
+  async function handleAddFavorite(dishId: string) {
+    setAddingKey(dishId);
+    setError(null);
+    try {
+      await onAddDish(dishId);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not add favorite to cart.");
     } finally {
       setAddingKey(null);
     }
@@ -160,10 +185,11 @@ export function FavoritesComboBar({
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      onClick={() => void onAddDish(fav.dish_id)}
+                      disabled={addingKey === fav.dish_id}
+                      onClick={() => void handleAddFavorite(fav.dish_id)}
                     >
                       <IconPlus size={12} />
-                      Add
+                      {addingKey === fav.dish_id ? "Adding…" : "Add"}
                     </button>
                   ) : (
                     <button
@@ -258,6 +284,18 @@ export function FavoritesComboBar({
             </div>
           )}
         </section>
+      )}
+      {confirmReplaceCombo && (
+        <ConfirmDialog
+          title="Replace your current cart?"
+          description={`Your cart has items from another restaurant. Replace it with the combo from ${confirmReplaceCombo.restaurant_name}?`}
+          confirmLabel="Replace & add combo"
+          cancelLabel="Keep cart"
+          danger
+          busy={addingKey === confirmReplaceCombo.restaurant_id}
+          onConfirm={() => void handleAddCombo(confirmReplaceCombo, true)}
+          onCancel={() => setConfirmReplaceCombo(null)}
+        />
       )}
     </div>
   );

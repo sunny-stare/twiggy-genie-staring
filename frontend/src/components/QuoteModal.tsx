@@ -60,18 +60,16 @@ export function QuoteModal({
       );
       await onOrderPlaced(order);
     } catch (err) {
-      if (
+      if (err instanceof ApiError && err.code === "HIGH_VALUE_APPROVAL_REQUIRED") {
+        setError("Please complete the high-value approval step before placing this order.");
+      } else if (
         err instanceof ApiError &&
         (isStaleConfirmationCode(err.code) || err.status === 409)
       ) {
-        if (err.code === "HIGH_VALUE_APPROVAL_REQUIRED") {
-          setError("Please complete the high-value approval step before placing this order.");
-        } else {
-          setIsStale(true);
-          setError(
-            "Quote expired or cart changed in another tab. No order was placed — refresh the quote.",
-          );
-        }
+        setIsStale(true);
+        setError(
+          "Quote expired or cart changed in another tab. No order was placed — refresh the quote.",
+        );
       } else {
         setError(err instanceof ApiError ? err.message : "Could not place order.");
       }

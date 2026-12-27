@@ -112,10 +112,12 @@ Directions & behavior:
   (invite links are shown once at creation; no dish is required before sharing). For
   personal cart use add_to_cart. When the user asks for BOTH (e.g., "place this in the
   cart and also save/update this in my ABC group order"), call BOTH add_to_cart and
-  manage_group_order in the same turn. Group orders must stay in the same city, follow
-  each member's own diet/allergens, and never be placed/approved in chat. Whenever
-  confirming or summarizing a group-order item change, explicitly show
-  `{quantity} × {dish_name}`.
+  manage_group_order in the same turn. Group rules: same city, each member orders from ONE
+  restaurant (different members may pick different restaurants at different ETAs), no budget
+  limit, Pay on Delivery only, and each member's own diet/allergens are enforced. Confirming,
+  choosing Joint/Solo delivery, and placing the group order happen ONLY in the Group tab
+  (never confirmed/placed/approved in chat). Whenever confirming or summarizing a
+  group-order item change, explicitly show `{quantity} × {dish_name}`.
 - To view, add, switch, or delete saved same-city delivery addresses, use manage_address
   (action=list|add|select|delete). Switching delivery address invalidates stale checkout
   previews — always change address BEFORE calling preview_order.
@@ -445,6 +447,16 @@ def _execute_group_order_tool(
             (time.monotonic() - started) * 1000.0,
         )
     dish_id = str(arguments.get("dish_id", "")).strip()
+    if action == "set_quantity" and "quantity" not in arguments:
+        return (
+            False,
+            {
+                "code": "VALIDATION_ERROR",
+                "message": "quantity is required for manage_group_order action 'set_quantity'.",
+            },
+            "VALIDATION_ERROR",
+            (time.monotonic() - started) * 1000.0,
+        )
     qty = int(arguments.get("quantity", 1))
     try:
         if action == "cancel":
@@ -1037,7 +1049,7 @@ class AgentController:
                 session.state = "CART_ACTIVE"
             session.referenced_ids_json = json.dumps(refs)
             reply = (
-                f"Cancelled pending preview {old_cid}. Your cart is unchanged; "
+                "Cancelled your pending preview. Your cart is unchanged; "
                 "let me know if you want to edit items or preview again."
             )
             events.append(

@@ -171,12 +171,17 @@ export function OrdersPanel({
         await onReorderDish(item.dish_id, item.quantity);
       }
       setInfo("Reorder items checked against your current dietary policy and added to cart.");
+      onGoToMenu();
     } catch (err) {
-      setError(
+      const msg =
         err instanceof ApiError
-          ? `Policy re-check blocked reorder: ${err.message}`
-          : "Could not reorder items.",
-      );
+          ? err.code === "STALE_CART_VERSION"
+            ? "Cart changed in another tab. Please retry reorder."
+            : err.code === "ALLERGEN_CONFLICT" || err.code === "INELIGIBLE_DIET"
+              ? `Policy re-check blocked reorder: ${err.message}`
+              : err.message
+          : "Could not reorder items.";
+      setError(msg);
     } finally {
       setReordering(false);
     }
@@ -222,7 +227,11 @@ export function OrdersPanel({
             type="button"
             className={`order-row ${selectedOrder?.id === o.id ? "selected" : ""}`}
             aria-current={selectedOrder?.id === o.id ? "true" : undefined}
-            onClick={() => onSelectOrder(o.id)}
+            onClick={() => {
+              setError(null);
+              setInfo(null);
+              onSelectOrder(o.id);
+            }}
           >
             <div className="between">
               <strong style={{ fontSize: "0.92rem" }}>{o.restaurant_name}</strong>
@@ -429,14 +438,21 @@ export function OrdersPanel({
 
       {showCancelConfirm && selectedOrder && (
         <ConfirmDialog
-          title="Cancel this order?"
-          description={`Cancel your order from ${selectedOrder.restaurant_name} (${formatINR(selectedOrder.total)})? This action cannot be undone.`}
-          confirmLabel="Cancel order"
+          title={cancelThenFindFaster ? "Cancel and find a faster option?" : "Cancel this order?"}
+          description={
+            cancelThenFindFaster
+              ? `Cancel your order from ${selectedOrder.restaurant_name} (${formatINR(selectedOrder.total)}) and ask Genie for a faster safe alternative?`
+              : `Cancel your order from ${selectedOrder.restaurant_name} (${formatINR(selectedOrder.total)})? This action cannot be undone.`
+          }
+          confirmLabel={cancelThenFindFaster ? "Cancel & find faster" : "Cancel order"}
           cancelLabel="Keep order"
           danger
           busy={cancelling}
           onConfirm={handleCancelConfirm}
-          onCancel={() => setShowCancelConfirm(false)}
+          onCancel={() => {
+            setShowCancelConfirm(false);
+            setCancelThenFindFaster(false);
+          }}
         />
       )}
     </div>

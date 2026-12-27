@@ -429,7 +429,8 @@ def test_group_solo_vs_joint_addresses_different_etas_and_unlimited_items(
     assert placed2.status_code == 201
     f_orders = client.get("/api/orders", headers=fh).json()
     joint_f_ord = next(o for o in f_orders if o["group_order_id"] == gid2)
-    assert "Host Tower 1" in joint_f_ord["address_summary"]
+    assert "Host's delivery address" in joint_f_ord["address_summary"]
+    assert "Host Tower 1" not in joint_f_ord["address_summary"]
     assert "Friend Villa 9" not in joint_f_ord["address_summary"]
 
 
@@ -604,10 +605,122 @@ def test_alembic_0006_and_0009_roundtrip(tmp_path: Path, monkeypatch) -> None:
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
     cfg.set_main_option("sqlalchemy.url", db_url)
     command.upgrade(cfg, "head")
+    command.downgrade(cfg, "0009_group_order_revision")
+    command.upgrade(cfg, "head")
     command.downgrade(cfg, "0008_user_address_line")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0005_agent_sessions")
     command.upgrade(cfg, "head")
+
+
+def test_group_patch_qty_overflow_mask_address_drift_and_regression_guards(
+    db_session: Session, client: TestClient
+) -> None:
+    from app.agent.consent import classify_user_consent
+    from app.agent.planner import analyze_turn_request
+
+    _seed_group_fixture(db_session)
+    host_tok = _mint(client, "veg", [], "Bengaluru", 5000)
+    friend_tok = _mint(client, "veg", [], "Bengaluru", 5000)
+    hh = {"Authorization": f"Bearer {host_tok}"}
+    fh = {"Authorization": f"Bearer {friend_tok}"}
+    friend_uid = client.get("/api/profile", headers=fh).json()["user_id"]
+
+    grp = client.post("/api/groups", headers=hh, json={"title": "Guards Test"}).json()
+    gid, invite = grp["id"], grp["invite_token"]
+    client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
+
+    # Non-host version masked to 1 even after host adds items
+    client.post(f"/api/groups/{gid}/items", headers=hh, json={"dish_id": "DG01", "quantity": 1})
+    fv = client.get(f"/api/groups/{gid}", headers=fh).json()
+    assert fv["version"] == 1
+
+    # Overflow quantity rejected cleanly with 422 (no 500!)
+    ovf = client.post(
+        f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG04", "quantity": 100_000_000}
+    )
+    assert ovf.status_code == 422
+
+    # PATCH item qty decrement and 0-removes
+    added = client.post(
+        f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG04", "quantity": 3}
+    ).json()
+    f_item_id = added["items"][0]["id"]
+    dec = client.patch(
+        f"/api/groups/{gid}/items/{f_item_id}", headers=fh, json={"quantity": 2}
+    ).json()
+    assert dec["items"][0]["quantity"] == 2
+    rem = client.patch(
+        f"/api/groups/{gid}/items/{f_item_id}", headers=fh, json={"quantity": 0}
+    ).json()
+    assert rem["items"] == []
+    assert rem["restaurant_id"] is None
+
+    # SOLO address change invalidates group preview
+    client.post(f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG04", "quantity": 1})
+    db_session.add(
+        UserAddress(
+            id="addr_f_old",
+            user_id=friend_uid,
+            label="Old Home",
+            address_line="Old Rd",
+            city="Bengaluru",
+            lat=12.97,
+            lng=77.59,
+            is_default=True,
+        )
+    )
+    db_session.commit()
+    client.post(f"/api/groups/{gid}/confirm", headers=hh)
+    client.post(f"/api/groups/{gid}/confirm", headers=fh)
+    prev = client.post(
+        f"/api/groups/{gid}/checkout-preview", headers=hh, json={"delivery_mode": "SOLO"}
+    ).json()
+    # Friend switches default address coordinates
+    old_addr = db_session.get(UserAddress, "addr_f_old")
+    assert old_addr is not None
+    old_addr.lat = 13.09
+    old_addr.lng = 77.70
+    db_session.commit()
+    bad_chk = client.post(
+        f"/api/groups/{gid}/checkout",
+        headers=hh,
+        json={
+            "confirmation_id": prev["confirmation_id"],
+            "expected_version": prev["version"],
+            "delivery_mode": "SOLO",
+        },
+    )
+    assert bad_chk.status_code == 409
+    assert bad_chk.json()["detail"]["code"] == "CONFIRMATION_INVALID"
+
+    # Re-preview & checkout succeeds, then cancel is rejected with ALREADY_CHECKED_OUT
+    prev2 = client.post(
+        f"/api/groups/{gid}/checkout-preview", headers=hh, json={"delivery_mode": "SOLO"}
+    ).json()
+    ok_chk = client.post(
+        f"/api/groups/{gid}/checkout",
+        headers=hh,
+        json={
+            "confirmation_id": prev2["confirmation_id"],
+            "expected_version": prev2["version"],
+            "delivery_mode": "SOLO",
+        },
+    )
+    assert ok_chk.status_code == 201
+    bad_cx = client.post(f"/api/groups/{gid}/cancel", headers=hh)
+    assert bad_cx.status_code == 409
+    assert bad_cx.json()["detail"]["code"] == "ALREADY_CHECKED_OUT"
+
+    # Planner & consent regression checks
+    plan_rm = analyze_turn_request("remove dal from my group order")
+    assert all(t.kind != "group_cancel" for t in plan_rm.tasks)
+    plan_add = analyze_turn_request("add paneer to my new group")
+    assert all(t.kind != "group_create" for t in plan_add.tasks)
+    plan_eta = analyze_turn_request("order veg lunch under 15 min")
+    assert plan_eta.requested_quantity is None
+    assert classify_user_consent("kar do").kind == "neutral"
+    assert classify_user_consent("confirm kar do").kind == "bare_yes"
 
 
 def test_same_city_enforced_on_join_and_post_join_mutations(

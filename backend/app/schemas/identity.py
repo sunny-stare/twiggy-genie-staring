@@ -95,7 +95,7 @@ class SignupRequest(BaseModel):
     diet: DietType = "veg"
     allergens: list[str] = Field(default_factory=list)
     city: str = Field(default="Bengaluru", max_length=64)
-    budget: int | None = Field(default=500, ge=0)
+    budget: int | None = Field(default=500, ge=0, le=10_000_000)
     delivery_address: str | None = Field(default=None, max_length=255)
 
 
@@ -115,7 +115,7 @@ class EvalTokenRequest(BaseModel):
     diet: DietType = "veg"
     allergens: list[str] = Field(default_factory=list)
     city: str = "Bengaluru"
-    budget: int | None = Field(default=500, ge=0)
+    budget: int | None = Field(default=500, ge=0, le=10_000_000)
 
     @field_validator("city")
     @classmethod
@@ -172,6 +172,6 @@ class ProfileUpdateRequest(BaseModel):
     diet: DietType | None = None
     allergens: list[str] | None = None
     city: str | None = Field(default=None, max_length=64)
-    budget: int | None = Field(default=None, ge=0)
+    budget: int | None = Field(default=None, ge=0, le=10_000_000)
     delivery_address: str | None = Field(default=None, max_length=255)
     expected_version: int | None = Field(default=None, ge=1)

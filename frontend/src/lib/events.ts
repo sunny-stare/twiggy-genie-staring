@@ -149,7 +149,9 @@ export function isStaleConfirmationCode(code: string | null | undefined): boolea
     "CONFIRMATION_MISMATCH",
     "STALE_PREVIEW",
     "CART_VERSION_CONFLICT",
+    "STALE_CART_VERSION",
     "PROFILE_VERSION_CONFLICT",
+    "STALE_PROFILE_VERSION",
     "PREVIEW_STALE",
   ]).has(code);
 }

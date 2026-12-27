@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -219,7 +219,10 @@ def build_meal_combos(
     restaurants = list(
         db.scalars(
             select(Restaurant)
-            .where(Restaurant.city == profile.city, Restaurant.is_open.is_(True))
+            .where(
+                func.lower(Restaurant.city) == profile.city.strip().lower(),
+                Restaurant.is_open.is_(True),
+            )
             .order_by(Restaurant.rating.desc(), Restaurant.id.asc())
         ).all()
     )

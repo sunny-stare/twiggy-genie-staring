@@ -238,8 +238,8 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
                 return False, f"dish_id is required for manage_group_order action '{action}'"
         if "quantity" in arguments:
             qty = arguments["quantity"]
-            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:
-                return False, "quantity must be a non-negative integer"
+            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0 or qty > 10_000:
+                return False, "quantity must be an integer between 0 and 10000"
             if action == "add" and qty == 0:
                 return False, "quantity must be >= 1 for action 'add'"
     if tool_name == "manage_address":

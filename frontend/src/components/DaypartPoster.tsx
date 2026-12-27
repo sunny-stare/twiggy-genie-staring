@@ -164,7 +164,11 @@ export function DaypartPoster({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => void onAddDish(p.dish_id)}
+                    onClick={() => {
+                      void onAddDish(p.dish_id).catch(() => {
+                        // parent surfaces error banner via callback
+                      });
+                    }}
                   >
                     Add
                   </button>

@@ -66,7 +66,9 @@ export function CartDrawer({
     } catch (err) {
       if (
         err instanceof ApiError &&
-        (err.code === "CART_VERSION_CONFLICT" || err.code === "VERSION_CONFLICT")
+        (err.code === "STALE_CART_VERSION" ||
+          err.code === "CART_VERSION_CONFLICT" ||
+          err.code === "VERSION_CONFLICT")
       ) {
         setError("Cart changed in another tab. Synced latest state.");
         await onRefreshCart();
@@ -93,9 +95,9 @@ export function CartDrawer({
     }
   }
 
-  async function openSwap(itemId: string, goal: SwapGoal = "cheaper") {
+  async function openSwap(itemId: string, goal: SwapGoal = "cheaper", forceOpen = false) {
     if (!cart || !cart.restaurant_id) return;
-    if (swapTarget === itemId && goal === swapGoal) {
+    if (!forceOpen && swapTarget === itemId && goal === swapGoal) {
       setSwapTarget(null);
       setSwapQuery("");
       return;
@@ -143,7 +145,9 @@ export function CartDrawer({
     } catch (err) {
       if (
         err instanceof ApiError &&
-        (err.code === "CART_VERSION_CONFLICT" || err.code === "VERSION_CONFLICT")
+        (err.code === "STALE_CART_VERSION" ||
+          err.code === "CART_VERSION_CONFLICT" ||
+          err.code === "VERSION_CONFLICT")
       ) {
         setError("Cart changed in another tab. Synced latest state.");
         await onRefreshCart();
@@ -417,7 +421,7 @@ export function CartDrawer({
                         const priciest = [...cart.items].sort(
                           (a, b) => b.line_total - a.line_total,
                         )[0];
-                        if (priciest) void openSwap(priciest.id, "cheaper");
+                        if (priciest) void openSwap(priciest.id, "cheaper", true);
                       }}
                     >
                       <IconRepeat size={13} />

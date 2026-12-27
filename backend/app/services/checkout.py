@@ -417,9 +417,30 @@ def approve_high_value(
             },
         )
 
-    conf.high_value_approved_at = now
-    db.commit()
-    db.refresh(conf)
+    if not conf.high_value_required:
+        return _to_preview_response(conf)
+
+    if conf.high_value_approved_at is None:
+        upd_res = db.execute(
+            update(OrderConfirmation)
+            .where(
+                OrderConfirmation.id == conf.id,
+                OrderConfirmation.user_id == user.id,
+                OrderConfirmation.status == "pending",
+            )
+            .values(high_value_approved_at=now)
+        )
+        if upd_res.rowcount != 1:  # type: ignore[attr-defined]
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "CONFIRMATION_INVALID",
+                    "message": "Order confirmation is no longer pending",
+                },
+            )
+        db.commit()
+        db.refresh(conf)
     return _to_preview_response(conf)
 
 

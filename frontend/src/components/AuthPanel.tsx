@@ -60,7 +60,12 @@ export function AuthPanel({
               diet,
               allergens,
               city,
-              budget: Number.isFinite(numericBudget) ? numericBudget : 500,
+              budget:
+                numericBudget === null
+                  ? null
+                  : Number.isFinite(numericBudget)
+                    ? numericBudget
+                    : null,
               delivery_address: deliveryAddress.trim() || null,
             });
       await onAuthenticated(res.token);
