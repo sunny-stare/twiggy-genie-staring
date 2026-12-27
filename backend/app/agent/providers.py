@@ -10,13 +10,15 @@ import asyncio
 import json
 import logging
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
+from threading import Lock
 from typing import Any, Literal
 
 import httpx
+
+from app.core.rate_limit import parse_retry_after_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,8 @@ KNOWN_MODEL_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.1-flash-lite-preview": (0.0, 0.0),
     "gemini-3.5-flash-lite": (0.30, 2.50),
     "nvidia/nemotron-3.5-lightning-30b-a3b": (0.02, 0.10),
+    # OpenRouter published list-rate equivalent (free/trial NVIDIA endpoints may bill $0).
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": (0.15, 0.47),
 }
 
 
@@ -125,33 +129,113 @@ class LLMResponse:
 
 
 class EvalRequestPacer:
-    """Space request starts and share throttle cooldowns within a serial evaluation run."""
+    """Thread-safe rolling-window RPM limiter + spacing pacer + 429 cooldown tracker.
 
-    def __init__(self, rpm: int) -> None:
+    Guarantees at most `rpm` request starts in any rolling 60-second window even under
+    concurrent async bursts. When callers pass `max_wait_seconds`, saturated capacity
+    returns immediately without reserving a slot so fallback chains can fast-skip.
+    """
+
+    def __init__(self, rpm: int, *, window_seconds: float = 60.0) -> None:
         if rpm <= 0:
             raise ValueError("RPM must be positive")
-        self.interval = 60.0 / rpm
+        self.rpm = rpm
+        self.window_seconds = window_seconds
+        self.interval = window_seconds / rpm
         self.next_start = 0.0
+        self._cooldown_until = 0.0
+        self._window: deque[float] = deque()
+        self._lock = Lock()
+
+    def _prune_locked(self, now: float) -> None:
+        cutoff = now - self.window_seconds
+        while self._window and self._window[0] <= cutoff:
+            self._window.popleft()
+
+    def _required_wait_locked(self, now: float) -> float:
+        self._prune_locked(now)
+        cooldown_wait = max(0.0, self._cooldown_until - now)
+        spacing_wait = max(0.0, self.next_start - now)
+        window_wait = 0.0
+        if len(self._window) >= self.rpm:
+            window_wait = max(0.0, self._window[0] + self.window_seconds - now)
+        return max(cooldown_wait, spacing_wait, window_wait)
 
     def delay(self) -> float:
-        return max(0.0, self.next_start - time.monotonic())
+        with self._lock:
+            return self._required_wait_locked(time.monotonic())
+
+    def cooldown_remaining(self) -> float:
+        with self._lock:
+            return max(0.0, self._cooldown_until - time.monotonic())
 
     def started(self) -> None:
-        self.next_start = time.monotonic() + self.interval
+        with self._lock:
+            now = time.monotonic()
+            self._prune_locked(now)
+            self.next_start = now + self.interval
+            self._window.append(now)
+
+    def try_acquire(self, *, max_wait_seconds: float | None = None) -> tuple[bool, float]:
+        """Atomically reserve one paced slot if wait <= `max_wait_seconds`."""
+        with self._lock:
+            now = time.monotonic()
+            wait = self._required_wait_locked(now)
+            if max_wait_seconds is not None and wait > max_wait_seconds:
+                return False, wait
+            slot = now + wait
+            self.next_start = slot + self.interval
+            self._window.append(slot)
+            return True, wait
 
     def throttled(self, retry_after: str | None) -> None:
         # Wait a minute when the provider omits a usable Retry-After value.
-        wait = 60.0
-        if retry_after:
-            try:
-                if retry_after.isascii() and retry_after.isdecimal():
-                    wait = float(int(retry_after))
-                else:
-                    reset = parsedate_to_datetime(retry_after)
-                    wait = (reset - datetime.now(UTC)).total_seconds()
-            except (ValueError, TypeError, OverflowError):
-                pass
-        self.next_start = max(self.next_start, time.monotonic() + wait)
+        wait = parse_retry_after_seconds(retry_after, default=60.0, max_seconds=300.0)
+        with self._lock:
+            target = time.monotonic() + wait
+            self._cooldown_until = max(self._cooldown_until, target)
+            self.next_start = max(self.next_start, target)
+
+
+class CooldownRegistry:
+    """In-memory per-(provider, model) cooldown circuit breaker for fallback chains."""
+
+    def __init__(self) -> None:
+        self._until: dict[tuple[str, str], float] = {}
+        self._lock = Lock()
+
+    def remaining(self, provider: str, model: str) -> float:
+        now = time.monotonic()
+        with self._lock:
+            expiry = self._until.get((provider, model))
+            if expiry is None:
+                return 0.0
+            rem = expiry - now
+            if rem <= 0.0:
+                del self._until[(provider, model)]
+                return 0.0
+            return rem
+
+    def trip(self, provider: str, model: str, seconds: float) -> None:
+        if seconds <= 0.0:
+            return
+        with self._lock:
+            target = time.monotonic() + min(seconds, 300.0)
+            key = (provider, model)
+            self._until[key] = max(self._until.get(key, 0.0), target)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._until.clear()
+
+
+_provider_cooldowns = CooldownRegistry()
+_FALLBACK_MAX_PACER_WAIT_SECONDS = 2.0
+
+
+def reset_provider_cooldowns() -> None:
+    """Clear shared provider cooldown state (used by tests)."""
+    _provider_cooldowns.reset()
 
 
 @dataclass(frozen=True)
@@ -413,11 +497,18 @@ def _map_http_error(
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         if status == 429:
+            retry_header = exc.response.headers.get("Retry-After")
+            cooldown_s = parse_retry_after_seconds(
+                retry_header, default=60.0, max_seconds=300.0
+            )
             if config.eval_pacer:
-                config.eval_pacer.throttled(exc.response.headers.get("Retry-After"))
+                config.eval_pacer.throttled(retry_header)
+            _provider_cooldowns.trip(config.provider, config.model, cooldown_s)
             kind: ErrorKind = "rate_limited"
             msg = f"{config.provider}/{config.model} rate limited (HTTP 429)"
         else:
+            if config.provider == "nvidia" and status in {401, 403}:
+                _provider_cooldowns.trip(config.provider, config.model, 300.0)
             kind = "http_error"
             msg = f"{config.provider}/{config.model} returned HTTP {status}"
         return LLMProviderError(
@@ -454,6 +545,7 @@ async def chat_completion(
     temperature: float = 0.0,
     max_tokens: int = 1024,
     client: httpx.AsyncClient | None = None,
+    _max_wait_seconds: float | None = None,
 ) -> LLMResponse:
     """Execute one bounded async chat completion call."""
     config.validate()
@@ -468,9 +560,30 @@ async def chat_completion(
 
     async def _send(http_client: httpx.AsyncClient) -> LLMResponse:
         if config.eval_pacer:
-            while delay := config.eval_pacer.delay():
-                await asyncio.sleep(delay)
-            config.eval_pacer.started()
+            acquired, wait = config.eval_pacer.try_acquire(max_wait_seconds=_max_wait_seconds)
+            if not acquired:
+                raise LLMProviderError(
+                    kind="rate_limited",
+                    provider=config.provider,
+                    model=config.model,
+                    message=(
+                        f"{config.provider}/{config.model} pacing cap active "
+                        f"(wait {wait:.1f}s > {_max_wait_seconds:.1f}s)"
+                    ),
+                    status_code=429,
+                    latency_ms=0.0,
+                )
+            if wait > 0.0:
+                await asyncio.sleep(wait)
+                if _max_wait_seconds is not None and config.eval_pacer.cooldown_remaining() > 0.0:
+                    raise LLMProviderError(
+                        kind="rate_limited",
+                        provider=config.provider,
+                        model=config.model,
+                        message=f"{config.provider}/{config.model} entered cooldown while queued",
+                        status_code=429,
+                        latency_ms=0.0,
+                    )
         started = time.monotonic()
         try:
             resp = await http_client.post(
@@ -596,6 +709,30 @@ async def chat_completion_with_fallback(
     chain = [primary, *_normalize_fallbacks(fallback)]
     last_err: LLMProviderError | None = None
     for idx, cfg in enumerate(chain):
+        has_fallback = idx + 1 < len(chain)
+        if has_fallback:
+            cooldown_rem = _provider_cooldowns.remaining(cfg.provider, cfg.model)
+            if cooldown_rem > 0.0:
+                next_cfg = chain[idx + 1]
+                logger.warning(
+                    "llm_provider_skip provider=%s model=%s reason=cooldown "
+                    "retry_after=%.1f next_model=%s",
+                    cfg.provider,
+                    cfg.model,
+                    cooldown_rem,
+                    next_cfg.model,
+                )
+                last_err = LLMProviderError(
+                    kind="rate_limited",
+                    provider=cfg.provider,
+                    model=cfg.model,
+                    message=(
+                        f"{cfg.provider}/{cfg.model} in cooldown ({cooldown_rem:.1f}s remaining)"
+                    ),
+                    status_code=429,
+                    latency_ms=0.0,
+                )
+                continue
         cfg_messages = (
             _flatten_unsigned_tool_history(messages) if cfg.provider == "gemini" else messages
         )
@@ -608,6 +745,7 @@ async def chat_completion_with_fallback(
                 temperature=temperature,
                 max_tokens=max_tokens,
                 client=client,
+                _max_wait_seconds=_FALLBACK_MAX_PACER_WAIT_SECONDS if has_fallback else None,
             )
         except LLMProviderError as err:
             last_err = err
@@ -648,6 +786,7 @@ async def chat_completion_stream(
     max_tokens: int = 1024,
     on_delta: Callable[[str], Awaitable[None]] | None = None,
     client: httpx.AsyncClient | None = None,
+    _max_wait_seconds: float | None = None,
 ) -> LLMResponse:
     """Execute one bounded streaming chat completion call (OpenAI-compatible SSE)."""
     config.validate()
@@ -661,9 +800,30 @@ async def chat_completion_stream(
 
     async def _send(http_client: httpx.AsyncClient) -> LLMResponse:
         if config.eval_pacer:
-            while delay := config.eval_pacer.delay():
-                await asyncio.sleep(delay)
-            config.eval_pacer.started()
+            acquired, wait = config.eval_pacer.try_acquire(max_wait_seconds=_max_wait_seconds)
+            if not acquired:
+                raise LLMProviderError(
+                    kind="rate_limited",
+                    provider=config.provider,
+                    model=config.model,
+                    message=(
+                        f"{config.provider}/{config.model} pacing cap active "
+                        f"(wait {wait:.1f}s > {_max_wait_seconds:.1f}s)"
+                    ),
+                    status_code=429,
+                    latency_ms=0.0,
+                )
+            if wait > 0.0:
+                await asyncio.sleep(wait)
+                if _max_wait_seconds is not None and config.eval_pacer.cooldown_remaining() > 0.0:
+                    raise LLMProviderError(
+                        kind="rate_limited",
+                        provider=config.provider,
+                        model=config.model,
+                        message=f"{config.provider}/{config.model} entered cooldown while queued",
+                        status_code=429,
+                        latency_ms=0.0,
+                    )
         started = time.monotonic()
         content_parts: list[str] = []
         tc_acc: dict[int, dict[str, Any]] = {}
@@ -792,6 +952,30 @@ async def chat_completion_stream_with_fallback(
     chain = [primary, *_normalize_fallbacks(fallback)]
     last_err: LLMProviderError | None = None
     for idx, cfg in enumerate(chain):
+        has_fallback = idx + 1 < len(chain)
+        if has_fallback:
+            cooldown_rem = _provider_cooldowns.remaining(cfg.provider, cfg.model)
+            if cooldown_rem > 0.0:
+                next_cfg = chain[idx + 1]
+                logger.warning(
+                    "llm_provider_skip provider=%s model=%s reason=cooldown "
+                    "retry_after=%.1f next_model=%s",
+                    cfg.provider,
+                    cfg.model,
+                    cooldown_rem,
+                    next_cfg.model,
+                )
+                last_err = LLMProviderError(
+                    kind="rate_limited",
+                    provider=cfg.provider,
+                    model=cfg.model,
+                    message=(
+                        f"{cfg.provider}/{cfg.model} in cooldown ({cooldown_rem:.1f}s remaining)"
+                    ),
+                    status_code=429,
+                    latency_ms=0.0,
+                )
+                continue
         emitted_any = False
 
         async def _tracked_delta(piece: str) -> None:
@@ -813,6 +997,7 @@ async def chat_completion_stream_with_fallback(
                 max_tokens=max_tokens,
                 on_delta=_tracked_delta,
                 client=client,
+                _max_wait_seconds=_FALLBACK_MAX_PACER_WAIT_SECONDS if has_fallback else None,
             )
         except LLMProviderError as err:
             last_err = err
@@ -843,9 +1028,9 @@ def chat_completion_sync(
     }
     endpoint = config.resolved_endpoint()
     if config.eval_pacer:
-        while delay := config.eval_pacer.delay():
-            time.sleep(delay)
-        config.eval_pacer.started()
+        _, wait = config.eval_pacer.try_acquire()
+        if wait > 0.0:
+            time.sleep(wait)
     started = time.monotonic()
     try:
         resp = httpx.post(

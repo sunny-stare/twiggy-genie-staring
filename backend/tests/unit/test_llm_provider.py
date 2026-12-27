@@ -75,15 +75,15 @@ def test_config_rejects_missing_key() -> None:
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("nvidia_status", [401, 403, 429])
 async def test_provider_chain_reports_last_model(stream: bool, nvidia_status: int, caplog) -> None:
-    primary = _make_config(model="gemini-3.5-flash-lite")
-    middle = _make_config(provider="nvidia", model="nvidia/nemotron-3.5-super-vl-120b-a12b")
+    primary = _make_config(provider="nvidia", model="nvidia/nemotron-3.5-super-vl-120b-a12b")
+    middle = _make_config(model="gemini-3.5-flash-lite")
     last = _make_config(model="gemini-3.1-flash-lite")
     attempts = []
 
     def throttle(request: httpx.Request) -> httpx.Response:
         model = json.loads(request.content)["model"]
         attempts.append(model)
-        return httpx.Response(nvidia_status if model == middle.model else 429)
+        return httpx.Response(nvidia_status if model == primary.model else 429)
 
     call = chat_completion_stream_with_fallback if stream else chat_completion_with_fallback
     async with httpx.AsyncClient(transport=httpx.MockTransport(throttle)) as client:
@@ -93,10 +93,14 @@ async def test_provider_chain_reports_last_model(stream: bool, nvidia_status: in
     assert attempts == [primary.model, middle.model, last.model]
     assert failure.value.model == last.model
     reason = "rate_limited" if nvidia_status == 429 else "http_error"
-    transition = (
-        f"model={middle.model} reason={reason} status={nvidia_status} next_model={last.model}"
+    first_transition = (
+        f"model={primary.model} reason={reason} status={nvidia_status} next_model={middle.model}"
     )
-    assert transition in caplog.text
+    second_transition = (
+        f"model={middle.model} reason=rate_limited status=429 next_model={last.model}"
+    )
+    assert first_transition in caplog.text
+    assert second_transition in caplog.text
     assert f"model={last.model} reason=rate_limited status=429 next_model=None" in caplog.text
 
 
@@ -114,6 +118,7 @@ def test_cost_estimation() -> None:
     assert estimate_cost_usd("scaledown/toolcall-fast:free", 1000, 500) == 0.0
     assert estimate_cost_usd("gemini-3.1-flash-lite", 1000, 500) == 0.0
     assert estimate_cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000) == 2.8
+    assert estimate_cost_usd("nvidia/nemotron-3.5-super-vl-120b-a12b", 1_000_000, 1_000_000) == 0.62
     assert estimate_cost_usd("unknown/custom-model", 100, 50) is None
 
 

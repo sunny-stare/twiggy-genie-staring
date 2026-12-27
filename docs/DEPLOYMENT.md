@@ -10,10 +10,14 @@
 - **CI/CD & Secrets (`.github/workflows/deploy-aws.yml`):**
   - **Authentication:** GitHub Actions OIDC (`token.actions.githubusercontent.com`) assuming least-privilege role `twiggy-genie-gha-deploy` locked to this repository's immutable subject claim on `refs/heads/main`. Zero long-lived AWS access keys in GitHub Secrets.
   - **Registry:** Private Amazon ECR repository `twiggy-genie` (`ap-southeast-1`, `scanOnPush=true`, lifecycle policy keeps last 10 images). Lightsail pulls via its `ecrImagePullerRole` with read-only repository policy (`BatchGetImage`, `GetDownloadUrlForLayer`, `BatchCheckLayerAvailability`).
-  - **Secrets stored exclusively in GitHub Secrets:** `DATABASE_URL`, `SECRET_KEY` (freshly generated 64-hex for AWS), `GEMINI_API_KEY`, `AWS_DEPLOY_ROLE_ARN`.
-  - **Non-secret configuration:** `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.5-flash-lite`, `LLM_FALLBACK_CHAIN=gemini:gemini-3.1-flash-lite`, `LLM_TIMEOUT_SECONDS=20.0`, `LLM_MAX_RETRIES=0`, `LIFECYCLE_WORKER_ENABLED` (repo variable), `MCP_INTERNAL_URL=http://127.0.0.1:8000/mcp` (default in `deploy/start.sh`). Swapped primary from NVIDIA to Gemini in `E2.8` (`8717e60`, `v23`).
-  - In Lightsail container logs, search for `next_model=gemini-3.1-flash-lite` to see when the last model is attempted. Provider failures include the model, reason and HTTP status. A failure with `model=gemini-3.1-flash-lite` and `next_model=None` ends provider failover for that call.
-  - The NVIDIA Build trial endpoint is reserved for internal evaluation. Production use of the hosted service requires a separate subscription under NVIDIA’s [API Trial Terms, sections 1.2 and 1.4](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf). See the [release checklist](RELEASE_CHECKLIST.md) for the internal three-model route.
+  - **Secrets stored exclusively in GitHub Secrets:** `DATABASE_URL`, `SECRET_KEY` (freshly generated 64-hex for AWS), `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `AWS_DEPLOY_ROLE_ARN`.
+  - **Non-secret configuration:** `LLM_PROVIDER=nvidia`, `LLM_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`, `LLM_FALLBACK_CHAIN=gemini:gemini-3.5-flash-lite,gemini:gemini-3.1-flash-lite`, `LLM_NVIDIA_RPM=30`, `LLM_TIMEOUT_SECONDS=20.0`, `LLM_MAX_RETRIES=0`, `LIFECYCLE_WORKER_ENABLED` (repo variable), `MCP_INTERNAL_URL=http://127.0.0.1:8000/mcp` (default in `deploy/start.sh`).
+  - **Rate-limiting & failover protection (single-worker in-memory):**
+    - Outbound NVIDIA calls use a thread-safe rolling 60-second window + spacing limiter (`EvalRequestPacer`, `LLM_NVIDIA_RPM=30`, hard ceiling `35` in `api/agent.py` — strictly under 40 RPM). When bursts would wait `> 2.0s`, fallback chains fast-skip immediately to `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` without reserving a slot or stalling.
+    - Per-`(provider, model)` `CooldownRegistry` circuit-breaks `429` (using bounded `Retry-After`, default `60s`, cap `300s`) and NVIDIA `401`/`403` (`300s`), skipping cooled models immediately in `0 ms` (`llm_provider_skip`).
+    - `/mcp` enforces generous **per-user** sliding-window limits (`MCP_RATE_LIMIT_BURST_10S=40`, `MCP_RATE_LIMIT_PER_MIN=120`, dynamic `Retry-After`) so runaway clients cannot starve the `micro-1` worker while parallel judge users remain unaffected.
+    - Scaling note: in-memory limiters reset on restart and assume one `uvicorn` worker; multi-worker/replica deployments require a shared store (e.g., Redis).
+  - In Lightsail container logs, search for `llm_provider_failure`, `llm_provider_skip`, `next_model=gemini-3.5-flash-lite`, or `next_model=gemini-3.1-flash-lite` to inspect failover transitions. A failure with `model=gemini-3.1-flash-lite` and `next_model=None` ends provider failover for that call.
 - **Rollback Procedure (no rebuild required):**
   ```sh
   gh workflow run deploy-aws.yml --ref main -f image_tag=<PREVIOUS_7CHAR_SHA>
@@ -43,4 +47,4 @@
   - `2026-12-22` overnight wake: `~38s` wake window / `0.67s` warm.
   - `2026-12-25` clean 120s idle probe: **`44.75s` cold / `0.37s` warm** (`smoke_deployment.py`: `/health` `0.64s`, `/mcp` ok, 2 SSE events `1.00s` apart).
 - **Cutover safety:** Only resume Render if AWS fails and after fencing AWS `LIFECYCLE_WORKER_ENABLED=false` (never run two active workers against the same Neon DB).
-- **LLM probes:** `uv run --locked python scripts/probe_llm.py <nvidia|gemini> <MODEL_ID>` (active selected pair as of `v23`: `gemini-3.5-flash-lite` primary + `nvidia/nemotron-3.5-lightning-30b-a3b` fallback; OpenRouter `:free` dropped after `M3.1` rate-limiting).
+- **LLM probes:** `uv run --locked python scripts/probe_llm.py <nvidia|gemini> <MODEL_ID>` (active deployed chain: `nvidia/nemotron-3.5-super-vl-120b-a12b` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` with `LLM_NVIDIA_RPM=30`).

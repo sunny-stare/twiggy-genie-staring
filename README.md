@@ -100,6 +100,7 @@ Response: `{"token":"..."}` (issued with a shared 30 req/min rate limit).
 Connect MCP Inspector or any Streamable HTTP MCP client to:
 - URL: `https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp`
 - Header: `Authorization: Bearer <token>`
+- Per-user rate limit: `40 req / 10s` burst, `120 req / min` sustained (returns `429` with dynamic `Retry-After`).
 
 ### Fixed MCP Tool Contract (8 Core Tools)
 `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`

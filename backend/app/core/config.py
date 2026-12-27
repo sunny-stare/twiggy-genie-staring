@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     mcp_path: str = "/mcp"
     mcp_internal_url: str = ""
     mcp_max_tool_calls_per_turn: int = 12
+    mcp_rate_limit_per_min: int = 120
+    mcp_rate_limit_burst_10s: int = 40
 
     # M3.1 LLM provider settings (primary + optional fallback or ordered chain)
     llm_provider: str = ""

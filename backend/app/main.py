@@ -24,6 +24,7 @@ from app.api.orders import router as orders_router
 from app.api.preferences import router as preferences_router
 from app.core.config import settings
 from app.core.database import SessionLocal, get_db
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.mcp.registry import REQUIRED_TOOLS, prototype_ping
 from app.mcp.server import (
     get_session_manager,
@@ -34,6 +35,28 @@ from app.models.identity import User, UserSession
 from app.services.lifecycle import advance_due_orders
 
 logger = logging.getLogger(__name__)
+_mcp_minute_limiter = SlidingWindowRateLimiter(settings.mcp_rate_limit_per_min, 60.0)
+_mcp_burst_limiter = SlidingWindowRateLimiter(settings.mcp_rate_limit_burst_10s, 10.0)
+
+
+def reset_mcp_limiters() -> None:
+    """Clear per-user /mcp rate-limiter state (used by tests)."""
+    _mcp_minute_limiter.reset()
+    _mcp_burst_limiter.reset()
+
+
+def _check_mcp_rate_limit(user_id: str) -> int:
+    """Enforce generous per-user burst + sustained limits; return Retry-After seconds or 0."""
+    # Sync limit if runtime settings changed (e.g., tests or config overrides).
+    _mcp_burst_limiter.limit = settings.mcp_rate_limit_burst_10s
+    _mcp_minute_limiter.limit = settings.mcp_rate_limit_per_min
+    allowed, retry_after = _mcp_burst_limiter.check(user_id)
+    if not allowed:
+        return retry_after
+    allowed, retry_after = _mcp_minute_limiter.check(user_id)
+    if not allowed:
+        return retry_after
+    return 0
 
 
 async def _lifecycle_worker_loop() -> None:
@@ -148,6 +171,19 @@ async def mcp_endpoint(
 ) -> Response:
     """Authenticated Streamable HTTP MCP endpoint (/mcp) with JSON discovery fallback on GET."""
     user, _ = us
+    retry_after = _check_mcp_rate_limit(user.id)
+    if retry_after > 0:
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "detail": {
+                    "code": "RATE_LIMITED",
+                    "message": "MCP per-user request limit reached; retry shortly.",
+                    "retry_after_seconds": retry_after,
+                }
+            },
+        )
     accept = request.headers.get("accept", "").lower()
     if request.method == "GET" and "text/event-stream" not in accept:
         return JSONResponse(

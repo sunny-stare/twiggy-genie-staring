@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from functools import lru_cache
 from typing import Annotated, Any, cast
 
@@ -26,6 +27,8 @@ from app.schemas.order import PlaceOrderRequest
 from app.services import checkout as checkout_svc
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
+logger = logging.getLogger(__name__)
+NVIDIA_HARD_CEILING_RPM = 35
 
 
 class SendMessageRequest(BaseModel):
@@ -55,7 +58,14 @@ def _nvidia_pacer(rpm: int) -> EvalRequestPacer:
 
 def _pacer_for(provider: str) -> EvalRequestPacer | None:
     if provider == "nvidia" and settings.llm_nvidia_rpm > 0:
-        return _nvidia_pacer(settings.llm_nvidia_rpm)
+        effective_rpm = min(settings.llm_nvidia_rpm, NVIDIA_HARD_CEILING_RPM)
+        if settings.llm_nvidia_rpm > NVIDIA_HARD_CEILING_RPM:
+            logger.warning(
+                "llm_nvidia_rpm=%d capped to hard ceiling %d (below 40 RPM rolling limit)",
+                settings.llm_nvidia_rpm,
+                NVIDIA_HARD_CEILING_RPM,
+            )
+        return _nvidia_pacer(effective_rpm)
     return None
 
 

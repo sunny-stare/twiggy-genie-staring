@@ -186,7 +186,7 @@ def _build_controller(args: argparse.Namespace) -> AgentController:
     candidates = [(args.fallback_provider, args.fallback_model)]
     if args.fallback_provider is None and args.fallback_model is None:
         candidates = [
-            ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+            ("gemini", "gemini-3.5-flash-lite"),
             ("gemini", "gemini-3.1-flash-lite"),
         ]
     for fb_prov, fb_model in candidates:
@@ -485,8 +485,8 @@ def main() -> None:
     parser.add_argument("--suite", choices=["auto", "intents", "scenarios", "all"], default="auto")
     parser.add_argument("--no-draft", action="store_true")
     parser.add_argument("--dataset-dir", default="")
-    parser.add_argument("--provider", choices=list(PROVIDER_ENDPOINTS), default="gemini")
-    parser.add_argument("--model", default="gemini-3.5-flash-lite")
+    parser.add_argument("--provider", choices=list(PROVIDER_ENDPOINTS), default="nvidia")
+    parser.add_argument("--model", default="nvidia/nemotron-3.5-super-vl-120b-a12b")
     parser.add_argument("--fallback-provider", choices=["", *PROVIDER_ENDPOINTS])
     parser.add_argument("--fallback-model")
     parser.add_argument("--nvidia-rpm", type=int, default=30)

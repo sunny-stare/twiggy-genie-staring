@@ -11,10 +11,6 @@ on:
       - ".github/workflows/deploy-aws.yml"
   workflow_dispatch:
     inputs:
-      internal_nvidia_eval:
-        description: "Enable Nemotron-first at 30 RPM for team-only evaluation"
-        type: boolean
-        default: false
       image_tag:
         description: "Optional existing ECR image tag to deploy/rollback (skips Docker build)"
         required: false
@@ -105,7 +101,6 @@ jobs:
           SECRET_KEY: ${{ secrets.SECRET_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          INTERNAL_NVIDIA_EVAL: ${{ inputs.internal_nvidia_eval }}
           VAR_WORKER: ${{ vars.LIFECYCLE_WORKER_ENABLED }}
           INPUT_WORKER: ${{ inputs.lifecycle_worker_enabled }}
         run: |
@@ -125,28 +120,20 @@ jobs:
                       "ALLOWED_ORIGINS": os.environ["LIGHTSAIL_PUBLIC_URL"].rstrip("/"),
                       "DATABASE_URL": os.environ["DATABASE_URL"],
                       "SECRET_KEY": os.environ["SECRET_KEY"],
-                      "LLM_PROVIDER": "gemini",
-                      "LLM_MODEL": "gemini-3.5-flash-lite",
-                      "LLM_FALLBACK_CHAIN": "gemini:gemini-3.1-flash-lite",
+                      "LLM_PROVIDER": "nvidia",
+                      "LLM_MODEL": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                      "LLM_FALLBACK_CHAIN": "gemini:gemini-3.5-flash-lite,gemini:gemini-3.1-flash-lite",
                       "LLM_FALLBACK_PROVIDER": "gemini",
-                      "LLM_FALLBACK_MODEL": "gemini-3.1-flash-lite",
+                      "LLM_FALLBACK_MODEL": "gemini-3.5-flash-lite",
+                      "LLM_NVIDIA_RPM": "30",
                       "LLM_TIMEOUT_SECONDS": "20.0",
                       "LLM_MAX_RETRIES": "0",
+                      "NVIDIA_API_KEY": os.environ["NVIDIA_API_KEY"],
                       "GEMINI_API_KEY": os.environ["GEMINI_API_KEY"],
                       "LIFECYCLE_WORKER_ENABLED": os.environ.get("INPUT_WORKER") or os.environ.get("VAR_WORKER") or "false",
                   },
               }
           }
-          if os.environ.get("INTERNAL_NVIDIA_EVAL") == "true":
-              if not os.environ.get("NVIDIA_API_KEY"):
-                  raise SystemExit("NVIDIA_API_KEY is required for internal evaluation")
-              containers["twiggy-genie"]["environment"].update(
-                  LLM_PROVIDER="nvidia",
-                  LLM_MODEL="nvidia/nemotron-3.5-super-vl-120b-a12b",
-                  LLM_FALLBACK_CHAIN="gemini:gemini-3.5-flash-lite,gemini:gemini-3.1-flash-lite",
-                  LLM_NVIDIA_RPM="30",
-                  NVIDIA_API_KEY=os.environ["NVIDIA_API_KEY"],
-              )
           endpoint = {
               "containerName": "twiggy-genie",
               "containerPort": 8080,
