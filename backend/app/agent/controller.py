@@ -98,6 +98,10 @@ Directions & behavior:
   the choice. Carry any turn budget into add_to_cart as max_budget (or max_budget_lt for
   a strict limit). For multiple servings, check that the full quantity fits the tighter
   of the turn and profile budgets, and keep the requested quantity.
+- Use the server cart or quote total including delivery, platform fee and tax for budget
+  comparisons and display. Search estimated_checkout_total covers the requested quantity
+  from one restaurant.
+  After adding items, show the returned cart total instead of summing search estimates.
 - For "preview my cart", inspect the existing cart if needed and call preview_order.
   Create the preview even if total > Rs 2000 and explain the two separate approvals.
   Preparing the cart and preview never authorizes place_order.
@@ -542,6 +546,7 @@ def _compact_dish_for_llm(dish: Any) -> Any:
         "jain_friendly",
         "spice_level",
         "price",
+        "estimated_checkout_total",
         "eta_minutes",
         "rating",
         "allergens",
@@ -611,7 +616,7 @@ def _no_match_reply(
     if over_budget:
         closest = over_budget[0]
         allergens = ", ".join(a.replace("_", " ") for a in closest.get("allergens", []))
-        total = round(closest["price"] * quantity, 2)
+        total = closest.get("estimated_checkout_total") or round(closest["price"] * quantity, 2)
         eta = closest.get("eta_minutes")
         eta_txt = f", {eta} min ETA" if eta is not None else ""
         spice = closest.get("spice_level")
@@ -652,7 +657,7 @@ def _no_match_reply(
     lines = []
     for dish in alternatives[:3]:
         allergens = ", ".join(a.replace("_", " ") for a in dish.get("allergens", []))
-        total = round(dish["price"] * quantity, 2)
+        total = dish.get("estimated_checkout_total") or round(dish["price"] * quantity, 2)
         lines.append(
             f"- **{dish['name']}** from {dish['restaurant_name']} "
             f"(₹{total}{servings}, allergens: {allergens or 'none listed'})"
@@ -1812,9 +1817,10 @@ class AgentController:
                             )
                     restriction_args = tc.arguments
                     if draft_tool is not None and tc.name == "search_restaurants":
-                        # The derived per-serving search cap is not a total cart budget.
+                        # The draft carries the original spending authority into add_to_cart.
                         restriction_args = {
-                            key: value for key, value in tc.arguments.items() if key != "max_price"
+                            key: value for key, value in tc.arguments.items()
+                            if key not in {"max_price", "max_price_lt"}
                         }
                     restrictions = merge_restrictions(restrictions, tc.name, restriction_args)
                     refs = extract_referenced_ids(refs, tc.name, tc.arguments, tool_res.data)

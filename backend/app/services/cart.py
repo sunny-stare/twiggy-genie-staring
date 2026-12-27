@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import cast
 
@@ -33,10 +34,34 @@ from app.services.policy import (
     evaluate_dish_eligibility,
     evaluate_serving_window,
     haversine_km,
+    is_city_center_location,
     paise_to_rupees_value,
     resolve_effective_diet,
     resolve_user_location,
 )
+from app.services.pricing import CheckoutPrice, price_checkout
+
+
+def _cart_price(
+    db: Session,
+    user: User,
+    city: str,
+    restaurant: Restaurant | None,
+    subtotal_paise: int,
+    *,
+    has_items: bool = True,
+) -> CheckoutPrice:
+    location = resolve_user_location(db, user.id, city) if restaurant is not None else None
+    if restaurant is None or location is None or restaurant.city.lower() != city.lower():
+        return price_checkout(subtotal_paise, None, has_items=has_items)
+    lat, lng, estimated = location
+    distance = haversine_km(lat, lng, restaurant.lat, restaurant.lng)
+    return price_checkout(
+        subtotal_paise,
+        distance,
+        estimated=estimated or is_city_center_location(city, lat, lng),
+        has_items=has_items,
+    )
 
 
 def _utcnow() -> datetime:
@@ -92,6 +117,7 @@ def _raise_budget_exceeded(
     unit_price_paise: int | None = None,
     requested_quantity: int | None = None,
     other_items_paise: int = 0,
+    quote_total: Callable[[int], int] | None = None,
 ) -> None:
     op = "<" if strict else "<="
     detail: dict[str, object] = {
@@ -110,6 +136,15 @@ def _raise_budget_exceeded(
         cap = budget_paise - (1 if strict else 0)
         remaining = max(0, cap - other_items_paise)
         max_qty = remaining // unit_price_paise
+        if quote_total is not None:
+            low, high = 0, max_qty
+            while low < high:
+                quantity = (low + high + 1) // 2
+                if quote_total(other_items_paise + quantity * unit_price_paise) <= cap:
+                    low = quantity
+                else:
+                    high = quantity - 1
+            max_qty = low
         detail["unit_price"] = paise_to_rupees_value(unit_price_paise)
         detail["max_affordable_quantity"] = max_qty
         if requested_quantity is not None:
@@ -342,6 +377,8 @@ def _build_cart_response(db: Session, user: User, cart: Cart) -> CartResponse:
             restaurant_name = loaded_rest.name
 
     eta_minutes: int | None = None
+    dist_km: float | None = None
+    fee_estimated = True
     is_eta_estimated = True
     if restaurant_obj is not None and prep_minutes_list:
         location = resolve_user_location(db, user.id, profile.city)
@@ -349,6 +386,9 @@ def _build_cart_response(db: Session, user: User, cart: Cart) -> CartResponse:
             origin_lat, origin_lng, is_eta_estimated = location
             dist_km = haversine_km(origin_lat, origin_lng, restaurant_obj.lat, restaurant_obj.lng)
             eta_minutes = compute_cart_eta_minutes(dist_km, prep_minutes_list)
+            fee_estimated = is_eta_estimated or is_city_center_location(
+                profile.city, origin_lat, origin_lng
+            )
 
     serving_status: str | None = None
     closing_warning: str | None = None
@@ -360,6 +400,9 @@ def _build_cart_response(db: Session, user: User, cart: Cart) -> CartResponse:
             if serving.serving_status == "CLOSING_SOON" and closing_warning:
                 warnings.append(closing_warning)
 
+    pricing = price_checkout(
+        subtotal_paise, dist_km, estimated=fee_estimated, has_items=bool(item_responses)
+    )
     return CartResponse(
         id=cart.id,
         restaurant_id=cart.restaurant_id,
@@ -369,6 +412,8 @@ def _build_cart_response(db: Session, user: User, cart: Cart) -> CartResponse:
         items=item_responses,
         item_count=sum(i.quantity for i in item_responses),
         subtotal=paise_to_rupees_value(subtotal_paise),
+        total=paise_to_rupees_value(pricing.total_paise),
+        pricing=pricing.breakdown(),
         eta_minutes=eta_minutes,
         is_eta_estimated=is_eta_estimated,
         serving_status=serving_status,
@@ -536,9 +581,12 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
                 allergens=eff_allergens,
             )
             projected_subtotal += retained_dish.price_paise * item.quantity
-        if not _is_within_budget(projected_subtotal, new_budget_paise, strict=new_budget_strict):
+        projected_total = _cart_price(
+            db, user, profile.city, new_rest, projected_subtotal
+        ).total_paise
+        if not _is_within_budget(projected_total, new_budget_paise, strict=new_budget_strict):
             assert new_budget_paise is not None
-            _raise_budget_exceeded(projected_subtotal, new_budget_paise, strict=new_budget_strict)
+            _raise_budget_exceeded(projected_total, new_budget_paise, strict=new_budget_strict)
 
         now = _utcnow()
         if cart.restaurant_id is not None and new_rest.id != cart.restaurant_id:
@@ -643,19 +691,25 @@ def add_item(db: Session, user: User, req: AddCartItemRequest) -> CartResponse:
         )
         projected_subtotal += retained_dish.price_paise * item.quantity
 
-    if not _is_within_budget(projected_subtotal, new_budget_paise, strict=new_budget_strict):
+    projected_total = _cart_price(
+        db, user, profile.city, restaurant, projected_subtotal
+    ).total_paise
+    if not _is_within_budget(projected_total, new_budget_paise, strict=new_budget_strict):
         assert new_budget_paise is not None
         requested_qty = req.quantity if req.set_quantity else (
             (existing_item.quantity if existing_item is not None else 0) + req.quantity
         )
         other_paise = projected_subtotal - (dish.price_paise * requested_qty)
         _raise_budget_exceeded(
-            projected_subtotal,
+            projected_total,
             new_budget_paise,
             strict=new_budget_strict,
             unit_price_paise=dish.price_paise,
             requested_quantity=requested_qty,
             other_items_paise=max(0, other_paise),
+            quote_total=lambda subtotal: _cart_price(
+                db, user, profile.city, restaurant, subtotal
+            ).total_paise,
         )
 
     # Atomic mutation with optimistic version bump
@@ -752,9 +806,15 @@ def set_item_quantity(
         qty = req.quantity if item.id == target.id else item.quantity
         projected_subtotal += price * qty
 
-    if not _is_within_budget(projected_subtotal, eff_budget_paise, strict=eff_strict):
+    projected_total = _cart_price(
+        db, user, profile.city, restaurant, projected_subtotal,
+        has_items=len(cart.items) > 1 or req.quantity > 0,
+    ).total_paise
+    if req.quantity >= target.quantity and not _is_within_budget(
+        projected_total, eff_budget_paise, strict=eff_strict
+    ):
         assert eff_budget_paise is not None
-        _raise_budget_exceeded(projected_subtotal, eff_budget_paise, strict=eff_strict)
+        _raise_budget_exceeded(projected_total, eff_budget_paise, strict=eff_strict)
 
     target.quantity = req.quantity
     target.unit_price_paise = dish.price_paise
@@ -854,6 +914,7 @@ def get_swap_alternatives(
         origin_lat, origin_lng, _ = location
         dist_km = haversine_km(origin_lat, origin_lng, rest.lat, rest.lng)
 
+    current_total_paise = price_checkout(current_subtotal_paise, dist_km).total_paise
     candidates = db.scalars(
         select(Dish)
         .options(selectinload(Dish.allergens))
@@ -872,7 +933,8 @@ def get_swap_alternatives(
         if not decision.eligible:
             continue
         projected_paise = other_subtotal_paise + cand.price_paise * target.quantity
-        fits = _is_within_budget(projected_paise, eff_budget_paise, strict=eff_strict)
+        projected_total = price_checkout(projected_paise, dist_km).total_paise
+        fits = _is_within_budget(projected_total, eff_budget_paise, strict=eff_strict)
         price_delta_paise = (cand.price_paise - cur_dish.price_paise) * target.quantity
         spice_delta = cand.spice_level - cur_dish.spice_level
         eta_delta = cand.prep_minutes - cur_dish.prep_minutes
@@ -887,7 +949,9 @@ def get_swap_alternatives(
             reasons.append(f"Saves ₹{paise_to_rupees_value(-price_delta_paise)}")
         elif price_delta_paise == 0:
             reasons.append("Same price")
-        if eff_budget_paise is not None and fits and current_subtotal_paise > eff_budget_paise:
+        if eff_budget_paise is not None and fits and not _is_within_budget(
+            current_total_paise, eff_budget_paise, strict=eff_strict
+        ):
             reasons.append("fits budget")
         if spice_delta < 0:
             reasons.append(f"milder (spice {cand.spice_level}/5)")
@@ -937,6 +1001,7 @@ def get_swap_alternatives(
                     spice_delta=spice_delta,
                     eta_delta=eta_delta,
                     projected_subtotal=paise_to_rupees_value(projected_paise),
+                    projected_total=paise_to_rupees_value(projected_total),
                     fits_budget=fits,
                     reason=reason_text,
                 ),
@@ -958,6 +1023,7 @@ def get_swap_alternatives(
             paise_to_rupees_value(eff_budget_paise) if eff_budget_paise is not None else None
         ),
         current_subtotal=paise_to_rupees_value(current_subtotal_paise),
+        current_total=paise_to_rupees_value(current_total_paise),
         alternatives=[alt for _, alt in scored[: max(1, min(limit, 10))]],
     )
 
@@ -1028,9 +1094,12 @@ def swap_item(
         price = d_obj.price_paise if d_obj is not None else item.unit_price_paise
         projected_subtotal += price * item.quantity
 
-    if not _is_within_budget(projected_subtotal, eff_budget_paise, strict=eff_strict):
+    projected_total = _cart_price(
+        db, user, profile.city, new_rest, projected_subtotal
+    ).total_paise
+    if not _is_within_budget(projected_total, eff_budget_paise, strict=eff_strict):
         assert eff_budget_paise is not None
-        _raise_budget_exceeded(projected_subtotal, eff_budget_paise, strict=eff_strict)
+        _raise_budget_exceeded(projected_total, eff_budget_paise, strict=eff_strict)
 
     now = _utcnow()
     if merge_target is not None:

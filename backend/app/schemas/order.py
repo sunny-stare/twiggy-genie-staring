@@ -7,6 +7,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from app.schemas.identity import DietType
+from app.schemas.pricing import PricingBreakdown
 
 
 class PreviewItemSnapshot(BaseModel):
@@ -38,6 +39,7 @@ class PreviewOrderResponse(BaseModel):
     items: list[PreviewItemSnapshot]
     subtotal: int | float
     total: int | float
+    pricing: PricingBreakdown | None = None
     eta_minutes: int
     is_eta_estimated: bool
     high_value_required: bool
@@ -91,6 +93,7 @@ class OrderResponse(BaseModel):
     effective_allergens: list[str]
     subtotal: int | float
     total: int | float
+    pricing: PricingBreakdown | None = None
     eta_minutes: int
     is_eta_estimated: bool
     status: str
@@ -125,6 +128,7 @@ class TrackOrderResponse(BaseModel):
     effective_allergens: list[str] | None = None
     subtotal: int | float | None = None
     total: int | float | None = None
+    pricing: PricingBreakdown | None = None
     eta_minutes: int | None = None
     is_eta_estimated: bool | None = None
     status: str | None = None

@@ -2423,7 +2423,7 @@ describe("Batch B: Chat history switcher, Favorites & Complete Meal Combo builde
       expect(screen.getByText("Peanut Chaat")).toBeInTheDocument();
       expect(screen.getByText("Contains excluded allergen: peanut")).toBeInTheDocument();
 
-      await user.click(screen.getByRole("button", { name: /Complete meal under ₹500/i }));
+      await user.click(screen.getByRole("button", { name: /Complete meal up to ₹500/i }));
       await waitFor(() => expect(comboSpy).toHaveBeenCalled());
       expect(screen.getByText("Masala Dosa")).toBeInTheDocument();
       expect(screen.getByText("Filter Coffee")).toBeInTheDocument();

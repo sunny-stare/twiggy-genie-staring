@@ -34,6 +34,7 @@ from app.services.policy import (
     paise_to_rupees_value,
     resolve_user_location,
 )
+from app.services.pricing import price_checkout
 
 TimeBucket = Literal[
     "late_night",
@@ -357,15 +358,13 @@ def _compute_usual_orders(
         if not decision.eligible:
             filtered_out += 1
             continue
-        if budget_paise is not None and dish.price_paise > budget_paise:
+        dist_km = haversine_km(location[0], location[1], rest.lat, rest.lng) if location else None
+        total = price_checkout(dish.price_paise, dist_km).total_paise
+        if budget_paise is not None and total > budget_paise:
             filtered_out += 1
             continue
 
-        travel_mins = 15
-        if location is not None:
-            origin_lat, origin_lng, _ = location
-            dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
-            travel_mins = compute_travel_minutes(dist_km)
+        travel_mins = compute_travel_minutes(dist_km) if dist_km is not None else 15
         eta_mins = travel_mins + dish.prep_minutes
         last_iso = st.last_ordered_at.isoformat() if st.last_ordered_at else ""
         suggestions.append(
@@ -415,7 +414,7 @@ def _load_eligible_dishes_in_city(
     )
     out: list[tuple[Restaurant, Dish, int]] = []
     for rest in restaurants:
-        dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
+        dist_km = haversine_km(origin_lat, origin_lng, rest.lat, rest.lng)
         travel_mins = compute_travel_minutes(dist_km)
         for dish in rest.dishes:
             decision = evaluate_dish_eligibility(
@@ -427,7 +426,8 @@ def _load_eligible_dishes_in_city(
             )
             if not decision.eligible:
                 continue
-            if budget_paise is not None and dish.price_paise > budget_paise:
+            total = price_checkout(dish.price_paise, dist_km).total_paise
+            if budget_paise is not None and total > budget_paise:
                 continue
             out.append((rest, dish, travel_mins + dish.prep_minutes))
     return out

@@ -66,7 +66,8 @@ def test_count_first_order_draft_uses_the_cart_budget_for_all_servings() -> None
     constraints = CartConstraintsResponse(
         effective_diet="veg", effective_allergens=[], active_budget=400
     )
-    assert draft.search_arguments(constraints)["max_price"] == 40
+    search_args = draft.search_arguments(constraints)
+    assert search_args["quantity"] == 10 and search_args["max_price"] == 400
     assert draft.affordable_alternatives(
         {"safe_alternatives": [{"price": 39}, {"price": 41}]}, constraints
     ) == [{"price": 39}]
@@ -82,13 +83,20 @@ def test_draft_uses_full_serving_cost_and_excludes_alternatives() -> None:
     constraints = CartConstraintsResponse(
         effective_diet="veg", effective_allergens=["peanut"], active_budget=700
     )
-    assert draft.search_arguments(constraints)["max_price"] == 250
+    search_args = draft.search_arguments(constraints)
+    assert search_args["quantity"] == 2 and search_args["max_price_lt"] == 500
     results = {
         "restaurants": [{"matching_dishes": [
             {"id": "wrong_dish", "name": "Paneer curry", "price": 100, "eligible": True},
-            {"id": "too_costly", "name": "Paneer wraps", "price": 250, "eligible": True},
+            {
+                "id": "too_costly", "name": "Paneer wraps", "price": 240,
+                "estimated_checkout_total": 505, "eligible": True,
+            },
             {"id": "ineligible", "name": "Paneer wraps", "price": 200, "eligible": False},
-            {"id": "eligible", "name": "Paneer wraps", "price": 249, "eligible": True},
+            {
+                "id": "eligible", "name": "Paneer wraps", "price": 230,
+                "estimated_checkout_total": 485, "eligible": True,
+            },
         ]}],
         "safe_alternatives": [{"dish_id": "not_requested", "price": 150}],
     }

@@ -1,3 +1,4 @@
+import { PriceDetails } from "./PriceDetails";
 import { useEffect, useState } from "react";
 import { useOrderEventStream, type OrderStreamState } from "../hooks/useOrderEventStream";
 import { api, ApiError } from "../lib/api";
@@ -54,6 +55,12 @@ function formatReceiptText(order: OrderResponse): string {
       (i) => `  - ${i.quantity}x ${i.dish_name}: ${formatINR(i.line_total)}`,
     ),
     "",
+    ...(order.pricing ? [
+      `Items: ${formatINR(order.subtotal)}`,
+      `Delivery: ${formatINR(order.pricing.delivery_fee)}`,
+      `Platform fee: ${formatINR(order.pricing.platform_fee)}`,
+      `Additional tax: ${formatINR(order.pricing.tax)}`,
+    ] : []),
     `Total: ${formatINR(order.total)}`,
     ...(order.group_order_id ? ["Payment: Pay on Delivery"] : []),
     ...(order.group_order_id && order.delivery_mode
@@ -343,6 +350,9 @@ export function OrdersPanel({
                 <strong className="tabular">{formatINR(item.line_total)}</strong>
               </div>
             ))}
+            {selectedOrder.pricing && (
+              <PriceDetails subtotal={selectedOrder.subtotal} pricing={selectedOrder.pricing} />
+            )}
             <div className="between quote-total-row">
               <strong>Total</strong>
               <strong className="tabular quote-total-val">{formatINR(selectedOrder.total)}</strong>

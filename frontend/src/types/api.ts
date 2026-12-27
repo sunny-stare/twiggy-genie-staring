@@ -62,6 +62,7 @@ export interface ProfileUpdateRequest {
 }
 
 export interface DishSummary {
+  estimated_checkout_total?: number | null;
   id: string;
   restaurant_id: string;
   name: string;
@@ -102,6 +103,7 @@ export interface RestaurantDiscoveryItem {
 }
 
 export interface SafeAlternativeItem {
+  estimated_checkout_total?: number | null;
   dish_id: string;
   restaurant_id: string;
   restaurant_name: string;
@@ -391,7 +393,16 @@ export interface CartConstraintsResponse {
   profile_budget: number | null;
 }
 
+export interface PricingBreakdown {
+  delivery_fee: number;
+  platform_fee: number;
+  tax: number;
+  delivery_fee_estimated: boolean;
+}
+
 export interface CartResponse {
+  total?: number;
+  pricing?: PricingBreakdown;
   id: string;
   restaurant_id: string | null;
   restaurant_name: string | null;
@@ -456,6 +467,7 @@ export interface PreviewItemSnapshot {
 }
 
 export interface PreviewOrderResponse {
+  pricing?: PricingBreakdown | null;
   confirmation_id: string;
   cart_id: string;
   cart_version: number;
@@ -500,6 +512,7 @@ export interface OrderEventResponse {
 }
 
 export interface OrderResponse {
+  pricing?: PricingBreakdown | null;
   id: string;
   confirmation_id: string;
   cart_id: string;

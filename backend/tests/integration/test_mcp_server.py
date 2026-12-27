@@ -217,7 +217,7 @@ async def test_genie_sdk_client_preserves_tool_schemas_and_policy_refusals(
     ) as http:
         response = await http.post(
             "/api/eval/token",
-            json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 5000},
+            json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 5025},
         )
         token = response.raise_for_status().json()["token"]
         http.headers["Authorization"] = f"Bearer {token}"
@@ -240,8 +240,10 @@ async def test_genie_sdk_client_preserves_tool_schemas_and_policy_refusals(
         added = await client.call_tool("add_to_cart", {"dish_id": "D702", "quantity": 2})
         assert added.ok and added.error_code is None
         assert added.data["item_count"] == 2
+        assert added.data["total"] == 5025
         quote = await client.call_tool("preview_order", {})
         assert quote.ok and quote.data["high_value_required"] is True
+        assert quote.data["total"] == added.data["total"]
         blocked = await client.call_tool(
             "place_order", {"confirmation_id": quote.data["confirmation_id"]}
         )
@@ -287,7 +289,7 @@ def test_mcp_full_commerce_flow_isolation_and_error_contracts(
 
     err, preview = _call_tool(client, token_a, "preview_order")
     assert err is False
-    assert preview["total"] == 700
+    assert preview["total"] == 725
     assert preview["high_value_required"] is False
 
     err, order = _call_tool(

@@ -255,6 +255,12 @@ def compute_cart_eta_minutes(distance_km: float, prep_minutes_list: Iterable[int
     return compute_travel_minutes(distance_km) + (max(prep) if prep else 0)
 
 
+def is_city_center_location(city: str, lat: float, lng: float) -> bool:
+    from app.services.weather import CITY_COORDS
+
+    return CITY_COORDS.get(city.strip().lower()) == (lat, lng)
+
+
 def resolve_user_location(
     db: Session, user_id: str, city: str
 ) -> tuple[float, float, bool] | None:

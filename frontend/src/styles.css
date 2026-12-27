@@ -3606,3 +3606,12 @@ button:disabled {
     box-shadow: none !important;
   }
 }
+
+.checkout-price-details {
+  margin: 0.5rem 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.checkout-price-details dd {
+  margin: 0;
+}

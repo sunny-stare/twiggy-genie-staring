@@ -131,7 +131,7 @@ mcp_server = MCPServer(
     name="search_restaurants",
     description=(
         "Search open own-city restaurants with safe dishes matching diet, allergen, "
-        "price, spice, rating, and ETA constraints."
+        "checkout total for the requested quantity, spice, rating, and ETA constraints."
     ),
 )
 def search_restaurants(
@@ -141,6 +141,7 @@ def search_restaurants(
     exclude_allergens: list[str] | None = None,
     query: str | None = None,
     max_price: int | None = None,
+    quantity: int = 1,
     max_price_lt: int | None = None,
     min_rating: float | None = None,
     max_eta: int | None = None,
@@ -158,6 +159,7 @@ def search_restaurants(
             allergens=normalize_allergens(exclude_allergens or []),
             query=query,
             max_price=max_price,
+            quantity=quantity,
             max_price_lt=max_price_lt,
             min_rating=min_rating,
             max_eta=max_eta,

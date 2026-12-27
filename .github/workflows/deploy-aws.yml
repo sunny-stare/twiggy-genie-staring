@@ -27,6 +27,7 @@ on:
           - "false"
 
 permissions:
+  actions: read
   id-token: write
   contents: read
 
@@ -92,6 +93,22 @@ jobs:
         run: |
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
+
+      - name: Wait for CI on this commit
+        if: github.event_name == 'push'
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            result="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push \
+              --limit 1 --json status,conclusion --jq '.[0] | select(.status == "completed") | .conclusion')"
+            case "$result" in
+              success) break ;;
+              "") sleep 10 ;;
+              *) echo "::error::CI finished with $result for $GITHUB_SHA"; exit 1 ;;
+            esac
+          done
 
       - name: Deploy container revision to Lightsail
         id: deploy

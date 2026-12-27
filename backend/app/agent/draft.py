@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from math import ceil
 from typing import Any
 
 from app.schemas.cart import CartConstraintsResponse
@@ -63,9 +62,19 @@ class OrderDraft:
         }
         if self.query:
             args["query"] = self.query
-        budgets = [b for b in (self.budget, constraints.active_budget) if b is not None]
+        if self.quantity > 1:
+            args["quantity"] = self.quantity
+        budgets = [
+            (amount, strict)
+            for amount, strict in (
+                (self.budget, self.strict),
+                (constraints.active_budget, constraints.active_budget_strict),
+            )
+            if amount is not None
+        ]
         if budgets:
-            args["max_price"] = ceil(min(budgets) / self.quantity)
+            amount, strict = min(budgets, key=lambda cap: (cap[0], not cap[1]))
+            args["max_price_lt" if strict else "max_price"] = amount
         return args
 
     def cart_arguments(
@@ -81,7 +90,7 @@ class OrderDraft:
             for dish in restaurant.get("matching_dishes", [])
             if dish.get("eligible") is True
             and (self.query is None or dish_matches_query(dish["name"].lower(), self.query))
-            and self._fits_budget(dish["price"], constraints)
+            and self._fits_budget(dish, constraints)
         ]
         if not matches:
             return None
@@ -107,13 +116,18 @@ class OrderDraft:
     ) -> list[dict[str, Any]]:
         return [
             dish for dish in results.get("safe_alternatives", [])
-            if self._fits_budget(dish["price"], constraints)
+            if self._fits_budget(dish, constraints)
         ]
 
     def _fits_budget(
-        self, price: int | float, constraints: CartConstraintsResponse
+        self, dish: dict[str, Any], constraints: CartConstraintsResponse
     ) -> bool:
-        total_paise = round(price * 100) * self.quantity
+        estimate = dish.get("estimated_checkout_total")
+        total_paise = (
+            round(estimate * 100)
+            if isinstance(estimate, (int, float))
+            else round(dish["price"] * 100) * self.quantity
+        )
         for ceiling, strict in (
             (self.budget, self.strict),
             (constraints.active_budget, constraints.active_budget_strict),

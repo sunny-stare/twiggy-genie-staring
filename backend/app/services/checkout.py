@@ -26,6 +26,7 @@ from app.schemas.order import (
     PreviewOrderRequest,
     PreviewOrderResponse,
 )
+from app.schemas.pricing import PricingBreakdown
 from app.services import cart as cart_svc
 from app.services import identity as identity_svc
 from app.services.lifecycle import CANCELLABLE_STATUSES, next_due_at
@@ -33,9 +34,11 @@ from app.services.policy import (
     compute_cart_eta_minutes,
     evaluate_dish_eligibility,
     haversine_km,
+    is_city_center_location,
     paise_to_rupees_value,
     resolve_user_location,
 )
+from app.services.pricing import CheckoutPrice, price_checkout
 
 PREVIEW_TTL_MINUTES = 5
 HIGH_VALUE_THRESHOLD_PAISE = 200_000  # Exact ₹2,000 is ordinary; > ₹2,000 requires second approval
@@ -94,6 +97,7 @@ def _to_preview_response(conf: OrderConfirmation) -> PreviewOrderResponse:
         items=items,
         subtotal=paise_to_rupees_value(conf.subtotal_paise),
         total=paise_to_rupees_value(conf.total_paise),
+        pricing=_stored_breakdown(conf),
         eta_minutes=conf.eta_minutes,
         is_eta_estimated=conf.is_eta_estimated,
         high_value_required=conf.high_value_required,
@@ -118,6 +122,7 @@ def _to_order_response(order: Order) -> OrderResponse:
         effective_allergens=normalize_allergens(_load_json_list(order.effective_allergens_json)),
         subtotal=paise_to_rupees_value(order.subtotal_paise),
         total=paise_to_rupees_value(order.total_paise),
+        pricing=_stored_breakdown(order),
         eta_minutes=order.eta_minutes,
         is_eta_estimated=order.is_eta_estimated,
         status=order.status,
@@ -163,6 +168,18 @@ def _to_order_response(order: Order) -> OrderResponse:
     )
 
 
+def _stored_breakdown(record: OrderConfirmation | Order) -> PricingBreakdown | None:
+    if record.delivery_fee_paise is None:
+        return None
+    return CheckoutPrice(
+        record.subtotal_paise,
+        record.delivery_fee_paise,
+        record.platform_fee_paise or 0,
+        record.tax_paise or 0,
+        bool(record.delivery_fee_estimated),
+    ).breakdown()
+
+
 def _resolve_address(
     db: Session, user_id: str, city: str
 ) -> tuple[str | None, str, float, float, bool]:
@@ -202,7 +219,7 @@ def _evaluate_cart_snapshot(
 ) -> tuple[
     Restaurant,
     list[dict[str, object]],
-    int,
+    CheckoutPrice,
     int,
     bool,
     str | None,
@@ -278,20 +295,24 @@ def _evaluate_cart_snapshot(
             }
         )
 
-    if not cart_svc._is_within_budget(subtotal_paise, eff_budget_paise, strict=eff_strict):
-        assert eff_budget_paise is not None
-        cart_svc._raise_budget_exceeded(subtotal_paise, eff_budget_paise, strict=eff_strict)
-
     addr_id, addr_summary, origin_lat, origin_lng, is_est = _resolve_address(
         db, user.id, profile.city
     )
     dist_km = haversine_km(origin_lat, origin_lng, rest.lat, rest.lng)
+    pricing = price_checkout(
+        subtotal_paise,
+        dist_km,
+        estimated=is_est or is_city_center_location(profile.city, origin_lat, origin_lng),
+    )
+    if not cart_svc._is_within_budget(pricing.total_paise, eff_budget_paise, strict=eff_strict):
+        assert eff_budget_paise is not None
+        cart_svc._raise_budget_exceeded(pricing.total_paise, eff_budget_paise, strict=eff_strict)
     eta_mins = compute_cart_eta_minutes(dist_km, prep_minutes)
 
     return (
         rest,
         snapshot_items,
-        subtotal_paise,
+        pricing,
         eta_mins,
         is_est,
         addr_id,
@@ -315,7 +336,7 @@ def create_preview(
     (
         rest,
         snapshot_items,
-        subtotal_paise,
+        pricing,
         eta_mins,
         is_est,
         addr_id,
@@ -338,12 +359,16 @@ def create_preview(
         address_summary=addr_summary,
         effective_diet=eff_diet,
         effective_allergens_json=json.dumps(eff_allergens),
-        subtotal_paise=subtotal_paise,
-        total_paise=subtotal_paise,
+        subtotal_paise=pricing.subtotal_paise,
+        total_paise=pricing.total_paise,
+        delivery_fee_paise=pricing.delivery_fee_paise,
+        platform_fee_paise=pricing.platform_fee_paise,
+        tax_paise=pricing.tax_paise,
+        delivery_fee_estimated=pricing.delivery_fee_estimated,
         eta_minutes=eta_mins,
         is_eta_estimated=is_est,
         items_snapshot_json=json.dumps(snapshot_items),
-        high_value_required=subtotal_paise > HIGH_VALUE_THRESHOLD_PAISE,
+        high_value_required=pricing.total_paise > HIGH_VALUE_THRESHOLD_PAISE,
         high_value_approved_at=None,
         status="pending",
         consumed_at=None,
@@ -578,7 +603,7 @@ def place_order(
     (
         rest,
         snapshot_items,
-        subtotal_paise,
+        pricing,
         eta_mins,
         is_est,
         _addr_id,
@@ -588,7 +613,12 @@ def place_order(
         _profile_version,
     ) = _evaluate_cart_snapshot(db, user, cart)
 
-    if subtotal_paise != conf.total_paise:
+    if (
+        pricing.subtotal_paise != conf.subtotal_paise
+        or pricing.total_paise != conf.total_paise
+        or pricing.breakdown() != _stored_breakdown(conf)
+        or conf.address_id != _addr_id
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -596,7 +626,7 @@ def place_order(
                 "message": (
                     f"Price changed since preview: quoted "
                     f"₹{paise_to_rupees_value(conf.total_paise)}, current "
-                    f"₹{paise_to_rupees_value(subtotal_paise)}"
+                    f"₹{paise_to_rupees_value(pricing.total_paise)}"
                 ),
             },
         )
@@ -667,8 +697,12 @@ def place_order(
             address_summary=addr_summary,
             effective_diet=eff_diet,
             effective_allergens_json=json.dumps(eff_allergens),
-            subtotal_paise=subtotal_paise,
-            total_paise=subtotal_paise,
+            subtotal_paise=pricing.subtotal_paise,
+            total_paise=pricing.total_paise,
+            delivery_fee_paise=pricing.delivery_fee_paise,
+            platform_fee_paise=pricing.platform_fee_paise,
+            tax_paise=pricing.tax_paise,
+            delivery_fee_estimated=pricing.delivery_fee_estimated,
             eta_minutes=eta_mins,
             is_eta_estimated=is_est,
             status="PLACED",
@@ -708,7 +742,7 @@ def place_order(
                 status="PLACED",
                 message=(
                     f"Order placed from {rest.name} for "
-                    f"₹{paise_to_rupees_value(subtotal_paise)}"
+                    f"₹{paise_to_rupees_value(pricing.total_paise)}"
                 ),
                 created_at=now,
             )

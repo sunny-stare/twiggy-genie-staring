@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.identity import DietType
+from app.schemas.pricing import PricingBreakdown
 
 
 class CartItemResponse(BaseModel):
@@ -42,6 +43,8 @@ class CartResponse(BaseModel):
     items: list[CartItemResponse]
     item_count: int
     subtotal: int | float
+    total: int | float
+    pricing: PricingBreakdown
     eta_minutes: int | None = None
     is_eta_estimated: bool = True
     serving_status: str | None = None
@@ -108,6 +111,7 @@ class CartSwapAlternative(BaseModel):
     spice_delta: int
     eta_delta: int
     projected_subtotal: int | float
+    projected_total: int | float
     fits_budget: bool
     reason: str
 
@@ -124,4 +128,5 @@ class CartSwapAlternativesResponse(BaseModel):
     goal: str
     authorized_budget: int | float | None = None
     current_subtotal: int | float
+    current_total: int | float
     alternatives: list[CartSwapAlternative] = Field(default_factory=list)

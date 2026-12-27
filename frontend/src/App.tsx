@@ -583,8 +583,12 @@ export default function App() {
   const showDesktopCartRail = tab !== "orders" && tab !== "cart";
   const floatingBudgetCap =
     cart?.constraints.active_budget ?? cart?.constraints.profile_budget ?? null;
-  const floatingOverBudget =
-    floatingBudgetCap !== null && cart !== null && cart.subtotal > floatingBudgetCap;
+  const floatingTotal = cart?.total ?? cart?.subtotal ?? 0;
+  const floatingOverBudget = cartCount > 0 && floatingBudgetCap !== null && (
+    cart?.constraints.active_budget_strict
+      ? floatingTotal >= floatingBudgetCap
+      : floatingTotal > floatingBudgetCap
+  );
   const latestCartItem =
     cart && cart.items.length > 0 ? cart.items[cart.items.length - 1] : null;
   const floatingCartSubtitle =
@@ -844,7 +848,7 @@ export default function App() {
             setShowGenieDrawer(false);
             setTab("cart");
           }}
-          aria-label={`View cart: ${cartCount} ${cartCount === 1 ? "item" : "items"}, ${formatINR(cart.subtotal)}. ${floatingCartSubtitle}`}
+          aria-label={`View cart: ${cartCount} ${cartCount === 1 ? "item" : "items"}, ${formatINR(cart.total ?? cart.subtotal)}. ${floatingCartSubtitle}`}
         >
           <span className="floating-cart-info">
             <span className="floating-cart-top">
@@ -854,7 +858,7 @@ export default function App() {
               <span className="floating-cart-sep" aria-hidden="true">
                 ·
               </span>
-              <span className="floating-cart-total tabular">{formatINR(cart.subtotal)}</span>
+              <span className="floating-cart-total tabular">{formatINR(cart.total ?? cart.subtotal)}</span>
               {floatingOverBudget && (
                 <span className="floating-cart-warn">Over cap</span>
               )}

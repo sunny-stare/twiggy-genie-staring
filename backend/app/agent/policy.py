@@ -514,7 +514,8 @@ def normalize_search_signature(arguments: dict[str, Any]) -> str:
     )
     return (
         f"c={city}|d={diet}|cu={cuisine}|q={query}"
-        f"|p={max_p}|plt={max_plt}|e={max_eta}|a={','.join(allergens)}"
+        f"|qty={arguments.get('quantity', 1)}|p={max_p}|plt={max_plt}|e={max_eta}"
+        f"|a={','.join(allergens)}"
         f"|rating={arguments.get('min_rating')}|min_spice={arguments.get('min_spice')}"
         f"|max_spice={arguments.get('max_spice')}|spicy={arguments.get('spicy')}"
     )

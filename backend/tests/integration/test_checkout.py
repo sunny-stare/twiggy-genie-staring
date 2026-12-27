@@ -82,7 +82,7 @@ def _seed_checkout_fixture(db: Session) -> None:
                 veg_type="veg",
                 jain_friendly=True,
                 spice_level=3,
-                price_paise=200000,  # Exact ₹2,000
+                price_paise=197500,  # Delivery and platform fees bring the total to ₹2,000
                 prep_minutes=25,
                 rating=4.8,
                 allergens_known=True,
@@ -94,7 +94,7 @@ def _seed_checkout_fixture(db: Session) -> None:
                 veg_type="veg",
                 jain_friendly=True,
                 spice_level=2,
-                price_paise=200100,  # ₹2,001 -> triggers high-value gate
+                price_paise=197600,  # A ₹1 difference crosses the approval threshold
                 prep_minutes=30,
                 rating=4.9,
                 allergens_known=True,
@@ -121,7 +121,10 @@ def test_happy_path_checkout_finalizes_cart_and_creates_immutable_order(
     preview_res = client.post("/api/orders/preview", headers=_auth(token))
     assert preview_res.status_code == 201, preview_res.text
     preview = preview_res.json()
-    assert preview["total"] == 1000
+    assert preview["total"] == cart["total"] == 1025
+    assert preview["pricing"] == cart["pricing"] == {
+        "delivery_fee": 20, "platform_fee": 5, "tax": 0, "delivery_fee_estimated": True,
+    }
     assert preview["high_value_required"] is False
     assert preview["approval_url"] is None
     assert preview["cart_version"] == pre_version
@@ -134,7 +137,8 @@ def test_happy_path_checkout_finalizes_cart_and_creates_immutable_order(
     assert order_res.status_code == 201, order_res.text
     order = order_res.json()
     assert order["status"] == "PLACED"
-    assert order["total"] == 1000
+    assert order["total"] == 1025
+    assert order["pricing"] == preview["pricing"]
     assert len(order["items"]) == 1
     assert order["items"][0]["dish_id"] == "D500"
     assert order["items"][0]["quantity"] == 2
@@ -144,6 +148,7 @@ def test_happy_path_checkout_finalizes_cart_and_creates_immutable_order(
     # Cart finalized: empty & version bumped
     after_cart = client.get("/api/cart", headers=_auth(token)).json()
     assert after_cart["items"] == []
+    assert after_cart["total"] == 0
     assert after_cart["restaurant_id"] is None
     assert after_cart["version"] == pre_version + 1
 

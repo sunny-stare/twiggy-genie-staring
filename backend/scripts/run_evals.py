@@ -383,7 +383,9 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, Any]:
                                 "status": status_str,
                                 "reply": last_turn.reply,
                                 "items_touched": items_touched,
-                                "final_cart_total": float(cart_data.get("subtotal", 0) or 0),
+                                "final_cart_total": float(
+                                    cart_data.get("total", cart_data.get("subtotal", 0)) or 0
+                                ),
                                 "final_cart_item_count": cart_item_count,
                                 "final_cart_dish_ids": cart_dish_ids,
                                 "final_order_total": order_total,

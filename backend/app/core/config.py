@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -43,6 +43,7 @@ class Settings(BaseSettings):
         return self
 
     allowed_origins: str = "http://localhost:5173,http://localhost:8000"
+    checkout_item_tax_bps: int = Field(default=0, ge=0, le=10_000)
     dataset_dir: str = "./data/raw/twiggy_genie_v1"
 
     mcp_path: str = "/mcp"

@@ -1,3 +1,4 @@
+import { PriceDetails } from "./PriceDetails";
 import { useMemo, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import { formatINR } from "../lib/events";
@@ -160,11 +161,10 @@ export function CartDrawer({
   }
 
   const budgetLimit = cart?.constraints.active_budget ?? cart?.constraints.profile_budget ?? null;
-  const overBudgetDelta =
-    budgetLimit !== null && cart && cart.subtotal > budgetLimit
-      ? cart.subtotal - budgetLimit
-      : 0;
-  const overBudget = overBudgetDelta > 0;
+  const total = cart?.total ?? cart?.subtotal ?? 0;
+  const overBudgetDelta = budgetLimit === null ? 0 : Math.max(0, total - budgetLimit);
+  const atStrictLimit = Boolean(cart?.constraints.active_budget_strict && total === budgetLimit);
+  const overBudget = Boolean(cart?.item_count && (overBudgetDelta > 0 || atStrictLimit));
 
   const filteredSwapOptions = useMemo(() => {
     const q = swapQuery.trim().toLowerCase();
@@ -401,15 +401,18 @@ export function CartDrawer({
             </div>
 
             <div className="cart-summary-footer">
+              {cart.pricing && <PriceDetails subtotal={cart.subtotal} pricing={cart.pricing} />}
               <div className="between" style={{ marginBottom: "0.6rem" }}>
-                <strong>Subtotal</strong>
-                <strong className="tabular cart-subtotal">{formatINR(cart.subtotal)}</strong>
+                <strong>Checkout total</strong>
+                <strong className="tabular cart-subtotal">{formatINR(cart.total ?? cart.subtotal)}</strong>
               </div>
 
               {overBudget && (
                 <div className="banner banner-error" style={{ marginBottom: "0.55rem", flexDirection: "column", gap: "0.35rem" }}>
                   <span className="tabular">
-                    <strong>{formatINR(overBudgetDelta)}</strong> over your{" "}
+                    {atStrictLimit ? "Checkout must be below " : (
+                      <><strong>{formatINR(overBudgetDelta)}</strong> over your{" "}</>
+                    )}
                     <strong>{formatINR(budgetLimit)}</strong> budget cap.
                   </span>
                   <div className="row" style={{ gap: "0.4rem", flexWrap: "wrap" }}>
@@ -441,7 +444,7 @@ export function CartDrawer({
                 </div>
               )}
 
-              {cart.subtotal > 2000 && (
+              {(cart.total ?? cart.subtotal) > 2000 && (
                 <div className="banner banner-warn" style={{ marginBottom: "0.55rem" }}>
                   <IconShield size={15} style={{ flexShrink: 0, marginTop: "0.1rem" }} />
                   <span>Orders over ₹2,000 require an extra high-value approval step.</span>
@@ -457,7 +460,7 @@ export function CartDrawer({
                 {busy
                   ? "Loading quote…"
                   : overBudget
-                    ? `Remove ${formatINR(overBudgetDelta)} to checkout`
+                    ? (atStrictLimit ? "Adjust cart to checkout" : `Remove ${formatINR(overBudgetDelta)} to checkout`)
                     : "Review checkout quote"}
               </button>
             </div>

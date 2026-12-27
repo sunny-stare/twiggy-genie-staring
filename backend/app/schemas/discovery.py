@@ -20,6 +20,7 @@ class SearchRestaurantsRequest(BaseModel):
     diet: DietType | None = None
     allergens: list[str] = Field(default_factory=list)
     query: str | None = None
+    quantity: int = Field(default=1, ge=1, le=50)
     max_price: int | None = Field(default=None, ge=0)
     max_price_lt: int | None = Field(default=None, ge=0)
     min_rating: float | None = Field(default=None, ge=0.0, le=5.0)
@@ -39,6 +40,7 @@ class DishSummary(BaseModel):
     jain_friendly: bool
     spice_level: int
     price: int | float
+    estimated_checkout_total: int | float | None = None
     prep_minutes: int
     eta_minutes: int
     rating: float
@@ -86,6 +88,7 @@ class SafeAlternativeItem(BaseModel):
     jain_friendly: bool
     spice_level: int
     price: int | float
+    estimated_checkout_total: int | float | None = None
     eta_minutes: int
     rating: float
     allergens: list[str]

@@ -1,3 +1,4 @@
+import { PriceDetails } from "./PriceDetails";
 import { useState } from "react";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { api, ApiError } from "../lib/api";
@@ -148,8 +149,9 @@ export function QuoteModal({
               <strong className="tabular">{formatINR(item.line_total)}</strong>
             </div>
           ))}
+          {preview.pricing && <PriceDetails subtotal={preview.subtotal} pricing={preview.pricing} />}
           <div className="between quote-total-row">
-            <strong>Total <small>(items only)</small></strong>
+            <strong>Total</strong>
             <strong className="tabular quote-total-val">{formatINR(preview.total)}</strong>
           </div>
         </div>

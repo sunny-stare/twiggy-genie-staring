@@ -23,6 +23,7 @@ from app.services.policy import (
     paise_to_rupees_value,
     resolve_user_location,
 )
+from app.services.pricing import price_checkout
 
 _SIDE_HINTS = (
     "raita",
@@ -276,12 +277,13 @@ def build_meal_combos(
         mains_sorted = sorted(mains, key=lambda x: (-x.rating, x.price_paise, x.id))
         sides_sorted = sorted(sides, key=lambda x: (x.price_paise, -x.rating, x.id))
 
+        dist_km = haversine_km(location[0], location[1], rest.lat, rest.lng) if location else None
         best_pair: tuple[Dish, Dish, int] | None = None
         for m in mains_sorted[:8]:
             for s in sides_sorted[:8]:
                 if m.id == s.id:
                     continue
-                total_paise = m.price_paise + s.price_paise
+                total_paise = price_checkout(m.price_paise + s.price_paise, dist_km).total_paise
                 if total_paise <= cap_paise:
                     if best_pair is None or total_paise > best_pair[2]:
                         best_pair = (m, s, total_paise)
@@ -290,8 +292,7 @@ def build_meal_combos(
             continue
         m_dish, s_dish, total_paise = best_pair
         eta_val: int | None = None
-        if location is not None:
-            dist_km = haversine_km(location[0], location[1], rest.lat, rest.lng)
+        if dist_km is not None:
             eta_val = compute_cart_eta_minutes(dist_km, [m_dish.prep_minutes, s_dish.prep_minutes])
         remaining_paise = cap_paise - total_paise
         side_label = "Side / Treat" if _is_side_or_sweet(s_dish) else "Add-on"

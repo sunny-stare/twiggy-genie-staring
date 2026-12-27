@@ -202,7 +202,7 @@ def test_favorites_recheck_policy_and_meal_combos(
     combos = combo_res.json()["combos"]
     assert len(combos) >= 1
     first = combos[0]
-    assert first["total"] <= 350
+    assert sum(item["price"] for item in first["items"]) < first["total"] <= 350
     item_ids = {i["dish_id"] for i in first["items"]}
     assert "D_PNUT" not in item_ids
     assert {"D_MAIN", "D_SIDE"} == item_ids

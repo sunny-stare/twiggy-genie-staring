@@ -299,7 +299,7 @@ export function DiscoveryPanel({
             </select>
           </div>
           <div className="field">
-            <label htmlFor="disc-price">Max price (₹)</label>
+            <label htmlFor="disc-price">Max checkout total (₹)</label>
             <input
               id="disc-price"
               className="input"
@@ -598,7 +598,7 @@ export function DiscoveryPanel({
                           <span className="badge badge-ok">Safe</span>
                         </div>
                         <span className="muted">
-                          {alt.restaurant_name} · {alt.cuisine} · {formatINR(alt.price)} · ~
+                          {alt.restaurant_name} · {alt.cuisine} · {formatINR(alt.estimated_checkout_total ?? alt.price)} estimated total · ~
                           {alt.eta_minutes} min
                         </span>
                         <div className="row">
@@ -714,6 +714,11 @@ export function DiscoveryPanel({
                         </span>
                         <div className="dish-footer">
                           <strong className="tabular dish-price">{formatINR(d.price)}</strong>
+                          {d.estimated_checkout_total != null && (
+                            <small className="muted">
+                              {formatINR(d.estimated_checkout_total)} estimated checkout
+                            </small>
+                          )}
                           <div className="row" style={{ gap: "0.35rem" }}>
                             <button
                               type="button"

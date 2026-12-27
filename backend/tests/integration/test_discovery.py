@@ -54,21 +54,42 @@ def test_d0001_jain_ineligible_and_price_boundary_343(
     assert d0001_veg["eligible"] is True
     assert d0001_veg["price"] == 343
 
-    # Inclusive price boundary at 343 includes D0001
+    estimates = client.get(
+        "/api/restaurants", headers=veg_headers,
+        params={"query": "Mysore Masala Dosa", "limit": 100},
+    ).json()
+    candidate = next(
+        dish for restaurant in estimates["restaurants"]
+        for dish in restaurant["matching_dishes"] if dish["id"] == "D0001"
+    )
+    total = candidate["estimated_checkout_total"]
+    assert total > 343
+
+    multiple = client.get(
+        "/api/restaurants", headers=veg_headers,
+        params={"query": "Mysore Masala Dosa", "limit": 100, "quantity": 2},
+    ).json()
+    double = next(
+        dish for restaurant in multiple["restaurants"]
+        for dish in restaurant["matching_dishes"] if dish["id"] == "D0001"
+    )
+    assert double["estimated_checkout_total"] == total + 343
+
+    # Inclusive checkout limit includes D0001.
     res_inc = client.get(
         "/api/restaurants",
         headers=veg_headers,
-        params={"query": "Mysore Masala Dosa", "max_price": 343, "limit": 100},
+        params={"query": "Mysore Masala Dosa", "max_price": total, "limit": 100},
     )
     assert res_inc.status_code == 200
     inc_ids = {d["id"] for r in res_inc.json()["restaurants"] for d in r["matching_dishes"]}
     assert "D0001" in inc_ids
 
-    # Strict price boundary under 343 excludes D0001
+    # Strict checkout limit excludes D0001.
     res_lt = client.get(
         "/api/restaurants",
         headers=veg_headers,
-        params={"query": "Mysore Masala Dosa", "max_price_lt": 343, "limit": 100},
+        params={"query": "Mysore Masala Dosa", "max_price_lt": total, "limit": 100},
     )
     assert res_lt.status_code == 200
     lt_ids = {d["id"] for r in res_lt.json()["restaurants"] for d in r["matching_dishes"]}

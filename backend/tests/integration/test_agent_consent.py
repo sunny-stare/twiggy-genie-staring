@@ -426,7 +426,7 @@ async def test_place_order_schema_hidden_until_turn_consent_granted(
     assert t1.state == "PREVIEW_PENDING"
     assert len(seen_t1_tools) == 1
     assert "place_order" not in seen_t1_tools[0]
-    assert "₹228 checkout preview" in t1.reply
+    assert "₹253 checkout preview" in t1.reply
     assert "1 × Paneer Biryani" in t1.reply
 
     seen_t2_tools: list[str] = []

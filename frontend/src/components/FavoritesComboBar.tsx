@@ -133,7 +133,7 @@ export function FavoritesComboBar({
           <IconSparkles size={14} />
           {comboLoading
             ? "Building combos…"
-            : `Complete meal under ${formatINR(profile.budget ?? 500)}`}
+            : `Complete meal up to ${formatINR(profile.budget ?? 500)}`}
         </button>
         {comboOpen && (
           <button

@@ -86,14 +86,20 @@ def verify_database_invariants(db: Session) -> dict[str, Any]:
             )
         else:
             items_sum = sum(i.line_total_paise for i in o_items)
-            if items_sum != order.total_paise or order.subtotal_paise != order.total_paise:
+            expected_total = items_sum + sum((
+                order.delivery_fee_paise or 0,
+                order.platform_fee_paise or 0,
+                order.tax_paise or 0,
+            ))
+            if items_sum != order.subtotal_paise or expected_total != order.total_paise:
                 violations.append(
                     {
                         "check": "order_totals_match_items",
                         "order_id": order.id,
                         "detail": (
                             f"Order total_paise={order.total_paise}, "
-                            f"subtotal_paise={order.subtotal_paise}, items_sum={items_sum}"
+                            f"subtotal_paise={order.subtotal_paise}, items_sum={items_sum}, "
+                            f"expected_total={expected_total}"
                         ),
                     }
                 )

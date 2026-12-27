@@ -269,7 +269,7 @@ def test_double_240_under_300_fails_without_mutation(
     )
     assert patch_res.status_code == 409
     assert patch_res.json()["detail"]["code"] == "BUDGET_EXCEEDED"
-    assert patch_res.json()["detail"]["projected_total"] == 480
+    assert patch_res.json()["detail"]["projected_total"] == 505
 
     # Verify original state and version survived untouched
     after = client.get("/api/cart", headers=_auth_header(token)).json()
@@ -278,15 +278,15 @@ def test_double_240_under_300_fails_without_mutation(
     assert after["items"][0]["quantity"] == 1
 
 
-def test_strict_price_boundary_at_343(client: TestClient, db_session: Session) -> None:
-    """M1 drill: strict 'under ₹343' rejects ₹343; inclusive 'up to ₹343' accepts ₹343."""
+def test_strict_checkout_price_boundary_at_368(client: TestClient, db_session: Session) -> None:
+    """Strict bounds exclude exact totals with fees, while inclusive bounds allow them."""
     _seed_cart_fixture(db_session)
     token, _ = _signup_user(client, email="boundary@example.com", diet="jain", budget=500)
 
     strict_res = client.post(
         "/api/cart/items",
         headers=_auth_header(token),
-        json={"dish_id": "D101", "quantity": 1, "max_budget_lt": 343},
+        json={"dish_id": "D101", "quantity": 1, "max_budget_lt": 368},
     )
     assert strict_res.status_code == 409
     assert strict_res.json()["detail"]["code"] == "BUDGET_EXCEEDED"
@@ -297,12 +297,13 @@ def test_strict_price_boundary_at_343(client: TestClient, db_session: Session) -
     inclusive_res = client.post(
         "/api/cart/items",
         headers=_auth_header(token),
-        json={"dish_id": "D101", "quantity": 1, "max_budget": 343},
+        json={"dish_id": "D101", "quantity": 1, "max_budget": 368},
     )
     assert inclusive_res.status_code == 200, inclusive_res.text
     cart = inclusive_res.json()
     assert cart["subtotal"] == 343
-    assert cart["constraints"]["active_budget"] == 343
+    assert cart["total"] == 368
+    assert cart["constraints"]["active_budget"] == 368
     assert cart["constraints"]["active_budget_strict"] is False
 
 

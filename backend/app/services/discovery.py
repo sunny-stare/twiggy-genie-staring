@@ -31,6 +31,7 @@ from app.services.policy import (
     resolve_effective_diet,
     resolve_user_location,
 )
+from app.services.pricing import price_checkout
 
 _DESSERT_TERMS: tuple[str, ...] = (
     "gulab jamun",
@@ -194,7 +195,7 @@ def search_restaurants(
     policy_blocked_info: list[str] = []
 
     for rest in restaurants:
-        dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
+        dist_km = haversine_km(origin_lat, origin_lng, rest.lat, rest.lng)
         travel_mins = compute_travel_minutes(dist_km)
         rest_name_matches = (
             query_term is not None
@@ -239,7 +240,7 @@ def search_restaurants(
                         minutes_until_close=None,
                         minutes_until_open=rest_serving.minutes_until_open,
                         closing_warning=rest_serving.closing_warning,
-                        distance_km=dist_km,
+                        distance_km=round(dist_km, 3),
                         travel_minutes=travel_mins,
                         min_eta_minutes=0,
                         is_eta_estimated=is_estimated,
@@ -276,8 +277,9 @@ def search_restaurants(
                 if not dish_matches_query(dish.name.lower(), query_term):
                     continue
 
+            total = price_checkout(dish.price_paise * req.quantity, dist_km).total_paise
             if not check_price_bounds(
-                dish.price_paise,
+                total,
                 max_price_paise=max_price_paise,
                 max_price_lt_paise=max_price_lt_paise,
             ):
@@ -300,6 +302,7 @@ def search_restaurants(
                             jain_friendly=dish.jain_friendly,
                             spice_level=dish.spice_level,
                             price=paise_to_rupees_value(dish.price_paise),
+                            estimated_checkout_total=paise_to_rupees_value(total),
                             eta_minutes=eta_mins,
                             rating=dish.rating,
                             allergens=normalize_allergens([a.allergen for a in dish.allergens]),
@@ -328,6 +331,7 @@ def search_restaurants(
                     jain_friendly=dish.jain_friendly,
                     spice_level=dish.spice_level,
                     price=paise_to_rupees_value(dish.price_paise),
+                    estimated_checkout_total=paise_to_rupees_value(total),
                     prep_minutes=dish.prep_minutes,
                     eta_minutes=eta_mins,
                     rating=dish.rating,
@@ -373,7 +377,7 @@ def search_restaurants(
                 minutes_until_close=serving.minutes_until_close,
                 minutes_until_open=serving.minutes_until_open,
                 closing_warning=serving.closing_warning,
-                distance_km=dist_km,
+                distance_km=round(dist_km, 3),
                 travel_minutes=travel_mins,
                 min_eta_minutes=min_eta,
                 is_eta_estimated=is_estimated,
@@ -406,7 +410,7 @@ def search_restaurants(
             alt_stmt = alt_stmt.where(Restaurant.rating >= req.min_rating)
         candidates: list[SafeAlternativeItem] = []
         for rest in db.scalars(alt_stmt).all():
-            dist_km = round(haversine_km(origin_lat, origin_lng, rest.lat, rest.lng), 3)
+            dist_km = haversine_km(origin_lat, origin_lng, rest.lat, rest.lng)
             travel_mins = compute_travel_minutes(dist_km)
             for dish in rest.dishes:
                 decision = evaluate_dish_eligibility(
@@ -420,8 +424,9 @@ def search_restaurants(
                 )
                 if not decision.eligible:
                     continue
+                total = price_checkout(dish.price_paise * req.quantity, dist_km).total_paise
                 if not check_price_bounds(
-                    dish.price_paise,
+                    total,
                     max_price_paise=max_price_paise,
                     max_price_lt_paise=max_price_lt_paise,
                 ):
@@ -444,6 +449,7 @@ def search_restaurants(
                         jain_friendly=dish.jain_friendly,
                         spice_level=dish.spice_level,
                         price=paise_to_rupees_value(dish.price_paise),
+                        estimated_checkout_total=paise_to_rupees_value(total),
                         eta_minutes=eta_mins,
                         rating=dish.rating,
                         allergens=normalize_allergens([a.allergen for a in dish.allergens]),
@@ -462,7 +468,9 @@ def search_restaurants(
     over_budget_matches: list[SafeAlternativeItem] = []
     if not limited and over_budget_candidates:
         over_budget_candidates.sort(
-            key=lambda d: (float(d.price), -d.rating, d.eta_minutes, d.dish_id)
+            key=lambda d: (
+                float(d.estimated_checkout_total or d.price), -d.rating, d.eta_minutes, d.dish_id
+            )
         )
         seen_ob_rests: set[str] = set()
         for cand in over_budget_candidates:
@@ -505,7 +513,8 @@ def search_restaurants(
             empty_msg = (
                 f"No eligible open-restaurant dishes match this request {price_cap_txt} "
                 f"in {user_city}. Matching eligible options exist above the budget — "
-                f"the closest is {closest.name} at {closest.restaurant_name} (₹{closest.price}). "
+                f"the closest is {closest.name} at {closest.restaurant_name} "
+                f"(estimated ₹{closest.estimated_checkout_total} including fees). "
                 "Read-only over_budget_matches are sorted closest-to-budget first with ALL diet, "
                 "allergen, city, spice, and ETA limits preserved (only the price cap was relaxed). "
                 "In this FIRST reply: state plainly that none fit the requested budget, show the "

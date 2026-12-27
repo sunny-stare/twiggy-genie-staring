@@ -177,7 +177,7 @@ def test_budget_exceeded_returns_max_affordable_quantity(
     assert res.status_code == 409
     detail = res.json()["detail"]
     assert detail["code"] == "BUDGET_EXCEEDED"
-    assert detail["projected_total"] == 572
+    assert detail["projected_total"] == 597
     assert detail["authorized_budget"] == 500
     assert detail["unit_price"] == 286
     assert detail["requested_quantity"] == 2
