@@ -536,6 +536,9 @@ export interface OrderResponse {
   cancellation_reason: string | null;
   high_value_approved: boolean;
   payment_method?: string;
+  payment_status?: "DUE" | "VOID" | "COLLECTION_UNVERIFIED" | null;
+  balance_due?: number | null;
+  can_pay_now?: boolean;
   delivery_mode?: GroupDeliveryMode | null;
   group_order_id?: string | null;
   placed_at: string;

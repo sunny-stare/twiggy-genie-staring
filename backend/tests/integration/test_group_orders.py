@@ -306,6 +306,10 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     assert friend_orders[0]["group_order_id"] == gid
     assert friend_orders[0]["payment_method"] == "PAY_ON_DELIVERY"
     assert friend_orders[0]["delivery_mode"] == "JOINT"
+    for order in (host_orders[0], friend_orders[0]):
+        assert order["payment_status"] is None
+        assert order["balance_due"] is None
+        assert order["can_pay_now"] is False
 
     # Double checkout blocked
     dup = client.post(

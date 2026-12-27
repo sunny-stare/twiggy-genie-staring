@@ -1154,7 +1154,9 @@ export function ChatPanel({
 
               <div className="between">
                 <span className="tabular muted chat-order-meta">
-                  {formatINR(ord.total)} · ETA ~{ord.eta_minutes} min
+                  {ord.payment_status === "DUE" && ord.balance_due != null
+                    ? `${formatINR(ord.balance_due)} due on delivery`
+                    : formatINR(ord.total)} · ETA ~{ord.eta_minutes} min
                 </span>
                 {onViewOrder && (
                   <button

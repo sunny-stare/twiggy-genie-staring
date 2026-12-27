@@ -111,6 +111,7 @@ class Order(Base):
     payment_method: Mapped[str] = mapped_column(
         String(32), default="PAY_ON_DELIVERY", nullable=False
     )
+    payment_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     delivery_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     group_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

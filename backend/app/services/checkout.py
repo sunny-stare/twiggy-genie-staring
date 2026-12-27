@@ -21,6 +21,7 @@ from app.schemas.order import (
     OrderEventResponse,
     OrderItemResponse,
     OrderResponse,
+    PaymentStatus,
     PlaceOrderRequest,
     PreviewItemSnapshot,
     PreviewOrderRequest,
@@ -109,6 +110,14 @@ def _to_preview_response(conf: OrderConfirmation) -> PreviewOrderResponse:
 
 
 def _to_order_response(order: Order) -> OrderResponse:
+    personal_pod = order.group_order_id is None and order.payment_method == "PAY_ON_DELIVERY"
+    payment_status = cast(PaymentStatus | None, order.payment_status) if personal_pod else None
+    balance_due = None
+    if payment_status == "DUE":
+        balance_due = paise_to_rupees_value(order.total_paise)
+    elif payment_status == "VOID":
+        balance_due = 0
+
     return OrderResponse(
         id=order.id,
         confirmation_id=order.confirmation_id,
@@ -136,6 +145,13 @@ def _to_order_response(order: Order) -> OrderResponse:
         cancellation_reason=order.cancellation_reason,
         high_value_approved=order.high_value_approved,
         payment_method=order.payment_method,
+        payment_status=payment_status,
+        balance_due=balance_due,
+        can_pay_now=(
+            payment_status == "DUE"
+            and order.total_paise > 0
+            and order.status in ("PLACED", "ACCEPTED", "PREPARING")
+        ),
         delivery_mode=order.delivery_mode,
         group_order_id=order.group_order_id,
         placed_at=_as_utc(order.placed_at),
@@ -706,6 +722,8 @@ def place_order(
             eta_minutes=eta_mins,
             is_eta_estimated=is_est,
             status="PLACED",
+            payment_method="PAY_ON_DELIVERY",
+            payment_status="DUE",
             version=1,
             next_transition_at=next_due_at("PLACED", base_time=now),
             idempotency_key=req.idempotency_key,
@@ -741,8 +759,8 @@ def place_order(
                 event_type="PLACED",
                 status="PLACED",
                 message=(
-                    f"Order placed from {rest.name} for "
-                    f"₹{paise_to_rupees_value(pricing.total_paise)}"
+                    f"Order placed from {rest.name}. "
+                    f"₹{paise_to_rupees_value(pricing.total_paise)} due on delivery."
                 ),
                 created_at=now,
             )

@@ -63,6 +63,13 @@ function formatReceiptText(order: OrderResponse): string {
     ] : []),
     `Total: ${formatINR(order.total)}`,
     ...(order.group_order_id ? ["Payment: Pay on Delivery"] : []),
+    ...(order.payment_status === "DUE" && order.balance_due != null
+      ? [`Payment: ${formatINR(order.balance_due)} due on delivery`]
+      : []),
+    ...(order.payment_status === "VOID" ? ["Payment: No amount due"] : []),
+    ...(order.payment_status === "COLLECTION_UNVERIFIED"
+      ? ["Payment: Cash collection unverified"]
+      : []),
     ...(order.group_order_id && order.delivery_mode
       ? [`Group delivery mode: ${order.delivery_mode === "SOLO" ? "Solo" : "Joint"}`]
       : []),
@@ -282,6 +289,17 @@ export function OrdersPanel({
                 )}
                 {selectedOrder.group_order_id && selectedOrder.payment_method === "PAY_ON_DELIVERY" && (
                   <span className="badge badge-neutral">Pay on Delivery</span>
+                )}
+                {selectedOrder.payment_status === "DUE" && selectedOrder.balance_due != null && (
+                  <span className="badge badge-neutral">
+                    {formatINR(selectedOrder.balance_due)} due on delivery
+                  </span>
+                )}
+                {selectedOrder.payment_status === "VOID" && (
+                  <span className="badge badge-neutral">No amount due</span>
+                )}
+                {selectedOrder.payment_status === "COLLECTION_UNVERIFIED" && (
+                  <span className="badge badge-neutral">Cash collection unverified</span>
                 )}
               </div>
               {formatEtaCountdown(selectedOrder, nowMs) && (

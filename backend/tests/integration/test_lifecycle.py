@@ -103,6 +103,10 @@ def test_full_lifecycle_progression_and_due_time_gating(
     order_id = str(order["id"])
 
     assert order["status"] == "PLACED"
+    assert order["payment_method"] == "PAY_ON_DELIVERY"
+    assert order["payment_status"] == "DUE"
+    assert order["balance_due"] == order["total"]
+    assert order["can_pay_now"] is True
     assert order["version"] == 1
     assert order["can_cancel"] is True
     assert order["next_transition_at"] is not None
@@ -121,6 +125,13 @@ def test_full_lifecycle_progression_and_due_time_gating(
         refreshed = client.get(f"/api/orders/{order_id}", headers=_auth(token)).json()
         assert refreshed["status"] == expected_status
         assert refreshed["version"] == idx
+        assert refreshed["can_pay_now"] is (expected_status in ("ACCEPTED", "PREPARING"))
+        if expected_status == "DELIVERED":
+            assert refreshed["payment_status"] == "COLLECTION_UNVERIFIED"
+            assert refreshed["balance_due"] is None
+        else:
+            assert refreshed["payment_status"] == "DUE"
+            assert refreshed["balance_due"] == order["total"]
 
         # Calling worker again at the exact same timestamp does not skip another step
         assert advance_due_orders(db_session, now=cur_due) == []
@@ -146,6 +157,23 @@ def test_full_lifecycle_progression_and_due_time_gating(
         "OUT_FOR_DELIVERY",
         "DELIVERED",
     ]
+
+
+def test_legacy_personal_order_does_not_gain_a_payable_balance(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_fixture(db_session)
+    token = _signup(client, email="legacy-pod@example.com")
+    placed = _place_test_order(client, token)
+    legacy = db_session.get(Order, placed["id"])
+    assert legacy is not None
+    legacy.payment_status = None
+    db_session.commit()
+
+    order = client.get(f"/api/orders/{legacy.id}", headers=_auth(token)).raise_for_status().json()
+    assert order["payment_status"] is None
+    assert order["balance_due"] is None
+    assert order["can_pay_now"] is False
 
 
 def test_cancellation_matrix_and_owner_isolation(
@@ -176,6 +204,9 @@ def test_cancellation_matrix_and_owner_isolation(
     assert c1.status_code == 200, c1.text
     body1 = c1.json()
     assert body1["status"] == "CANCELLED"
+    assert body1["payment_status"] == "VOID"
+    assert body1["balance_due"] == 0
+    assert body1["can_pay_now"] is False
     assert body1["can_cancel"] is False
     assert body1["next_transition_at"] is None
     assert body1["cancelled_at"] is not None

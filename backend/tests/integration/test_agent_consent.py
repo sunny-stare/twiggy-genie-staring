@@ -316,7 +316,9 @@ async def test_stale_preview_and_high_value_two_step_approval(
     assert t3.state == "ORDER_PLACED"
     assert t3.pending_confirmation_id is None
     assert any(e["event"] == "order_status" for e in t3.events)
-    assert db_session.query(Order).filter(Order.user_id == uid).count() == 1
+    placed = db_session.query(Order).filter(Order.user_id == uid).one()
+    assert placed.payment_method == "PAY_ON_DELIVERY"
+    assert placed.payment_status == "DUE"
 
 
 async def test_stale_preview_rejected_on_approve_endpoint_after_external_edit(

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from app.schemas.identity import DietType
 from app.schemas.pricing import PricingBreakdown
+
+PaymentStatus = Literal["DUE", "VOID", "COLLECTION_UNVERIFIED"]
 
 
 class PreviewItemSnapshot(BaseModel):
@@ -105,6 +108,9 @@ class OrderResponse(BaseModel):
     cancellation_reason: str | None = None
     high_value_approved: bool
     payment_method: str = "PAY_ON_DELIVERY"
+    payment_status: PaymentStatus | None = None
+    balance_due: int | float | None = None
+    can_pay_now: bool = False
     delivery_mode: str | None = None
     group_order_id: str | None = None
     placed_at: datetime
@@ -140,6 +146,9 @@ class TrackOrderResponse(BaseModel):
     cancellation_reason: str | None = None
     high_value_approved: bool | None = None
     payment_method: str | None = None
+    payment_status: PaymentStatus | None = None
+    balance_due: int | float | None = None
+    can_pay_now: bool | None = None
     delivery_mode: str | None = None
     group_order_id: str | None = None
     placed_at: datetime | None = None

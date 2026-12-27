@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -129,6 +129,14 @@ def advance_order_if_due(
                 version=cur_version + 1,
                 next_transition_at=following_due,
                 delivered_at=delivered_at,
+                payment_status=(
+                    case(
+                        (Order.payment_status == "DUE", "COLLECTION_UNVERIFIED"),
+                        else_=Order.payment_status,
+                    )
+                    if target_status == "DELIVERED"
+                    else Order.payment_status
+                ),
                 updated_at=current_time,
             )
             .execution_options(synchronize_session=False)
@@ -254,6 +262,10 @@ def cancel_order(
                 version=cur_version + 1,
                 next_transition_at=None,
                 cancelled_at=current_time,
+                payment_status=case(
+                    (Order.payment_status == "DUE", "VOID"),
+                    else_=Order.payment_status,
+                ),
                 cancellation_reason=clean_reason,
                 updated_at=current_time,
             )

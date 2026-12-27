@@ -145,6 +145,7 @@ Cost uses published paid-tier list rates (`gemini-3.5-flash-lite`: `$0.30` / `$2
 - Optional `delivery_address` added to signup and profile (API + Alembic `0008_user_address_line` + UI).
 - Group checkout now requires a server-issued `OrderConfirmation` preview, a separate host approval endpoint above `₹2,000` (client `high_value_approved` boolean removed), and live rechecks of every member's diet and allergens at preview, approval, and checkout.
 - Personal checkout includes delivery (₹20 up to 3 km, ₹35 up to 6 km, ₹50 above 6 km), a ₹5 platform fee, and any configured additional item tax. The default assumes tax is included in the catalogue price. City-based delivery is labeled estimated. Cart budgets and high-value approval use the full total. Group orders continue to use dish subtotals.
+- New personal orders are placed as Pay on Delivery with a recorded balance. The Orders API reports online-payment eligibility until dispatch. Cancellation voids the balance, and delivery leaves cash collection unverified. Existing orders without a collection record keep their unknown payment status.
 
 ## Key Limitations
 

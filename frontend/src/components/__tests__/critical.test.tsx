@@ -667,6 +667,31 @@ describe("OrdersPanel — cancel ConfirmDialog & single banner", () => {
     expect(screen.queryByText("Order cancelled.")).not.toBeInTheDocument();
   });
 
+  it("shows the frozen delivery balance for a tracked personal POD order", () => {
+    const order: OrderResponse = {
+      ...BASE_ORDER,
+      payment_method: "PAY_ON_DELIVERY",
+      payment_status: "DUE",
+      balance_due: BASE_ORDER.total,
+      can_pay_now: true,
+    };
+    render(
+      <OrdersPanel
+        token="tok"
+        orders={[order]}
+        selectedOrderId={order.id}
+        onSelectOrder={vi.fn()}
+        onOrderUpdated={vi.fn()}
+        onRefreshOrders={vi.fn().mockResolvedValue(undefined)}
+        onReorderDish={vi.fn().mockResolvedValue(undefined)}
+        onGoToGenie={vi.fn()}
+        onGoToMenu={vi.fn()}
+        streamState="done"
+      />,
+    );
+    expect(screen.getByText("₹2,001 due on delivery")).toBeInTheDocument();
+  });
+
   it("renders Genie and Menu CTAs when orders list is empty", () => {
     render(
       <OrdersPanel
