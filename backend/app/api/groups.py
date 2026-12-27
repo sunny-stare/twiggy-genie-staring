@@ -77,6 +77,37 @@ def remove_item(
     return grp_svc.remove_group_item(db, user, group_id, item_id)
 
 
+@router.post("/{group_id}/confirm", response_model=grp_svc.GroupOrderView)
+def confirm_member_order(
+    group_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> grp_svc.GroupOrderView:
+    user, _ = us
+    return grp_svc.confirm_member_order(db, user, group_id)
+
+
+@router.post("/{group_id}/unconfirm", response_model=grp_svc.GroupOrderView)
+def unconfirm_member_order(
+    group_id: str,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> grp_svc.GroupOrderView:
+    user, _ = us
+    return grp_svc.unconfirm_member_order(db, user, group_id)
+
+
+@router.patch("/{group_id}/delivery-mode", response_model=grp_svc.GroupOrderView)
+def update_delivery_mode(
+    group_id: str,
+    body: grp_svc.UpdateDeliveryModeRequest,
+    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    db: Session = Depends(get_db),  # noqa: B008
+) -> grp_svc.GroupOrderView:
+    user, _ = us
+    return grp_svc.update_delivery_mode(db, user, group_id, body)
+
+
 @router.post(
     "/{group_id}/checkout-preview",
     response_model=grp_svc.GroupCheckoutPreviewResponse,
@@ -84,10 +115,11 @@ def remove_item(
 def preview_checkout(
     group_id: str,
     us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    body: grp_svc.GroupCheckoutPreviewRequest | None = None,
     db: Session = Depends(get_db),  # noqa: B008
 ) -> grp_svc.GroupCheckoutPreviewResponse:
     user, _ = us
-    return grp_svc.preview_group_checkout(db, user, group_id)
+    return grp_svc.preview_group_checkout(db, user, group_id, body)
 
 
 @router.post(

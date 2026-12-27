@@ -232,11 +232,23 @@ export interface RecommendationsResponse {
   weather_picks?: WeatherPickSuggestion[];
 }
 
+export type GroupDeliveryMode = "JOINT" | "SOLO";
+export type GroupPaymentMethod = "PAY_ON_DELIVERY";
+
 export interface GroupMemberView {
   id: string;
+  user_id?: string | null;
   display_label: string;
   is_host: boolean;
   is_me: boolean;
+  is_confirmed?: boolean;
+  confirmed_at?: string | null;
+  restaurant_id?: string | null;
+  restaurant_name?: string | null;
+  item_count?: number;
+  subtotal?: number;
+  eta_minutes?: number | null;
+  placed_order_id?: string | null;
   joined_at: string;
 }
 
@@ -244,6 +256,8 @@ export interface GroupItemView {
   id: string;
   member_id: string;
   member_label: string;
+  restaurant_id?: string | null;
+  restaurant_name?: string | null;
   dish_id: string;
   dish_name: string;
   quantity: number;
@@ -256,11 +270,19 @@ export interface GroupOrderView {
   id: string;
   title: string;
   city: string;
+  delivery_mode?: GroupDeliveryMode;
+  payment_method?: GroupPaymentMethod;
   restaurant_id: string | null;
   restaurant_name: string | null;
   status: string;
   version: number;
   is_host: boolean;
+  my_confirmed?: boolean;
+  all_confirmed?: boolean | null;
+  member_count?: number | null;
+  confirmed_count?: number | null;
+  can_place_order?: boolean;
+  my_total?: number;
   total: number;
   high_value_required: boolean;
   order_id: string | null;
@@ -270,14 +292,30 @@ export interface GroupOrderView {
   items: GroupItemView[];
 }
 
+export interface GroupCheckoutPreviewMemberSummary {
+  member_id: string;
+  user_id: string;
+  display_label: string;
+  restaurant_name: string;
+  item_count: number;
+  subtotal: number;
+  eta_minutes: number;
+  delivery_target: string;
+}
+
 export interface GroupCheckoutPreviewResponse {
   confirmation_id: string;
   group_id: string;
   version: number;
+  delivery_mode?: GroupDeliveryMode;
+  payment_method?: GroupPaymentMethod;
   restaurant_name: string;
   total: number;
   item_count: number;
   eta_minutes: number;
+  min_eta_minutes?: number;
+  max_eta_minutes?: number;
+  member_orders?: GroupCheckoutPreviewMemberSummary[];
   high_value_required: boolean;
   high_value_approved: boolean;
   approval_url?: string | null;
@@ -483,6 +521,9 @@ export interface OrderResponse {
   delivered_at: string | null;
   cancellation_reason: string | null;
   high_value_approved: boolean;
+  payment_method?: string;
+  delivery_mode?: GroupDeliveryMode | null;
+  group_order_id?: string | null;
   placed_at: string;
   items: OrderItemResponse[];
   events: OrderEventResponse[];

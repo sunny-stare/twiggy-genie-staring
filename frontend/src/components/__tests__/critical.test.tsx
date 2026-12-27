@@ -1281,32 +1281,67 @@ describe("G2 preference memory and time-of-day RecommendationsCard", () => {
 });
 
 describe("GroupOrderPanel shared-link ordering", () => {
-  it("creates group with share URL, enforces privacy, and requires host high-value checkbox", async () => {
+  it("host confirms own order, sees member IDs & checkmarks, selects Solo/Joint, and places only after all confirm", async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, "listGroups").mockResolvedValue([]);
-    vi.spyOn(api, "createGroup").mockResolvedValue({
+    const baseGroup = {
       id: "grp_1",
       title: "Friday biryani",
       city: "Bengaluru",
+      delivery_mode: "JOINT" as const,
+      payment_method: "PAY_ON_DELIVERY" as const,
       restaurant_id: "R01",
       restaurant_name: "Spice Hub",
       status: "OPEN",
       version: 2,
       is_host: true,
-      total: 2200,
+      my_confirmed: false,
+      all_confirmed: false,
+      member_count: 2,
+      confirmed_count: 0,
+      can_place_order: false,
+      my_total: 2200,
+      total: 2500,
       high_value_required: true,
       order_id: null,
       expires_at: "2026-12-26T10:00:00Z",
       invite_token: "tok_share_1234567890",
       members: [
-        { id: "m1", display_label: "Host", is_host: true, is_me: true, joined_at: "" },
-        { id: "m2", display_label: "Friend", is_host: false, is_me: false, joined_at: "" },
+        {
+          id: "m1",
+          user_id: "usr_host_1",
+          display_label: "Host",
+          is_host: true,
+          is_me: true,
+          is_confirmed: false,
+          restaurant_id: "R01",
+          restaurant_name: "Spice Hub",
+          item_count: 1,
+          subtotal: 2200,
+          eta_minutes: 30,
+          joined_at: "",
+        },
+        {
+          id: "m2",
+          user_id: "usr_friend_2",
+          display_label: "Friend",
+          is_host: false,
+          is_me: false,
+          is_confirmed: false,
+          restaurant_id: "R02",
+          restaurant_name: "Dosa House",
+          item_count: 1,
+          subtotal: 300,
+          eta_minutes: 18,
+          joined_at: "",
+        },
       ],
       items: [
         {
           id: "i1",
-          member_id: "m2",
-          member_label: "Friend",
+          member_id: "m1",
+          member_label: "Host",
+          restaurant_id: "R01",
+          restaurant_name: "Spice Hub",
           dish_id: "D1",
           dish_name: "Party Platter",
           quantity: 1,
@@ -1315,21 +1350,76 @@ describe("GroupOrderPanel shared-link ordering", () => {
           can_remove: true,
         },
       ],
-    });
+    };
+    const hostConfirmedPending = {
+      ...baseGroup,
+      version: 3,
+      my_confirmed: true,
+      confirmed_count: 1,
+      all_confirmed: false,
+      can_place_order: false,
+      members: [
+        { ...baseGroup.members[0], is_confirmed: true },
+        { ...baseGroup.members[1], is_confirmed: false },
+      ],
+    };
+    const allConfirmedSolo = {
+      ...hostConfirmedPending,
+      version: 4,
+      delivery_mode: "SOLO" as const,
+      confirmed_count: 2,
+      all_confirmed: true,
+      can_place_order: true,
+      members: [
+        { ...baseGroup.members[0], is_confirmed: true },
+        { ...baseGroup.members[1], is_confirmed: true },
+      ],
+    };
     const previewPayload = {
       confirmation_id: "conf_grp_1",
       group_id: "grp_1",
-      version: 2,
-      restaurant_name: "Spice Hub",
-      total: 2200,
-      item_count: 1,
+      version: 4,
+      delivery_mode: "SOLO" as const,
+      payment_method: "PAY_ON_DELIVERY" as const,
+      restaurant_name: "2 restaurants",
+      total: 2500,
+      item_count: 2,
       eta_minutes: 30,
+      min_eta_minutes: 18,
+      max_eta_minutes: 30,
+      member_orders: [
+        {
+          member_id: "m1",
+          user_id: "usr_host_1",
+          display_label: "Host",
+          restaurant_name: "Spice Hub",
+          item_count: 1,
+          subtotal: 2200,
+          eta_minutes: 30,
+          delivery_target: "Host Tower 1",
+        },
+        {
+          member_id: "m2",
+          user_id: "usr_friend_2",
+          display_label: "Friend",
+          restaurant_name: "Dosa House",
+          item_count: 1,
+          subtotal: 300,
+          eta_minutes: 18,
+          delivery_target: "Member's saved address",
+        },
+      ],
       high_value_required: true,
       high_value_approved: false,
       within_host_budget: true,
-      host_budget: 5000,
+      host_budget: 500,
       expires_at: "2026-12-26T10:05:00Z",
     };
+
+    vi.spyOn(api, "listGroups").mockResolvedValue([]);
+    vi.spyOn(api, "createGroup").mockResolvedValue(baseGroup);
+    vi.spyOn(api, "confirmGroupOrder").mockResolvedValue(hostConfirmedPending);
+    vi.spyOn(api, "updateGroupDeliveryMode").mockResolvedValue(allConfirmedSolo);
     vi.spyOn(api, "previewGroupCheckout").mockResolvedValue(previewPayload);
     const approveSpy = vi.spyOn(api, "approveGroupCheckout").mockResolvedValue({
       ...previewPayload,
@@ -1339,7 +1429,7 @@ describe("GroupOrderPanel shared-link ordering", () => {
     render(
       <GroupOrderPanel
         token="tok"
-        profile={{ ...BASE_PROFILE, budget: 5000 }}
+        profile={{ ...BASE_PROFILE, budget: 500 }}
         onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
       />,
     );
@@ -1351,17 +1441,95 @@ describe("GroupOrderPanel shared-link ordering", () => {
     await waitFor(() => {
       expect(screen.getByText(/tok_share_1234567890/)).toBeInTheDocument();
     });
-    await user.click(screen.getByRole("button", { name: /Preview host checkout/i }));
+    // Normal screen before host confirms: friend ID is NOT shown yet
+    expect(screen.queryByText("usr_friend_2")).not.toBeInTheDocument();
+
+    // Host clicks Confirm order -> transitions to Host Confirmation Board
+    await user.click(screen.getByRole("button", { name: /Confirm order/i }));
+    expect(await screen.findByText("usr_host_1")).toBeInTheDocument();
+    expect(screen.getByText("usr_friend_2")).toBeInTheDocument();
+    expect(screen.getByText("Not confirmed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Place order \(waiting/i })).toBeDisabled();
+
+    // Toggle to Solo (mock also returns friend confirmed)
+    await user.click(screen.getByRole("radio", { name: /Solo/i }));
+    const reviewBtn = await screen.findByRole("button", { name: "Place order" });
+    expect(reviewBtn).not.toBeDisabled();
+
+    await user.click(reviewBtn);
     const placeBtn = await screen.findByRole("button", { name: /Place group order/i });
     const approveBtn = screen.getByRole("button", { name: /Approve above ₹2,000/i });
     expect(placeBtn).toBeDisabled();
     expect(approveBtn).toBeDisabled();
     await user.click(screen.getByRole("checkbox"));
-    expect(placeBtn).toBeDisabled();
     expect(approveBtn).not.toBeDisabled();
     await user.click(approveBtn);
     await waitFor(() => expect(approveSpy).toHaveBeenCalledWith("tok", "grp_1", "conf_grp_1"));
     await waitFor(() => expect(placeBtn).not.toBeDisabled());
+  });
+
+  it("non-host sees only 'Your order is saved' after confirming, with no member list or count", async () => {
+    const user = userEvent.setup();
+    const unconfirmedMemberView = {
+      id: "grp_m",
+      title: "Team dinner",
+      city: "Bengaluru",
+      delivery_mode: "JOINT" as const,
+      payment_method: "PAY_ON_DELIVERY" as const,
+      restaurant_id: "R999",
+      restaurant_name: "Deep Ranked Kitchen",
+      status: "OPEN",
+      version: 2,
+      is_host: false,
+      my_confirmed: false,
+      all_confirmed: null,
+      member_count: null,
+      confirmed_count: null,
+      can_place_order: false,
+      my_total: 180,
+      total: 180,
+      high_value_required: false,
+      order_id: null,
+      expires_at: "2026-12-27T10:00:00Z",
+      invite_token: null,
+      members: [
+        { id: "m2", display_label: "You", is_host: false, is_me: true, is_confirmed: false, joined_at: "" },
+      ],
+      items: [
+        {
+          id: "i1",
+          member_id: "m2",
+          member_label: "You",
+          restaurant_id: "R999",
+          restaurant_name: "Deep Ranked Kitchen",
+          dish_id: "D999",
+          dish_name: "Crispy Dosa",
+          quantity: 1,
+          unit_price: 180,
+          line_total: 180,
+          can_remove: true,
+        },
+      ],
+    };
+    vi.spyOn(api, "listGroups").mockResolvedValue([unconfirmedMemberView]);
+    vi.spyOn(api, "confirmGroupOrder").mockResolvedValue({
+      ...unconfirmedMemberView,
+      my_confirmed: true,
+      members: [{ ...unconfirmedMemberView.members[0], is_confirmed: true }],
+    });
+
+    render(
+      <GroupOrderPanel
+        token="tok"
+        profile={BASE_PROFILE}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.click(await screen.findByRole("button", { name: /Confirm order/i }));
+    expect(await screen.findAllByText("Your order is saved")).not.toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /Place order/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Host confirmation status")).not.toBeInTheDocument();
   });
 
   it("queries locked restaurant menu directly when searching dishes", async () => {
@@ -1371,19 +1539,21 @@ describe("GroupOrderPanel shared-link ordering", () => {
         id: "grp_lock",
         title: "ABC",
         city: "Bengaluru",
+        delivery_mode: "JOINT" as const,
+        payment_method: "PAY_ON_DELIVERY" as const,
         restaurant_id: "R999",
         restaurant_name: "Deep Ranked Kitchen",
         status: "OPEN",
         version: 2,
         is_host: false,
+        my_confirmed: false,
         total: 300,
         high_value_required: false,
         order_id: null,
         expires_at: "2026-12-27T10:00:00Z",
         invite_token: null,
         members: [
-          { id: "m1", display_label: "Host", is_host: true, is_me: false, joined_at: "" },
-          { id: "m2", display_label: "You", is_host: false, is_me: true, joined_at: "" },
+          { id: "m2", display_label: "You", is_host: false, is_me: true, is_confirmed: false, joined_at: "" },
         ],
         items: [],
       },
@@ -1436,7 +1606,7 @@ describe("GroupOrderPanel shared-link ordering", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/Locked to Deep Ranked Kitchen/)).toBeInTheDocument();
+      expect(screen.getByText(/Your restaurant: Deep Ranked Kitchen/)).toBeInTheDocument();
     });
     fireEvent.change(screen.getByLabelText("Search dishes for group order"), {
       target: { value: "dosa" },

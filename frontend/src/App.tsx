@@ -719,7 +719,8 @@ export default function App() {
               pendingInviteToken={pendingGroupInvite}
               extraShareTokens={chatCreatedShareTokens}
               onInviteConsumed={handleGroupInviteConsumed}
-              onOrderPlaced={handleOrderPlaced}
+              onOrderPlaced={(order) => handleOrderPlaced(order, true)}
+              onGoToOrders={() => setTab("orders")}
             />
           )}
 

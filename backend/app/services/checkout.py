@@ -130,6 +130,9 @@ def _to_order_response(order: Order) -> OrderResponse:
         delivered_at=_as_utc(order.delivered_at) if order.delivered_at is not None else None,
         cancellation_reason=order.cancellation_reason,
         high_value_approved=order.high_value_approved,
+        payment_method=order.payment_method,
+        delivery_mode=order.delivery_mode,
+        group_order_id=order.group_order_id,
         placed_at=_as_utc(order.placed_at),
         items=[
             OrderItemResponse(

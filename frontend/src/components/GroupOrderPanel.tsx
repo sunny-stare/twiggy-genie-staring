@@ -3,12 +3,13 @@ import { api, ApiError } from "../lib/api";
 import { formatINR } from "../lib/events";
 import type {
   GroupCheckoutPreviewResponse,
+  GroupDeliveryMode,
   GroupOrderView,
   OrderResponse,
   ProfileResponse,
   RestaurantDiscoveryItem,
 } from "../types/api";
-import { IconCopy, IconRefresh, IconShield, IconUsers, IconX } from "./Icons";
+import { IconCheck, IconCopy, IconReceipt, IconRefresh, IconShield, IconUsers, IconX } from "./Icons";
 
 interface GroupOrderPanelProps {
   token: string;
@@ -17,14 +18,21 @@ interface GroupOrderPanelProps {
   extraShareTokens?: Record<string, string>;
   onInviteConsumed?: () => void;
   onOrderPlaced: (order: OrderResponse) => Promise<void>;
+  onGoToOrders?: () => void;
 }
 
 /**
- * Real shared-link collaborative group ordering.
- * - Each friend joins with their OWN account (never shared bearer tokens).
- * - Each member's added dish is validated against their OWN diet/allergen profile.
- * - Other members see only display labels, dishes, quantities, and prices (zero allergy leaks).
- * - Host is single payer; orders > ₹2,000 require explicit second approval checkbox.
+ * Shared-link collaborative group ordering (final revision):
+ * - Each member joins with their own account and picks items from ONE restaurant
+ *   (unlimited items/qty; budget restrictions do not apply).
+ * - Different members may order from different restaurants at different ETAs.
+ * - Payment method is strictly Pay on Delivery only.
+ * - Strict privacy isolation: only the host sees member IDs, count, and checkmarks
+ *   (shown after the host confirms their own order). Non-host members see only
+ *   "Your order is saved" after confirming.
+ * - Host chooses Joint (host's address) or Solo (each member's address) before placing.
+ * - Place order unlocks only after every member (including host) confirms.
+ * - Checkout happens in this tab; placed orders appear in every member's Orders tab.
  */
 export function GroupOrderPanel({
   token,
@@ -33,6 +41,7 @@ export function GroupOrderPanel({
   extraShareTokens,
   onInviteConsumed,
   onOrderPlaced,
+  onGoToOrders,
 }: GroupOrderPanelProps) {
   const [groups, setGroups] = useState<GroupOrderView[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -66,7 +75,7 @@ export function GroupOrderPanel({
     void refreshGroups();
   }, [refreshGroups]);
 
-  // Lightweight 10s poll while viewing an OPEN group order so friends' items appear live.
+  // Lightweight 4s poll while viewing an OPEN group order so confirmations update live.
   useEffect(() => {
     if (!selected || selected.status !== "OPEN") return;
     const id = window.setInterval(() => {
@@ -78,7 +87,7 @@ export function GroupOrderPanel({
         .catch(() => {
           // ignore transient poll error
         });
-    }, 10_000);
+    }, 4_000);
     return () => window.clearInterval(id);
   }, [token, selected?.id, selected?.status]);
 
@@ -86,7 +95,6 @@ export function GroupOrderPanel({
     async (raw: string) => {
       const cleaned = raw.trim();
       if (!cleaned) return;
-      // Accept full URL (`?group=xyz`) or bare invite token
       let invite = cleaned;
       try {
         if (cleaned.includes("group=")) {
@@ -105,7 +113,8 @@ export function GroupOrderPanel({
         setGroups((prev) => [joined, ...prev.filter((g) => g.id !== joined.id)]);
         setSelectedId(joined.id);
         setJoinInput("");
-        setInfo(`Joined "${joined.title}" in ${joined.city}. Add items safe for your own profile.`);
+        setPreview(null);
+        setInfo(`Joined "${joined.title}" in ${joined.city}. Pick your restaurant and confirm your order.`);
       } catch (err) {
         setError(err instanceof ApiError ? err.message : "Could not join group order.");
       } finally {
@@ -131,10 +140,11 @@ export function GroupOrderPanel({
       const created = await api.createGroup(token, title.trim() || "Team lunch");
       setGroups((prev) => [created, ...prev]);
       setSelectedId(created.id);
+      setPreview(null);
       if (created.invite_token) {
         setShareTokens((prev) => ({ ...prev, [created.id]: created.invite_token! }));
       }
-      setInfo("Group created! Share the invite link so friends can add their own safe dishes.");
+      setInfo("Group created! Share the invite link, add your items, and confirm your order.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not create group order.");
     } finally {
@@ -146,10 +156,11 @@ export function GroupOrderPanel({
     e.preventDefault();
     setError(null);
     const needle = dishQuery.trim().toLowerCase();
-    const lockedRest = selected?.restaurant_id;
+    // Lock search strictly to THIS member's chosen restaurant (not group-wide).
+    const myLockedRest = selected?.restaurant_id;
     try {
-      if (lockedRest) {
-        const menu = await api.getMenu(token, lockedRest);
+      if (myLockedRest) {
+        const menu = await api.getMenu(token, myLockedRest);
         const matching = menu.dishes
           .filter((d) => d.eligible && (!needle || d.name.toLowerCase().includes(needle)))
           .map((d) => ({
@@ -236,16 +247,76 @@ export function GroupOrderPanel({
     }
   }
 
+  async function handleConfirmMyOrder() {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const updated = await api.confirmGroupOrder(token, selected.id);
+      setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      setPreview(null);
+      setHvConfirmed(false);
+      setSearchResults([]);
+      if (updated.is_host) {
+        setInfo("Your order is confirmed! Waiting for all members to confirm before placing.");
+      } else {
+        setInfo("Your order is saved.");
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not confirm your order.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUnconfirmMyOrder() {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const updated = await api.unconfirmGroupOrder(token, selected.id);
+      setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      setPreview(null);
+      setHvConfirmed(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not reopen your order.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeliveryModeChange(mode: GroupDeliveryMode) {
+    if (!selected || !selected.is_host || selected.delivery_mode === mode) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api.updateGroupDeliveryMode(token, selected.id, mode);
+      setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      setPreview(null);
+      setHvConfirmed(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update delivery mode.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handlePreviewCheckout() {
     if (!selected) return;
     setBusy(true);
     setError(null);
     setHvConfirmed(false);
     try {
-      const p = await api.previewGroupCheckout(token, selected.id);
+      const p = await api.previewGroupCheckout(
+        token,
+        selected.id,
+        selected.delivery_mode ?? "JOINT",
+      );
       setPreview(p);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not preview group checkout.");
+      setError(err instanceof ApiError ? err.message : "Could not review group checkout.");
     } finally {
       setBusy(false);
     }
@@ -276,11 +347,15 @@ export function GroupOrderPanel({
         selected.id,
         preview.confirmation_id,
         preview.version,
+        preview.delivery_mode ?? selected.delivery_mode ?? "JOINT",
       );
       setPreview(null);
       setHvConfirmed(false);
       await refreshGroups();
       await onOrderPlaced(order);
+      setInfo(
+        `Group order placed (${preview.delivery_mode === "SOLO" ? "Solo" : "Joint"} · Pay on Delivery)! Saved to every member's Orders history.`,
+      );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Group checkout failed.");
       await refreshGroups();
@@ -324,16 +399,30 @@ export function GroupOrderPanel({
     }
   }
 
+  const myMember = selected?.members.find((m) => m.is_me) ?? null;
+  const myItems = selected
+    ? selected.items.filter((it) => (myMember ? it.member_id === myMember.id : !selected.is_host))
+    : [];
+  const mySubtotal =
+    selected?.my_total ?? myItems.reduce((sum, it) => sum + it.line_total, 0);
+  const myConfirmed = Boolean(selected?.my_confirmed);
+  const activeMode: GroupDeliveryMode = selected?.delivery_mode === "SOLO" ? "SOLO" : "JOINT";
+  const allConfirmed = Boolean(selected?.all_confirmed);
+
   return (
     <section className="group-panel" aria-label="Shared-link group ordering">
       <div className="card group-header-card">
-        <div className="row" style={{ gap: "0.45rem" }}>
-          <IconUsers size={18} className="text-accent" />
-          <h2>Group Orders (Shared Link)</h2>
+        <div className="between" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+          <div className="row" style={{ gap: "0.45rem" }}>
+            <IconUsers size={18} className="text-accent" />
+            <h2>Group Orders (Shared Link)</h2>
+          </div>
+          <span className="badge badge-accent">Pay on Delivery only</span>
         </div>
         <p className="muted group-sub">
-          Friends join with their own account. Each item is validated against that member&apos;s own
-          diet &amp; allergen profile — other members never see your allergies or email.
+          Each person picks from one restaurant (no item limit, budget restrictions don&apos;t apply).
+          Different people can order from different restaurants at different ETAs. Only the host
+          can place the group order after everyone confirms.
         </p>
 
         <div className="group-forms">
@@ -392,6 +481,7 @@ export function GroupOrderPanel({
               onClick={() => {
                 setSelectedId(g.id);
                 setPreview(null);
+                setSearchResults([]);
               }}
             >
               {g.title} ({g.status})
@@ -402,12 +492,17 @@ export function GroupOrderPanel({
 
       {selected && (
         <div className="card group-detail-card">
-          <div className="between">
+          <div className="between" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
             <div>
               <h3>{selected.title}</h3>
               <span className="muted group-sub">
                 {selected.city}
-                {selected.restaurant_name ? ` · Locked to ${selected.restaurant_name}` : " · Pick first item to lock restaurant"}
+                {" · "}Pay on Delivery
+                {selected.status === "OPEN" && !myConfirmed
+                  ? selected.restaurant_name
+                    ? ` · Your restaurant: ${selected.restaurant_name}`
+                    : " · Pick your first item to lock your restaurant"
+                  : ""}
                 {" · "}v{selected.version}
               </span>
             </div>
@@ -434,7 +529,7 @@ export function GroupOrderPanel({
             </div>
           </div>
 
-          {shareUrl && selected.status === "OPEN" && (
+          {shareUrl && selected.status === "OPEN" && selected.is_host && (
             <div className="group-share-box">
               <span className="mono group-share-url">{shareUrl}</span>
               <button type="button" className="btn btn-sm" onClick={() => void handleCopy()}>
@@ -444,171 +539,423 @@ export function GroupOrderPanel({
             </div>
           )}
 
-          <div className="group-members">
-            <strong className="group-label">Members ({selected.members.length})</strong>
-            <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap" }}>
-              {selected.members.map((m) => (
-                <span key={m.id} className="badge badge-neutral">
-                  {m.display_label}
-                  {m.is_host ? " (Host)" : ""}
-                  {m.is_me ? " · You" : ""}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          <div className="group-items">
-            <strong className="group-label">
-              Items ({selected.items.length}) · Total {formatINR(selected.total)}
-            </strong>
-            {selected.items.length === 0 ? (
-              <p className="muted group-sub">No items yet. Search dishes safe for your profile below.</p>
-            ) : (
-              <ul className="group-item-list">
-                {selected.items.map((it) => (
-                  <li key={it.id} className="group-item-row">
-                    <div>
-                      <strong>
-                        {it.quantity}× {it.dish_name}
-                      </strong>
-                      <span className="muted group-sub"> · added by {it.member_label}</span>
-                    </div>
-                    <div className="row" style={{ gap: "0.45rem" }}>
-                      <span className="tabular">{formatINR(it.line_total)}</span>
-                      {it.can_remove && (
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn-ghost"
-                          aria-label={`Remove ${it.dish_name}`}
-                          onClick={() => void handleRemoveItem(it.id)}
-                          disabled={busy}
-                        >
-                          <IconX size={14} />
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          {selected.status === "OPEN" && (
-            <div className="group-picker">
-              <strong className="group-label">Add dishes safe for your profile</strong>
-              <form className="group-inline-form" onSubmit={(e) => void handleSearchDishes(e)}>
-                <input
-                  className="input"
-                  value={dishQuery}
-                  onChange={(e) => setDishQuery(e.target.value)}
-                  placeholder="Search safe dishes (e.g. biryani, dosa)"
-                  aria-label="Search dishes for group order"
-                />
-                <button type="submit" className="btn btn-sm">
-                  Search
-                </button>
-              </form>
-              {searchResults.length > 0 && (
-                <div className="group-results">
-                  {searchResults.slice(0, 4).map((r) => (
-                    <div key={r.id} className="group-rest-block">
-                      <span className="muted group-sub">
-                        <strong>{r.name}</strong> · {r.cuisine}
-                      </span>
-                      <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap" }}>
-                        {r.matching_dishes.slice(0, 3).map((d) => (
-                          <button
-                            key={d.id}
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={busy}
-                            onClick={() => void handleAddDish(d.id)}
-                          >
-                            + {d.name} ({formatINR(d.price)})
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+          {/* STATE A: Group order already placed */}
+          {selected.status === "CHECKED_OUT" && (
+            <div className="group-saved-card" role="status">
+              <div className="between" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+                <div className="row" style={{ gap: "0.45rem" }}>
+                  <IconCheck size={16} className="text-ok" />
+                  <strong>
+                    {selected.is_host ? "Group order placed!" : "Order placed by host!"}
+                  </strong>
                 </div>
+                <span className="badge badge-neutral">
+                  {activeMode === "SOLO" ? "Solo delivery" : "Joint delivery"} · Pay on Delivery
+                </span>
+              </div>
+              <p className="muted group-sub">
+                {selected.is_host
+                  ? "Every member's order has been saved to their Orders tab with live tracking."
+                  : "Your order has been saved to your Orders tab with live tracking."}
+              </p>
+              {selected.is_host && (
+                <ul className="group-status-list">
+                  {selected.members.map((m) => (
+                    <li key={m.id} className="group-status-row confirmed">
+                      <div className="row" style={{ gap: "0.45rem" }}>
+                        <span className="group-check-icon" aria-label="Confirmed">
+                          <IconCheck size={13} />
+                        </span>
+                        <code className="mono group-member-id">{m.user_id ?? m.id}</code>
+                        {m.is_me && <span className="badge badge-neutral">Host</span>}
+                      </div>
+                      <span className="muted group-sub">
+                        {m.restaurant_name ?? "—"}
+                        {m.eta_minutes != null ? ` · ~${m.eta_minutes} min` : ""}
+                        {m.subtotal != null ? ` · ${formatINR(m.subtotal)}` : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {!selected.is_host && (
+                <div className="group-own-summary">
+                  <strong className="group-label">
+                    {selected.restaurant_name ?? "Your order"} · {formatINR(mySubtotal)}
+                  </strong>
+                  <ul className="group-item-list">
+                    {myItems.map((it) => (
+                      <li key={it.id} className="group-item-row">
+                        <span>
+                          {it.quantity}× {it.dish_name}
+                        </span>
+                        <span className="tabular">{formatINR(it.line_total)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {onGoToOrders && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ alignSelf: "flex-start" }}
+                  onClick={onGoToOrders}
+                >
+                  <IconReceipt size={14} />
+                  View in Orders tab
+                </button>
               )}
             </div>
           )}
 
-          {selected.is_host && selected.status === "OPEN" && (
-            <div className="group-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={busy || selected.items.length === 0}
-                onClick={() => void handlePreviewCheckout()}
-              >
-                <IconShield size={14} />
-                Preview host checkout
-              </button>
+          {/* STATE B: Cancelled */}
+          {selected.status === "CANCELLED" && (
+            <div className="banner banner-error">
+              <span>This group order was cancelled by the host.</span>
+            </div>
+          )}
+
+          {/* STATE C: OPEN & user has NOT confirmed yet (normal screen for both host and member) */}
+          {selected.status === "OPEN" && !myConfirmed && (
+            <>
+              <div className="group-items">
+                <div className="between">
+                  <strong className="group-label">
+                    Your order ({myItems.reduce((s, it) => s + it.quantity, 0)} items) ·{" "}
+                    {formatINR(mySubtotal)}
+                  </strong>
+                  <span className="muted group-sub">No budget limit · Pay on Delivery</span>
+                </div>
+                {myItems.length === 0 ? (
+                  <p className="muted group-sub">
+                    No items yet. Search dishes safe for your profile below — pick any one restaurant.
+                  </p>
+                ) : (
+                  <ul className="group-item-list">
+                    {myItems.map((it) => (
+                      <li key={it.id} className="group-item-row">
+                        <div>
+                          <strong>
+                            {it.quantity}× {it.dish_name}
+                          </strong>
+                          {it.restaurant_name && (
+                            <span className="muted group-sub"> · {it.restaurant_name}</span>
+                          )}
+                        </div>
+                        <div className="row" style={{ gap: "0.4rem" }}>
+                          <span className="tabular">{formatINR(it.line_total)}</span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            aria-label={`Add one more ${it.dish_name}`}
+                            onClick={() => void handleAddDish(it.dish_id)}
+                            disabled={busy}
+                          >
+                            +1
+                          </button>
+                          {it.can_remove && (
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-ghost"
+                              aria-label={`Remove ${it.dish_name}`}
+                              onClick={() => void handleRemoveItem(it.id)}
+                              disabled={busy}
+                            >
+                              <IconX size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="group-picker">
+                <strong className="group-label">
+                  Add dishes safe for your profile
+                  {selected.restaurant_name ? ` (locked to ${selected.restaurant_name})` : ""}
+                </strong>
+                <form className="group-inline-form" onSubmit={(e) => void handleSearchDishes(e)}>
+                  <input
+                    className="input"
+                    value={dishQuery}
+                    onChange={(e) => setDishQuery(e.target.value)}
+                    placeholder="Search safe dishes (e.g. biryani, dosa)"
+                    aria-label="Search dishes for group order"
+                  />
+                  <button type="submit" className="btn btn-sm">
+                    Search
+                  </button>
+                </form>
+                {searchResults.length > 0 && (
+                  <div className="group-results">
+                    {searchResults.slice(0, 6).map((r) => (
+                      <div key={r.id} className="group-rest-block">
+                        <span className="muted group-sub">
+                          <strong>{r.name}</strong> · {r.cuisine} · ETA ~{r.min_eta_minutes} min
+                        </span>
+                        <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap" }}>
+                          {r.matching_dishes.map((d) => (
+                            <button
+                              key={d.id}
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busy}
+                              onClick={() => void handleAddDish(d.id)}
+                            >
+                              + {d.name} ({formatINR(d.price)})
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="group-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy || myItems.length === 0}
+                  onClick={() => void handleConfirmMyOrder()}
+                >
+                  <IconCheck size={14} />
+                  Confirm order ({formatINR(mySubtotal)})
+                </button>
+                {selected.is_host && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={busy}
+                    onClick={() => void handleCancel()}
+                  >
+                    Cancel group
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* STATE D: OPEN & NON-HOST confirmed -> ONLY "Your order is saved" */}
+          {selected.status === "OPEN" && !selected.is_host && myConfirmed && (
+            <div className="group-saved-card" role="status">
+              <div className="row" style={{ gap: "0.45rem" }}>
+                <span className="group-check-icon" aria-hidden="true">
+                  <IconCheck size={14} />
+                </span>
+                <strong>Your order is saved</strong>
+              </div>
+              <p className="muted group-sub">
+                Pay on Delivery · Your order will appear in your Orders tab once the host places the
+                group order.
+              </p>
+              <div className="group-own-summary">
+                <strong className="group-label">
+                  {selected.restaurant_name ?? "Your restaurant"} · {formatINR(mySubtotal)}
+                </strong>
+                <ul className="group-item-list">
+                  {myItems.map((it) => (
+                    <li key={it.id} className="group-item-row">
+                      <span>
+                        {it.quantity}× {it.dish_name}
+                      </span>
+                      <span className="tabular">{formatINR(it.line_total)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
+                style={{ alignSelf: "flex-start" }}
                 disabled={busy}
-                onClick={() => void handleCancel()}
+                onClick={() => void handleUnconfirmMyOrder()}
               >
-                Cancel group
+                Edit order
               </button>
             </div>
           )}
 
-          {preview && selected.is_host && selected.status === "OPEN" && (
-            <div className="approval-card" role="region" aria-label="Group checkout preview">
-              <div className="between">
-                <strong>Host checkout · {preview.restaurant_name}</strong>
-                <strong className="tabular">{formatINR(preview.total)}</strong>
+          {/* STATE E: OPEN & HOST confirmed -> Member IDs + Checkmarks + Joint/Solo + Place Order */}
+          {selected.status === "OPEN" && selected.is_host && myConfirmed && (
+            <div className="group-host-board" aria-label="Host confirmation status">
+              <div className="between" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+                <div>
+                  <strong className="group-label" style={{ marginBottom: 0 }}>
+                    {allConfirmed
+                      ? "All members confirmed — ready to place order"
+                      : "Waiting for members to confirm"}
+                  </strong>
+                  <span className="muted group-sub">
+                    {selected.confirmed_count ?? 0} / {selected.member_count ?? selected.members.length}{" "}
+                    confirmed
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleUnconfirmMyOrder()}
+                >
+                  Edit my order
+                </button>
               </div>
-              <p className="muted group-sub">
-                {preview.item_count} item(s) · ETA ~{preview.eta_minutes} min · Each member&apos;s
-                items checked against their own diet/allergen profile.
-              </p>
-              {!preview.within_host_budget && (
-                <p className="text-danger">
-                  Exceeds your host budget ({formatINR(preview.host_budget ?? 0)}).
-                </p>
-              )}
-              {preview.high_value_required && !preview.high_value_approved && (
-                <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
-                  <label className="group-hv-check">
-                    <input
-                      type="checkbox"
-                      checked={hvConfirmed}
-                      onChange={(e) => setHvConfirmed(e.target.checked)}
-                    />
-                    I approve this high-value group order (&gt; ₹2,000) as host payer.
-                  </label>
+
+              <ul className="group-status-list">
+                {selected.members.map((m) => (
+                  <li
+                    key={m.id}
+                    className={`group-status-row${m.is_confirmed ? " confirmed" : " pending"}`}
+                  >
+                    <div className="row" style={{ gap: "0.45rem" }}>
+                      {m.is_confirmed ? (
+                        <span className="group-check-icon" aria-label="Confirmed">
+                          <IconCheck size={13} />
+                        </span>
+                      ) : (
+                        <span className="group-pending-spacer" aria-hidden="true" />
+                      )}
+                      <code className="mono group-member-id">{m.user_id ?? m.id}</code>
+                      {m.is_me && <span className="badge badge-neutral">Host</span>}
+                    </div>
+                    {m.is_confirmed ? (
+                      <span className="muted group-sub">
+                        {m.restaurant_name ?? "Confirmed"}
+                        {m.eta_minutes != null ? ` · ~${m.eta_minutes} min` : ""}
+                        {m.subtotal != null ? ` · ${formatINR(m.subtotal)}` : ""}
+                      </span>
+                    ) : (
+                      <span className="muted group-sub">Not confirmed</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+
+              <div className="group-mode-box" role="radiogroup" aria-label="Delivery mode">
+                <strong className="group-label">Delivery mode (before placing)</strong>
+                <div className="group-mode-options">
                   <button
                     type="button"
-                    className="btn btn-sm"
-                    disabled={busy || !hvConfirmed || !preview.within_host_budget}
-                    onClick={() => void handleApproveHighValue()}
+                    role="radio"
+                    aria-checked={activeMode === "JOINT"}
+                    className={`group-mode-btn${activeMode === "JOINT" ? " active" : ""}`}
+                    disabled={busy}
+                    onClick={() => void handleDeliveryModeChange("JOINT")}
                   >
-                    Approve above ₹2,000
+                    <strong>Joint</strong>
+                    <span className="muted group-sub">Send all orders to host&apos;s address</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={activeMode === "SOLO"}
+                    className={`group-mode-btn${activeMode === "SOLO" ? " active" : ""}`}
+                    disabled={busy}
+                    onClick={() => void handleDeliveryModeChange("SOLO")}
+                  >
+                    <strong>Solo</strong>
+                    <span className="muted group-sub">
+                      Send each order to each person&apos;s address
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="group-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy || !allConfirmed}
+                  onClick={() => void handlePreviewCheckout()}
+                >
+                  <IconShield size={14} />
+                  {allConfirmed
+                    ? "Place order"
+                    : "Place order (waiting for everyone to confirm)"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleCancel()}
+                >
+                  Cancel group
+                </button>
+              </div>
+
+              {preview && (
+                <div className="approval-card" role="region" aria-label="Group checkout preview">
+                  <div className="between">
+                    <strong>
+                      Final checkout · {preview.restaurant_name} ·{" "}
+                      {preview.delivery_mode === "SOLO" ? "Solo" : "Joint"}
+                    </strong>
+                    <strong className="tabular">{formatINR(preview.total)}</strong>
+                  </div>
+                  <p className="muted group-sub">
+                    {preview.item_count} item(s) · Pay on Delivery only · ETA{" "}
+                    {preview.min_eta_minutes !== undefined &&
+                    preview.max_eta_minutes !== undefined &&
+                    preview.min_eta_minutes !== preview.max_eta_minutes
+                      ? `${preview.min_eta_minutes}–${preview.max_eta_minutes} min`
+                      : `~${preview.eta_minutes} min`}
+                  </p>
+                  {preview.member_orders && preview.member_orders.length > 0 && (
+                    <ul className="group-item-list">
+                      {preview.member_orders.map((mo) => (
+                        <li key={mo.member_id} className="group-item-row">
+                          <div>
+                            <code className="mono group-member-id">{mo.user_id}</code>
+                            <span className="muted group-sub">
+                              {" "}
+                              · {mo.restaurant_name} · ~{mo.eta_minutes} min · {mo.delivery_target}
+                            </span>
+                          </div>
+                          <span className="tabular">{formatINR(mo.subtotal)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {preview.high_value_required && !preview.high_value_approved && (
+                    <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+                      <label className="group-hv-check">
+                        <input
+                          type="checkbox"
+                          checked={hvConfirmed}
+                          onChange={(e) => setHvConfirmed(e.target.checked)}
+                        />
+                        I approve this high-value group order (&gt; ₹2,000) as host.
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy || !hvConfirmed}
+                        onClick={() => void handleApproveHighValue()}
+                      >
+                        Approve above ₹2,000
+                      </button>
+                    </div>
+                  )}
+                  {preview.high_value_required && preview.high_value_approved && (
+                    <p className="banner banner-ok" style={{ margin: "0.25rem 0" }}>
+                      High-value approval recorded on server.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={
+                      busy || (preview.high_value_required && !preview.high_value_approved)
+                    }
+                    onClick={() => void handleCheckout()}
+                  >
+                    Place group order ({formatINR(preview.total)})
                   </button>
                 </div>
               )}
-              {preview.high_value_required && preview.high_value_approved && (
-                <p className="banner banner-ok" style={{ margin: "0.25rem 0" }}>
-                  High-value approval recorded on server.
-                </p>
-              )}
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={
-                  busy ||
-                  !preview.within_host_budget ||
-                  (preview.high_value_required && !preview.high_value_approved)
-                }
-                onClick={() => void handleCheckout()}
-              >
-                Place group order ({formatINR(preview.total)})
-              </button>
             </div>
           )}
         </div>

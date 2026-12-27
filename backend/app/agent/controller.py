@@ -187,7 +187,7 @@ _GROUP_ORDER_TOOL_SCHEMA: dict[str, Any] = {
                 "group_id": {"type": "string"},
                 "group_title": {"type": "string"},
                 "dish_id": {"type": "string"},
-                "quantity": {"type": "integer", "minimum": 0, "maximum": 20},
+                "quantity": {"type": "integer", "minimum": 0},
             },
             "required": ["action"],
             "additionalProperties": False,

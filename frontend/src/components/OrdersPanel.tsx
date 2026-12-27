@@ -55,6 +55,10 @@ function formatReceiptText(order: OrderResponse): string {
     ),
     "",
     `Total: ${formatINR(order.total)}`,
+    `Payment: ${order.payment_method === "PAY_ON_DELIVERY" ? "Pay on Delivery" : order.payment_method ?? "Pay on Delivery"}`,
+    ...(order.delivery_mode
+      ? [`Group delivery mode: ${order.delivery_mode === "SOLO" ? "Solo" : "Joint"}`]
+      : []),
     `Estimated ETA: ~${order.eta_minutes} min`,
   ];
   return lines.join("\n");
@@ -251,6 +255,16 @@ export function OrdersPanel({
               <h2 style={{ margin: 0, fontSize: "1.12rem" }}>{selectedOrder.restaurant_name}</h2>
               <div className="muted mono truncate-line">
                 {selectedOrder.id} · v{selectedOrder.version}
+              </div>
+              <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap", marginTop: "0.25rem" }}>
+                {selectedOrder.group_order_id && (
+                  <span className="badge badge-accent">
+                    Group · {selectedOrder.delivery_mode === "SOLO" ? "Solo" : "Joint"}
+                  </span>
+                )}
+                {selectedOrder.payment_method === "PAY_ON_DELIVERY" && (
+                  <span className="badge badge-neutral">Pay on Delivery</span>
+                )}
               </div>
               {formatEtaCountdown(selectedOrder, nowMs) && (
                 <div className="eta-countdown tabular">

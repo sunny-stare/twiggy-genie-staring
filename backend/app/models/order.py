@@ -100,6 +100,11 @@ class Order(Base):
     cancellation_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     high_value_approved: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    payment_method: Mapped[str] = mapped_column(
+        String(32), default="PAY_ON_DELIVERY", nullable=False
+    )
+    delivery_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    group_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow

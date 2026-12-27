@@ -101,6 +101,9 @@ class OrderResponse(BaseModel):
     delivered_at: datetime | None = None
     cancellation_reason: str | None = None
     high_value_approved: bool
+    payment_method: str = "PAY_ON_DELIVERY"
+    delivery_mode: str | None = None
+    group_order_id: str | None = None
     placed_at: datetime
     items: list[OrderItemResponse]
     events: list[OrderEventResponse]
@@ -132,6 +135,9 @@ class TrackOrderResponse(BaseModel):
     delivered_at: datetime | None = None
     cancellation_reason: str | None = None
     high_value_approved: bool | None = None
+    payment_method: str | None = None
+    delivery_mode: str | None = None
+    group_order_id: str | None = None
     placed_at: datetime | None = None
     items: list[OrderItemResponse] | None = None
     events: list[OrderEventResponse] | None = None

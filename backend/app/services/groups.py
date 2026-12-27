@@ -3,13 +3,24 @@
 Key invariants:
 - Invite tokens are unguessable (`secrets.token_urlsafe(24)`) and stored SHA-256 hashed.
 - Members join with their OWN authenticated account (never shared bearer tokens).
-- Each member's added dish is validated against that member's OWN diet/allergen profile
-  and the group's locked city & single restaurant.
-- Other members see ONLY `display_label`, `dish_name`, `quantity`, and price — never
-  another member's email, diet, allergens, or budget.
-- Host is single payer: checkout recomputes live prices, enforces host budget &
-  strictly `> ₹2,000` high-value approval, and atomically flips OPEN -> CHECKED_OUT
-  while creating a real host-owned Order tracked by existing SSE lifecycle streams.
+- Each member can order from ONE restaurant (unlimited items/quantities), and DIFFERENT
+  members in the same group may order from DIFFERENT restaurants with different ETAs.
+- Each member's dishes are validated against that member's OWN city, diet, and allergens;
+  budget restrictions do NOT apply when listing/adding/confirming/checking out group orders.
+- Payment method is strictly PAY_ON_DELIVERY only.
+- Privacy isolation:
+  - Non-host members see ONLY their own membership, their own items, and their own total.
+    They NEVER see how many people are in the group, who else joined, or others' items.
+  - Only the host sees all member IDs and confirmation checkmarks (after confirming their own
+    order in the UI), never another member's email, diet, allergens, budget, or private address.
+- Confirmation gate:
+  - Every member (including the host) must confirm their own order before the host can
+    preview or place the group order.
+  - Before placing, the host chooses JOINT (all orders delivered to host's address at
+    checkout time) or SOLO (each order delivered to that member's own address at checkout time).
+  - On checkout, atomic CAS transitions consume the confirmation and flip OPEN -> CHECKED_OUT,
+    creating one real Order per member so every member sees their own order in Orders history
+    with live SSE lifecycle tracking.
 """
 
 from __future__ import annotations
@@ -18,8 +29,9 @@ import hashlib
 import json
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -40,15 +52,19 @@ from app.services.policy import (
     evaluate_dish_eligibility,
     haversine_km,
     paise_to_rupees_value,
-    resolve_user_location,
 )
 
 _GROUP_TTL_HOURS = 2
 _HIGH_VALUE_THRESHOLD_PAISE = 200_000
 
+DeliveryMode = Literal["JOINT", "SOLO"]
+PaymentMethod = Literal["PAY_ON_DELIVERY"]
+
 
 class CreateGroupRequest(BaseModel):
     title: str = Field(default="Team lunch", min_length=1, max_length=120)
+    delivery_mode: DeliveryMode = "JOINT"
+    payment_method: PaymentMethod = "PAY_ON_DELIVERY"
 
 
 class JoinGroupRequest(BaseModel):
@@ -57,7 +73,20 @@ class JoinGroupRequest(BaseModel):
 
 class AddGroupItemRequest(BaseModel):
     dish_id: str = Field(..., min_length=1, max_length=32)
-    quantity: int = Field(default=1, ge=1, le=20)
+    quantity: int = Field(default=1, ge=1)
+
+
+class UpdateDeliveryModeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    delivery_mode: DeliveryMode
+
+
+class GroupCheckoutPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    delivery_mode: DeliveryMode | None = None
+    payment_method: PaymentMethod = "PAY_ON_DELIVERY"
 
 
 class GroupCheckoutRequest(BaseModel):
@@ -65,13 +94,24 @@ class GroupCheckoutRequest(BaseModel):
 
     confirmation_id: str = Field(..., min_length=1, max_length=64)
     expected_version: int = Field(..., ge=1)
+    delivery_mode: DeliveryMode | None = None
+    payment_method: PaymentMethod = "PAY_ON_DELIVERY"
 
 
 class GroupMemberView(BaseModel):
     id: str
+    user_id: str | None = None
     display_label: str
     is_host: bool
     is_me: bool
+    is_confirmed: bool = False
+    confirmed_at: str | None = None
+    restaurant_id: str | None = None
+    restaurant_name: str | None = None
+    item_count: int = 0
+    subtotal: int | float = 0
+    eta_minutes: int | None = None
+    placed_order_id: str | None = None
     joined_at: str
 
 
@@ -79,6 +119,8 @@ class GroupItemView(BaseModel):
     id: str
     member_id: str
     member_label: str
+    restaurant_id: str | None = None
+    restaurant_name: str | None = None
     dish_id: str
     dish_name: str
     quantity: int
@@ -91,11 +133,19 @@ class GroupOrderView(BaseModel):
     id: str
     title: str
     city: str
+    delivery_mode: DeliveryMode = "JOINT"
+    payment_method: PaymentMethod = "PAY_ON_DELIVERY"
     restaurant_id: str | None
     restaurant_name: str | None
     status: str
     version: int
     is_host: bool
+    my_confirmed: bool = False
+    all_confirmed: bool | None = None
+    member_count: int | None = None
+    confirmed_count: int | None = None
+    can_place_order: bool = False
+    my_total: int | float = 0
     total: int | float
     high_value_required: bool
     order_id: str | None
@@ -105,20 +155,54 @@ class GroupOrderView(BaseModel):
     items: list[GroupItemView]
 
 
+class GroupCheckoutPreviewMemberSummary(BaseModel):
+    member_id: str
+    user_id: str
+    display_label: str
+    restaurant_name: str
+    item_count: int
+    subtotal: int | float
+    eta_minutes: int
+    delivery_target: str
+
+
 class GroupCheckoutPreviewResponse(BaseModel):
     confirmation_id: str
     group_id: str
     version: int
+    delivery_mode: DeliveryMode = "JOINT"
+    payment_method: PaymentMethod = "PAY_ON_DELIVERY"
     restaurant_name: str
     total: int | float
     item_count: int
     eta_minutes: int
+    min_eta_minutes: int = 0
+    max_eta_minutes: int = 0
+    member_orders: list[GroupCheckoutPreviewMemberSummary] = Field(default_factory=list)
     high_value_required: bool
     high_value_approved: bool = False
     approval_url: str | None = None
-    within_host_budget: bool
-    host_budget: int | float | None
+    within_host_budget: bool = True
+    host_budget: int | float | None = None
     expires_at: str
+
+
+@dataclass
+class _MemberOrderPlan:
+    member: GroupOrderMember
+    user: User
+    profile: Any
+    restaurant: Restaurant
+    resolved_items: list[tuple[GroupOrderItem, Dish]]
+    total_paise: int
+    max_prep: int
+    item_count: int
+    dest_addr_id: str | None
+    dest_summary: str
+    dest_lat: float
+    dest_lng: float
+    dest_is_est: bool
+    eta_minutes: int
 
 
 def _utcnow() -> datetime:
@@ -142,6 +226,49 @@ def _member_label(db: Session, user: User, fallback_index: int) -> str:
     if profile.display_name and profile.display_name.strip():
         return profile.display_name.strip()[:80]
     return f"Member {fallback_index}"
+
+
+def _member_items(group: GroupOrder, member: GroupOrderMember) -> list[GroupOrderItem]:
+    return [it for it in group.items if it.member_id == member.id]
+
+
+def _effective_member_restaurant(
+    group: GroupOrder, member: GroupOrderMember
+) -> tuple[str | None, str | None]:
+    if member.restaurant_id:
+        return member.restaurant_id, member.restaurant_name
+    for it in group.items:
+        if it.member_id == member.id and it.restaurant_id:
+            return it.restaurant_id, it.restaurant_name
+    return None, None
+
+
+def _estimate_member_eta(
+    db: Session,
+    *,
+    group: GroupOrder,
+    member: GroupOrderMember,
+    items: list[GroupOrderItem],
+    delivery_mode: str,
+) -> int | None:
+    if not items:
+        return None
+    rest_id, _ = _effective_member_restaurant(group, member)
+    if not rest_id:
+        return None
+    rest = db.get(Restaurant, rest_id)
+    if rest is None:
+        return None
+    dish_ids = [it.dish_id for it in items]
+    dishes = list(db.scalars(select(Dish).where(Dish.id.in_(dish_ids))).all())
+    max_prep = max((d.prep_minutes for d in dishes), default=15)
+    target_uid = group.host_user_id if delivery_mode == "JOINT" else member.user_id
+    try:
+        _, _, lat, lng, _ = checkout_svc._resolve_address(db, target_uid, group.city)
+        travel = compute_travel_minutes(round(haversine_km(lat, lng, rest.lat, rest.lng), 3))
+    except HTTPException:
+        travel = 15
+    return travel + max_prep
 
 
 def _load_group_for_member(db: Session, user: User, group_id: str) -> GroupOrder:
@@ -169,49 +296,131 @@ def _serialize_group(
     group: GroupOrder,
     user: User,
     *,
+    db: Session | None = None,
     raw_invite_token: str | None = None,
 ) -> GroupOrderView:
     labels_by_member = {m.id: m.display_label for m in group.members}
-    total_paise = sum(it.line_total_paise for it in group.items)
     is_host = group.host_user_id == user.id
+    my_member = next((m for m in group.members if m.user_id == user.id), None)
+    my_items = [it for it in group.items if it.user_id == user.id]
+    my_total_paise = sum(it.line_total_paise for it in my_items)
+    my_rest_id, my_rest_name = (
+        _effective_member_restaurant(group, my_member) if my_member is not None else (None, None)
+    )
+    my_confirmed = my_member.confirmed_at is not None if my_member is not None else False
+    delivery_mode: DeliveryMode = "SOLO" if group.delivery_mode == "SOLO" else "JOINT"
+
+    def _build_member_view(m: GroupOrderMember, *, expose_id: bool) -> GroupMemberView:
+        m_items = _member_items(group, m)
+        m_rest_id, m_rest_name = _effective_member_restaurant(group, m)
+        m_subtotal_paise = sum(it.line_total_paise for it in m_items)
+        m_eta = (
+            _estimate_member_eta(
+                db,
+                group=group,
+                member=m,
+                items=m_items,
+                delivery_mode=delivery_mode,
+            )
+            if db is not None and m_items
+            else None
+        )
+        return GroupMemberView(
+            id=m.id,
+            user_id=m.user_id if expose_id else None,
+            display_label=m.display_label,
+            is_host=m.user_id == group.host_user_id,
+            is_me=m.user_id == user.id,
+            is_confirmed=m.confirmed_at is not None,
+            confirmed_at=_as_utc(m.confirmed_at).isoformat() if m.confirmed_at else None,
+            restaurant_id=m_rest_id,
+            restaurant_name=m_rest_name,
+            item_count=sum(it.quantity for it in m_items),
+            subtotal=paise_to_rupees_value(m_subtotal_paise),
+            eta_minutes=m_eta,
+            placed_order_id=m.placed_order_id,
+            joined_at=_as_utc(m.joined_at).isoformat(),
+        )
+
+    members_by_id = {m.id: m for m in group.members}
+
+    def _build_item_view(it: GroupOrderItem) -> GroupItemView:
+        owner_member = members_by_id.get(it.member_id)
+        owner_confirmed = owner_member.confirmed_at is not None if owner_member else False
+        return GroupItemView(
+            id=it.id,
+            member_id=it.member_id,
+            member_label=labels_by_member.get(it.member_id, "Member"),
+            restaurant_id=it.restaurant_id,
+            restaurant_name=it.restaurant_name,
+            dish_id=it.dish_id,
+            dish_name=it.dish_name,
+            quantity=it.quantity,
+            unit_price=paise_to_rupees_value(it.unit_price_paise),
+            line_total=paise_to_rupees_value(it.line_total_paise),
+            can_remove=(
+                group.status == "OPEN"
+                and not owner_confirmed
+                and (it.user_id == user.id or is_host)
+            ),
+        )
+
+    if is_host:
+        total_paise = sum(it.line_total_paise for it in group.items)
+        confirmed_count = sum(1 for m in group.members if m.confirmed_at is not None)
+        all_confirmed = len(group.members) > 0 and confirmed_count == len(group.members)
+        return GroupOrderView(
+            id=group.id,
+            title=group.title,
+            city=group.city,
+            delivery_mode=delivery_mode,
+            payment_method="PAY_ON_DELIVERY",
+            restaurant_id=my_rest_id,
+            restaurant_name=my_rest_name,
+            status=group.status,
+            version=group.version,
+            is_host=True,
+            my_confirmed=my_confirmed,
+            all_confirmed=all_confirmed,
+            member_count=len(group.members),
+            confirmed_count=confirmed_count,
+            can_place_order=group.status == "OPEN" and all_confirmed,
+            my_total=paise_to_rupees_value(my_total_paise),
+            total=paise_to_rupees_value(total_paise),
+            high_value_required=total_paise > _HIGH_VALUE_THRESHOLD_PAISE,
+            order_id=(my_member.placed_order_id if my_member else None) or group.order_id,
+            expires_at=_as_utc(group.expires_at).isoformat(),
+            invite_token=raw_invite_token,
+            members=[_build_member_view(m, expose_id=True) for m in group.members],
+            items=[_build_item_view(it) for it in group.items],
+        )
+
+    # STRICT PRIVACY ISOLATION for non-host members:
+    # Return ONLY self in members, ONLY own items, ONLY own total, NEVER group size/confirm state.
     return GroupOrderView(
         id=group.id,
         title=group.title,
         city=group.city,
-        restaurant_id=group.restaurant_id,
-        restaurant_name=group.restaurant_name,
+        delivery_mode=delivery_mode,
+        payment_method="PAY_ON_DELIVERY",
+        restaurant_id=my_rest_id,
+        restaurant_name=my_rest_name,
         status=group.status,
         version=group.version,
-        is_host=is_host,
-        total=paise_to_rupees_value(total_paise),
-        high_value_required=total_paise > _HIGH_VALUE_THRESHOLD_PAISE,
-        order_id=group.order_id,
+        is_host=False,
+        my_confirmed=my_confirmed,
+        all_confirmed=None,
+        member_count=None,
+        confirmed_count=None,
+        can_place_order=False,
+        my_total=paise_to_rupees_value(my_total_paise),
+        total=paise_to_rupees_value(my_total_paise),
+        high_value_required=False,
+        order_id=my_member.placed_order_id if my_member else None,
         expires_at=_as_utc(group.expires_at).isoformat(),
-        invite_token=raw_invite_token,
-        members=[
-            GroupMemberView(
-                id=m.id,
-                display_label=m.display_label,
-                is_host=m.user_id == group.host_user_id,
-                is_me=m.user_id == user.id,
-                joined_at=_as_utc(m.joined_at).isoformat(),
-            )
-            for m in group.members
-        ],
-        items=[
-            GroupItemView(
-                id=it.id,
-                member_id=it.member_id,
-                member_label=labels_by_member.get(it.member_id, "Member"),
-                dish_id=it.dish_id,
-                dish_name=it.dish_name,
-                quantity=it.quantity,
-                unit_price=paise_to_rupees_value(it.unit_price_paise),
-                line_total=paise_to_rupees_value(it.line_total_paise),
-                can_remove=group.status == "OPEN" and (it.user_id == user.id or is_host),
-            )
-            for it in group.items
-        ],
+        invite_token=None,
+        members=[_build_member_view(my_member, expose_id=False)] if my_member else [],
+        items=[_build_item_view(it) for it in my_items],
     )
 
 
@@ -231,6 +440,72 @@ def _assert_open_and_unexpired(group: GroupOrder) -> None:
         )
 
 
+def _validate_member_dish(
+    db: Session,
+    user: User,
+    group: GroupOrder,
+    member: GroupOrderMember,
+    dish_id: str,
+) -> tuple[Dish, Restaurant]:
+    profile = identity_svc.get_profile(db, user)
+    if profile.city.strip().lower() != group.city.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CITY_MISMATCH",
+                "message": (
+                    f"This group order is in {group.city}. "
+                    f"Your profile city is {profile.city}."
+                ),
+            },
+        )
+    dish = db.scalar(
+        select(Dish).options(selectinload(Dish.allergens)).where(Dish.id == dish_id.strip())
+    )
+    if dish is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "DISH_NOT_FOUND", "message": f"Dish {dish_id} not found."},
+        )
+    rest = db.get(Restaurant, dish.restaurant_id)
+    if rest is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "RESTAURANT_NOT_FOUND", "message": "Restaurant not found."},
+        )
+    # Budget restrictions intentionally do NOT apply in group orders.
+    # Diet, allergen, city, and restaurant-open safety rules remain strictly enforced.
+    decision = evaluate_dish_eligibility(
+        dish,
+        rest,
+        user_city=group.city,
+        user_diet=profile.diet,
+        user_allergens=profile.allergens,
+    )
+    if not decision.eligible:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": decision.error_code or "INELIGIBLE_DISH",
+                "message": decision.reason or "Dish violates your active dietary/allergen policy.",
+            },
+        )
+
+    member_rest_id, member_rest_name = _effective_member_restaurant(group, member)
+    if member_rest_id is not None and member_rest_id != rest.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "RESTAURANT_CONFLICT",
+                "message": (
+                    f"You can only order from {member_rest_name} in this group order. "
+                    "Remove your items first to switch restaurants."
+                ),
+            },
+        )
+    return dish, rest
+
+
 def create_group(db: Session, host: User, req: CreateGroupRequest) -> GroupOrderView:
     profile = identity_svc.get_profile(db, host)
     raw_token = secrets.token_urlsafe(24)
@@ -241,6 +516,8 @@ def create_group(db: Session, host: User, req: CreateGroupRequest) -> GroupOrder
         title=req.title.strip(),
         invite_token_hash=_hash_token(raw_token),
         city=profile.city,
+        delivery_mode=req.delivery_mode,
+        payment_method="PAY_ON_DELIVERY",
         status="OPEN",
         version=1,
         expires_at=now + timedelta(hours=_GROUP_TTL_HOURS),
@@ -259,7 +536,7 @@ def create_group(db: Session, host: User, req: CreateGroupRequest) -> GroupOrder
     db.add(host_member)
     db.commit()
     loaded = _load_group_for_member(db, host, group.id)
-    return _serialize_group(loaded, host, raw_invite_token=raw_token)
+    return _serialize_group(loaded, host, db=db, raw_invite_token=raw_token)
 
 
 def list_my_groups(db: Session, user: User) -> list[GroupOrderView]:
@@ -279,12 +556,12 @@ def list_my_groups(db: Session, user: User) -> list[GroupOrderView]:
             .limit(10)
         ).all()
     )
-    return [_serialize_group(g, user) for g in groups]
+    return [_serialize_group(g, user, db=db) for g in groups]
 
 
 def get_group(db: Session, user: User, group_id: str) -> GroupOrderView:
     group = _load_group_for_member(db, user, group_id)
-    return _serialize_group(group, user)
+    return _serialize_group(group, user, db=db)
 
 
 def join_group(db: Session, user: User, req: JoinGroupRequest) -> GroupOrderView:
@@ -303,7 +580,7 @@ def join_group(db: Session, user: User, req: JoinGroupRequest) -> GroupOrderView
 
     existing = next((m for m in group.members if m.user_id == user.id), None)
     if existing is not None:
-        return _serialize_group(group, user)
+        return _serialize_group(group, user, db=db)
 
     user_profile = identity_svc.get_profile(db, user)
     if user_profile.city.strip().lower() != group.city.strip().lower():
@@ -330,7 +607,7 @@ def join_group(db: Session, user: User, req: JoinGroupRequest) -> GroupOrderView
     group.updated_at = _utcnow()
     db.commit()
     loaded = _load_group_for_member(db, user, group.id)
-    return _serialize_group(loaded, user)
+    return _serialize_group(loaded, user, db=db)
 
 
 def add_group_item(
@@ -347,74 +624,28 @@ def add_group_item(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "FORBIDDEN", "message": "Not a member of this group order."},
         )
-
-    dish = db.scalar(
-        select(Dish).options(selectinload(Dish.allergens)).where(Dish.id == req.dish_id.strip())
-    )
-    if dish is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "DISH_NOT_FOUND", "message": f"Dish {req.dish_id} not found."},
-        )
-    rest = db.get(Restaurant, dish.restaurant_id)
-    if rest is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "RESTAURANT_NOT_FOUND", "message": "Restaurant not found."},
-        )
-
-    # Validate strictly against THIS MEMBER's own city, diet & allergens (privacy-preserving!)
-    profile = identity_svc.get_profile(db, user)
-    if profile.city.strip().lower() != group.city.strip().lower():
+    if member.confirmed_at is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
-                "code": "CITY_MISMATCH",
-                "message": (
-                    f"This group order is in {group.city}. "
-                    f"Your profile city is {profile.city}."
-                ),
-            },
-        )
-    decision = evaluate_dish_eligibility(
-        dish,
-        rest,
-        user_city=group.city,
-        user_diet=profile.diet,
-        user_allergens=profile.allergens,
-    )
-    if not decision.eligible:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": decision.error_code or "INELIGIBLE_DISH",
-                "message": decision.reason or "Dish violates your active dietary/allergen policy.",
+                "code": "ORDER_CONFIRMED",
+                "message": "Your order is confirmed. Click 'Edit order' before changing items.",
             },
         )
 
-    if group.restaurant_id is not None and group.restaurant_id != rest.id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "RESTAURANT_CONFLICT",
-                "message": (
-                    f"Group order is locked to {group.restaurant_name}. "
-                    "Add items from the same restaurant."
-                ),
-            },
-        )
+    dish, rest = _validate_member_dish(db, user, group, member, req.dish_id)
+    if member.restaurant_id is None:
+        member.restaurant_id = rest.id
+        member.restaurant_name = rest.name
 
-    if group.restaurant_id is None:
-        group.restaurant_id = rest.id
-        group.restaurant_name = rest.name
-
-    line_total = dish.price_paise * req.quantity
     existing_item = next(
         (it for it in group.items if it.user_id == user.id and it.dish_id == dish.id),
         None,
     )
     if existing_item is not None:
         existing_item.quantity += req.quantity
+        existing_item.restaurant_id = rest.id
+        existing_item.restaurant_name = rest.name
         existing_item.unit_price_paise = dish.price_paise
         existing_item.line_total_paise = existing_item.quantity * dish.price_paise
     else:
@@ -425,10 +656,12 @@ def add_group_item(
                 member_id=member.id,
                 user_id=user.id,
                 dish_id=dish.id,
+                restaurant_id=rest.id,
+                restaurant_name=rest.name,
                 dish_name=dish.name,
                 quantity=req.quantity,
                 unit_price_paise=dish.price_paise,
-                line_total_paise=line_total,
+                line_total_paise=dish.price_paise * req.quantity,
                 created_at=_utcnow(),
             )
         )
@@ -437,7 +670,7 @@ def add_group_item(
     group.updated_at = _utcnow()
     db.commit()
     loaded = _load_group_for_member(db, user, group.id)
-    return _serialize_group(loaded, user)
+    return _serialize_group(loaded, user, db=db)
 
 
 def set_group_item_quantity(
@@ -448,10 +681,10 @@ def set_group_item_quantity(
     quantity: int,
 ) -> GroupOrderView:
     """Set exact quantity (0 removes) for THIS member's dish in an open same-city group."""
-    if quantity < 0 or quantity > 20:
+    if quantity < 0:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"code": "VALIDATION_ERROR", "message": "quantity must be between 0 and 20."},
+            detail={"code": "VALIDATION_ERROR", "message": "quantity must be 0 or greater."},
         )
     group = _load_group_for_member(db, user, group_id)
     _assert_open_and_unexpired(group)
@@ -460,6 +693,14 @@ def set_group_item_quantity(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "FORBIDDEN", "message": "Not a member of this group order."},
+        )
+    if member.confirmed_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "ORDER_CONFIRMED",
+                "message": "Your order is confirmed. Click 'Edit order' before changing items.",
+            },
         )
 
     clean_dish_id = dish_id.strip()
@@ -478,64 +719,15 @@ def set_group_item_quantity(
             )
         return remove_group_item(db, user, group.id, existing_item.id)
 
-    profile = identity_svc.get_profile(db, user)
-    if profile.city.strip().lower() != group.city.strip().lower():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "CITY_MISMATCH",
-                "message": (
-                    f"This group order is in {group.city}. "
-                    f"Your profile city is {profile.city}."
-                ),
-            },
-        )
-    dish = db.scalar(
-        select(Dish).options(selectinload(Dish.allergens)).where(Dish.id == clean_dish_id)
-    )
-    if dish is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "DISH_NOT_FOUND", "message": f"Dish {clean_dish_id} not found."},
-        )
-    rest = db.get(Restaurant, dish.restaurant_id)
-    if rest is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "RESTAURANT_NOT_FOUND", "message": "Restaurant not found."},
-        )
-    decision = evaluate_dish_eligibility(
-        dish,
-        rest,
-        user_city=group.city,
-        user_diet=profile.diet,
-        user_allergens=profile.allergens,
-    )
-    if not decision.eligible:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": decision.error_code or "INELIGIBLE_DISH",
-                "message": decision.reason or "Dish violates your active dietary/allergen policy.",
-            },
-        )
-    if group.restaurant_id is not None and group.restaurant_id != rest.id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "RESTAURANT_CONFLICT",
-                "message": (
-                    f"Group order is locked to {group.restaurant_name}. "
-                    "Add items from the same restaurant."
-                ),
-            },
-        )
-    if group.restaurant_id is None:
-        group.restaurant_id = rest.id
-        group.restaurant_name = rest.name
+    dish, rest = _validate_member_dish(db, user, group, member, clean_dish_id)
+    if member.restaurant_id is None:
+        member.restaurant_id = rest.id
+        member.restaurant_name = rest.name
 
     if existing_item is not None:
         existing_item.quantity = quantity
+        existing_item.restaurant_id = rest.id
+        existing_item.restaurant_name = rest.name
         existing_item.unit_price_paise = dish.price_paise
         existing_item.line_total_paise = quantity * dish.price_paise
     else:
@@ -546,6 +738,8 @@ def set_group_item_quantity(
                 member_id=member.id,
                 user_id=user.id,
                 dish_id=dish.id,
+                restaurant_id=rest.id,
+                restaurant_name=rest.name,
                 dish_name=dish.name,
                 quantity=quantity,
                 unit_price_paise=dish.price_paise,
@@ -557,7 +751,7 @@ def set_group_item_quantity(
     group.updated_at = _utcnow()
     db.commit()
     loaded = _load_group_for_member(db, user, group.id)
-    return _serialize_group(loaded, user)
+    return _serialize_group(loaded, user, db=db)
 
 
 def get_active_group_summaries_for_agent(db: Session, user: User) -> list[dict[str, Any]]:
@@ -583,14 +777,19 @@ def get_active_group_summaries_for_agent(db: Session, user: User) -> list[dict[s
     for g in groups:
         if _as_utc(g.expires_at) <= now:
             continue
+        my_member = next((m for m in g.members if m.user_id == user.id), None)
+        my_rest_id, my_rest_name = (
+            _effective_member_restaurant(g, my_member) if my_member else (None, None)
+        )
         out.append(
             {
                 "id": g.id,
                 "title": g.title,
                 "city": g.city,
-                "restaurant_id": g.restaurant_id,
-                "restaurant_name": g.restaurant_name,
+                "restaurant_id": my_rest_id,
+                "restaurant_name": my_rest_name,
                 "is_host": g.host_user_id == user.id,
+                "is_confirmed": my_member.confirmed_at is not None if my_member else False,
                 "my_items": [
                     {
                         "dish_id": it.dish_id,
@@ -624,22 +823,178 @@ def remove_group_item(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "FORBIDDEN", "message": "You can only remove your own items."},
         )
+    owner_member = next((m for m in group.members if m.id == item.member_id), None)
+    if owner_member is not None and owner_member.confirmed_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "ORDER_CONFIRMED",
+                "message": "This order is already confirmed and cannot be modified.",
+            },
+        )
 
     db.delete(item)
     db.flush()
-    remaining = [it for it in group.items if it.id != item_id]
-    if not remaining:
-        group.restaurant_id = None
-        group.restaurant_name = None
+    remaining_for_member = [
+        it for it in group.items if it.id != item_id and it.member_id == item.member_id
+    ]
+    if owner_member is not None and not remaining_for_member:
+        owner_member.restaurant_id = None
+        owner_member.restaurant_name = None
     group.version += 1
     group.updated_at = _utcnow()
     db.commit()
     loaded = _load_group_for_member(db, user, group.id)
-    return _serialize_group(loaded, user)
+    return _serialize_group(loaded, user, db=db)
+
+
+def confirm_member_order(db: Session, user: User, group_id: str) -> GroupOrderView:
+    """Confirm the authenticated member's own selection in an open group order."""
+    group = _load_group_for_member(db, user, group_id)
+    _assert_open_and_unexpired(group)
+    member = next((m for m in group.members if m.user_id == user.id), None)
+    if member is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Not a member of this group order."},
+        )
+    my_items = _member_items(group, member)
+    if not my_items:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "EMPTY_MEMBER_ORDER",
+                "message": "Add at least one item before confirming your order.",
+            },
+        )
+
+    profile = identity_svc.get_profile(db, user)
+    if profile.city.strip().lower() != group.city.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "CITY_MISMATCH",
+                "message": (
+                    f"This group order is in {group.city}. "
+                    f"Your profile city is {profile.city}."
+                ),
+            },
+        )
+
+    member_rest_id: str | None = None
+    member_rest_name: str | None = None
+    for it in my_items:
+        dish = db.scalar(
+            select(Dish).options(selectinload(Dish.allergens)).where(Dish.id == it.dish_id)
+        )
+        if dish is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "DISH_UNAVAILABLE", "message": f"{it.dish_name} is unavailable."},
+            )
+        rest = db.get(Restaurant, dish.restaurant_id)
+        if rest is None or not rest.is_open:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "RESTAURANT_CLOSED",
+                    "message": "Selected restaurant is closed and cannot accept orders.",
+                },
+            )
+        if member_rest_id is None:
+            member_rest_id = rest.id
+            member_rest_name = rest.name
+        elif member_rest_id != rest.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "RESTAURANT_CONFLICT",
+                    "message": "All items in your order must be from a single restaurant.",
+                },
+            )
+        decision = evaluate_dish_eligibility(
+            dish,
+            rest,
+            user_city=group.city,
+            user_diet=profile.diet,
+            user_allergens=profile.allergens,
+        )
+        if not decision.eligible:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": decision.error_code or "INELIGIBLE_DISH",
+                    "message": decision.reason
+                    or f"'{it.dish_name}' violates your active dietary/allergen policy.",
+                },
+            )
+        it.restaurant_id = rest.id
+        it.restaurant_name = rest.name
+
+    member.restaurant_id = member_rest_id
+    member.restaurant_name = member_rest_name
+    member.confirmed_at = _utcnow()
+    group.version += 1
+    group.updated_at = _utcnow()
+    db.commit()
+    loaded = _load_group_for_member(db, user, group.id)
+    return _serialize_group(loaded, user, db=db)
+
+
+def unconfirm_member_order(db: Session, user: User, group_id: str) -> GroupOrderView:
+    """Allow a member (or host) to reopen their own selection before final placement."""
+    group = _load_group_for_member(db, user, group_id)
+    _assert_open_and_unexpired(group)
+    member = next((m for m in group.members if m.user_id == user.id), None)
+    if member is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Not a member of this group order."},
+        )
+    if member.confirmed_at is not None:
+        member.confirmed_at = None
+        group.version += 1
+        group.updated_at = _utcnow()
+        db.commit()
+    loaded = _load_group_for_member(db, user, group.id)
+    return _serialize_group(loaded, user, db=db)
+
+
+def update_delivery_mode(
+    db: Session, host: User, group_id: str, req: UpdateDeliveryModeRequest
+) -> GroupOrderView:
+    """Host-only toggle between JOINT (host's address) and SOLO (each member's address)."""
+    group = _load_group_for_member(db, host, group_id)
+    if group.host_user_id != host.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "HOST_ONLY", "message": "Only the host can change delivery mode."},
+        )
+    _assert_open_and_unexpired(group)
+    if group.delivery_mode != req.delivery_mode:
+        group.delivery_mode = req.delivery_mode
+        group.version += 1
+        group.updated_at = _utcnow()
+        db.commit()
+    loaded = _load_group_for_member(db, host, group.id)
+    return _serialize_group(loaded, host, db=db)
 
 
 def _group_conf_prefix(group_id: str) -> str:
     return f"Group:{group_id} "
+
+
+def _extract_conf_delivery_mode(conf: OrderConfirmation, group_id: str) -> DeliveryMode | None:
+    prefix = _group_conf_prefix(group_id)
+    if not conf.address_summary.startswith(prefix):
+        return None
+    rest = conf.address_summary[len(prefix) :].strip()
+    token = rest.split(" ", 1)[0].upper() if rest else ""
+    if token == "SOLO":
+        return "SOLO"
+    if token == "JOINT":
+        return "JOINT"
+    return None
 
 
 def _load_and_validate_group_confirmation(
@@ -695,111 +1050,261 @@ def _load_and_validate_group_confirmation(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "code": "GROUP_VERSION_CONFLICT",
-                "message": "Group cart changed since preview — please preview again.",
+                "message": "Group order changed since preview — please preview again.",
             },
         )
     return conf
 
 
-def _recompute_group_totals(
+def _assert_all_members_confirmed(group: GroupOrder) -> None:
+    unconfirmed = [m for m in group.members if m.confirmed_at is None]
+    if not group.members or unconfirmed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "NOT_ALL_CONFIRMED",
+                "message": (
+                    "All group members must confirm their orders before the host can place it."
+                ),
+                "pending_count": len(unconfirmed),
+            },
+        )
+
+
+def _build_member_order_plans(
     db: Session,
+    host: User,
     group: GroupOrder,
-) -> tuple[Restaurant, list[tuple[GroupOrderItem, Dish]], int, int]:
-    if not group.items or not group.restaurant_id:
+    delivery_mode: DeliveryMode,
+) -> tuple[list[_MemberOrderPlan], int]:
+    _assert_all_members_confirmed(group)
+    if not group.items:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "EMPTY_GROUP", "message": "Add at least one item before checkout."},
         )
-    rest = db.get(Restaurant, group.restaurant_id)
-    if rest is None or not rest.is_open:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "RESTAURANT_CLOSED",
-                "message": "Group restaurant is closed and cannot accept orders.",
-            },
-        )
-    members_by_id = {m.id: m for m in group.members}
-    resolved: list[tuple[GroupOrderItem, Dish]] = []
-    total_paise = 0
-    max_prep = 0
-    profile_cache: dict[str, Any] = {}
-    for it in group.items:
-        dish = db.scalar(
-            select(Dish)
-            .options(selectinload(Dish.allergens))
-            .where(Dish.id == it.dish_id)
-        )
-        if dish is None or dish.restaurant_id != rest.id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={"code": "DISH_UNAVAILABLE", "message": f"{it.dish_name} is unavailable."},
-            )
-        # Recheck each member's current diet and allergens against live dish metadata.
-        member = members_by_id.get(it.member_id)
-        member_uid = member.user_id if member is not None else it.user_id
-        member_profile = profile_cache.get(member_uid)
-        if member_profile is None:
-            member_user = db.get(User, member_uid)
-            if member_user is None:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail={
-                        "code": "MEMBER_NOT_FOUND",
-                        "message": f"Member for {it.dish_name} is no longer available.",
-                    },
-                )
-            member_profile = identity_svc.get_profile(db, member_user)
-            profile_cache[member_uid] = member_profile
-        decision = evaluate_dish_eligibility(
-            dish,
-            rest,
-            user_city=group.city,
-            user_diet=member_profile.diet,
-            user_allergens=member_profile.allergens,
-        )
-        if not decision.eligible:
-            # Privacy-safe error: never leak another member's diet, allergens, or email.
+
+    host_addr_id, host_addr_summary, host_lat, host_lng, host_is_est = (
+        checkout_svc._resolve_address(db, host.id, group.city)
+    )
+
+    plans: list[_MemberOrderPlan] = []
+    grand_total_paise = 0
+
+    for member in group.members:
+        m_items = _member_items(group, member)
+        if not m_items:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
-                    "code": decision.error_code or "MEMBER_ITEM_INELIGIBLE",
-                    "message": (
-                        f"'{it.dish_name}' is no longer eligible under its member's current "
-                        "profile. Remove or replace it before checkout."
-                    ),
-                    "item_id": it.id,
-                    "dish_id": dish.id,
+                    "code": "EMPTY_MEMBER_ORDER",
+                    "message": "Every confirmed member must have at least one item.",
                 },
             )
-        line_total = dish.price_paise * it.quantity
-        total_paise += line_total
-        max_prep = max(max_prep, dish.prep_minutes)
-        resolved.append((it, dish))
-    return rest, resolved, total_paise, max_prep
+        member_user = db.get(User, member.user_id)
+        if member_user is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "MEMBER_NOT_FOUND",
+                    "message": "A group member account is no longer available.",
+                },
+            )
+        member_profile = identity_svc.get_profile(db, member_user)
+        if member_profile.city.strip().lower() != group.city.strip().lower():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "CITY_MISMATCH",
+                    "message": (
+                        "A group member's profile city no longer matches this group order."
+                    ),
+                },
+            )
+
+        rest: Restaurant | None = None
+        resolved: list[tuple[GroupOrderItem, Dish]] = []
+        m_total_paise = 0
+        max_prep = 0
+        item_count = 0
+
+        for it in m_items:
+            dish = db.scalar(
+                select(Dish).options(selectinload(Dish.allergens)).where(Dish.id == it.dish_id)
+            )
+            if dish is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "DISH_UNAVAILABLE",
+                        "message": f"{it.dish_name} is unavailable.",
+                    },
+                )
+            d_rest = db.get(Restaurant, dish.restaurant_id)
+            if d_rest is None or not d_rest.is_open:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "RESTAURANT_CLOSED",
+                        "message": f"Restaurant for '{it.dish_name}' is closed.",
+                    },
+                )
+            if rest is None:
+                rest = d_rest
+            elif rest.id != d_rest.id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "RESTAURANT_CONFLICT",
+                        "message": "Each member can order from only one restaurant.",
+                    },
+                )
+
+            decision = evaluate_dish_eligibility(
+                dish,
+                rest,
+                user_city=group.city,
+                user_diet=member_profile.diet,
+                user_allergens=member_profile.allergens,
+            )
+            if not decision.eligible:
+                # Privacy-safe error: never leak another member's diet, allergens, or email.
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": decision.error_code or "MEMBER_ITEM_INELIGIBLE",
+                        "message": (
+                            f"'{it.dish_name}' is no longer eligible under its member's current "
+                            "profile. Remove or replace it before checkout."
+                        ),
+                        "item_id": it.id,
+                        "dish_id": dish.id,
+                    },
+                )
+            m_total_paise += dish.price_paise * it.quantity
+            max_prep = max(max_prep, dish.prep_minutes)
+            item_count += it.quantity
+            resolved.append((it, dish))
+
+        assert rest is not None
+        if delivery_mode == "JOINT":
+            dest_addr_id = host_addr_id
+            dest_summary = host_addr_summary
+            dest_lat, dest_lng, dest_is_est = host_lat, host_lng, host_is_est
+        else:
+            dest_addr_id, dest_summary, dest_lat, dest_lng, dest_is_est = (
+                checkout_svc._resolve_address(db, member.user_id, group.city)
+            )
+        travel = compute_travel_minutes(
+            round(haversine_km(dest_lat, dest_lng, rest.lat, rest.lng), 3)
+        )
+        eta_minutes = travel + max_prep
+        grand_total_paise += m_total_paise
+        plans.append(
+            _MemberOrderPlan(
+                member=member,
+                user=member_user,
+                profile=member_profile,
+                restaurant=rest,
+                resolved_items=resolved,
+                total_paise=m_total_paise,
+                max_prep=max_prep,
+                item_count=item_count,
+                dest_addr_id=dest_addr_id,
+                dest_summary=dest_summary,
+                dest_lat=dest_lat,
+                dest_lng=dest_lng,
+                dest_is_est=dest_is_est,
+                eta_minutes=eta_minutes,
+            )
+        )
+
+    return plans, grand_total_paise
 
 
-def _get_or_create_host_cart(db: Session, host: User, now: datetime) -> Cart:
-    host_cart = db.scalar(select(Cart).where(Cart.user_id == host.id))
-    if host_cart is None:
-        host_cart = Cart(
+def _get_or_create_user_cart(db: Session, user_id: str, now: datetime) -> Cart:
+    cart = db.scalar(select(Cart).where(Cart.user_id == user_id))
+    if cart is None:
+        cart = Cart(
             id=_new_id("cart"),
-            user_id=host.id,
+            user_id=user_id,
             restaurant_id=None,
             status="active",
             version=1,
             created_at=now,
             updated_at=now,
         )
-        db.add(host_cart)
+        db.add(cart)
         db.flush()
-    return host_cart
+    return cart
+
+
+def _build_preview_response(
+    *,
+    conf: OrderConfirmation,
+    group: GroupOrder,
+    plans: list[_MemberOrderPlan],
+    total_paise: int,
+    delivery_mode: DeliveryMode,
+    host_budget: int | None,
+) -> GroupCheckoutPreviewResponse:
+    unique_rests = {p.restaurant.name for p in plans}
+    rest_summary = (
+        next(iter(unique_rests))
+        if len(unique_rests) == 1
+        else f"{len(unique_rests)} restaurants"
+    )
+    etas = [p.eta_minutes for p in plans]
+    min_eta = min(etas) if etas else 0
+    max_eta = max(etas) if etas else 0
+    member_summaries = [
+        GroupCheckoutPreviewMemberSummary(
+            member_id=p.member.id,
+            user_id=p.member.user_id,
+            display_label=p.member.display_label,
+            restaurant_name=p.restaurant.name,
+            item_count=p.item_count,
+            subtotal=paise_to_rupees_value(p.total_paise),
+            eta_minutes=p.eta_minutes,
+            delivery_target=(
+                p.dest_summary
+                if delivery_mode == "JOINT" or p.member.user_id == group.host_user_id
+                else "Member's saved address"
+            ),
+        )
+        for p in plans
+    ]
+    return GroupCheckoutPreviewResponse(
+        confirmation_id=conf.id,
+        group_id=group.id,
+        version=group.version,
+        delivery_mode=delivery_mode,
+        payment_method="PAY_ON_DELIVERY",
+        restaurant_name=rest_summary,
+        total=paise_to_rupees_value(total_paise),
+        item_count=sum(p.item_count for p in plans),
+        eta_minutes=max_eta,
+        min_eta_minutes=min_eta,
+        max_eta_minutes=max_eta,
+        member_orders=member_summaries,
+        high_value_required=conf.high_value_required,
+        high_value_approved=conf.high_value_approved_at is not None,
+        approval_url=(
+            f"/api/groups/{group.id}/confirmations/{conf.id}/approve"
+            if conf.high_value_required
+            else None
+        ),
+        within_host_budget=True,
+        host_budget=host_budget,
+        expires_at=_as_utc(conf.expires_at).isoformat(),
+    )
 
 
 def preview_group_checkout(
     db: Session,
     host: User,
     group_id: str,
+    req: GroupCheckoutPreviewRequest | None = None,
 ) -> GroupCheckoutPreviewResponse:
     group = _load_group_for_member(db, host, group_id)
     if group.host_user_id != host.id:
@@ -808,40 +1313,54 @@ def preview_group_checkout(
             detail={"code": "HOST_ONLY", "message": "Only the group host can checkout."},
         )
     _assert_open_and_unexpired(group)
-    rest, resolved, total_paise, max_prep = _recompute_group_totals(db, group)
+
+    requested_mode: DeliveryMode | None = req.delivery_mode if req is not None else None
+    delivery_mode: DeliveryMode = (
+        requested_mode
+        if requested_mode is not None
+        else ("SOLO" if group.delivery_mode == "SOLO" else "JOINT")
+    )
+    if group.delivery_mode != delivery_mode:
+        group.delivery_mode = delivery_mode
+        group.version += 1
+        group.updated_at = _utcnow()
+
+    plans, total_paise = _build_member_order_plans(db, host, group, delivery_mode)
+    host_plan = next((p for p in plans if p.member.user_id == host.id), plans[0])
     host_profile = identity_svc.get_profile(db, host)
-    budget_paise = host_profile.budget * 100 if host_profile.budget is not None else None
-    loc = resolve_user_location(db, host.id, group.city)
-    travel = 15
-    is_est = True
-    if loc is not None:
-        is_est = loc[2]
-        travel = compute_travel_minutes(round(haversine_km(loc[0], loc[1], rest.lat, rest.lng), 3))
-    eta_minutes = travel + max_prep
     high_value_required = total_paise > _HIGH_VALUE_THRESHOLD_PAISE
     now = _utcnow()
-    host_cart = _get_or_create_host_cart(db, host, now)
+    host_cart = _get_or_create_user_cart(db, host.id, now)
     expires_at = now + timedelta(minutes=5)
+    max_eta = max(p.eta_minutes for p in plans)
     conf = OrderConfirmation(
         id=_new_id("conf"),
         user_id=host.id,
         cart_id=host_cart.id,
         cart_version=group.version,
         profile_version=host_profile.version,
-        restaurant_id=rest.id,
-        restaurant_name=rest.name,
-        address_summary=f"{_group_conf_prefix(group.id)}{group.city}",
+        restaurant_id=host_plan.restaurant.id,
+        restaurant_name=host_plan.restaurant.name,
+        address_summary=f"{_group_conf_prefix(group.id)}{delivery_mode} {group.city}"[:255],
         effective_diet=host_profile.diet,
         effective_allergens_json=json.dumps(host_profile.allergens),
         subtotal_paise=total_paise,
         total_paise=total_paise,
-        eta_minutes=eta_minutes,
-        is_eta_estimated=is_est,
+        eta_minutes=max_eta,
+        is_eta_estimated=all(p.dest_is_est for p in plans),
         high_value_required=high_value_required,
         high_value_approved_at=None,
         status="pending",
         items_snapshot_json=json.dumps(
-            [{"dish_id": dish.id, "qty": it.quantity} for it, dish in resolved]
+            [
+                {
+                    "member_id": p.member.id,
+                    "dish_id": dish.id,
+                    "qty": it.quantity,
+                }
+                for p in plans
+                for it, dish in p.resolved_items
+            ]
         ),
         expires_at=expires_at,
         consumed_at=None,
@@ -850,24 +1369,13 @@ def preview_group_checkout(
     db.add(conf)
     db.commit()
     db.refresh(conf)
-    return GroupCheckoutPreviewResponse(
-        confirmation_id=conf.id,
-        group_id=group.id,
-        version=group.version,
-        restaurant_name=rest.name,
-        total=paise_to_rupees_value(total_paise),
-        item_count=sum(it.quantity for it, _ in resolved),
-        eta_minutes=eta_minutes,
-        high_value_required=high_value_required,
-        high_value_approved=False,
-        approval_url=(
-            f"/api/groups/{group.id}/confirmations/{conf.id}/approve"
-            if high_value_required
-            else None
-        ),
-        within_host_budget=budget_paise is None or total_paise <= budget_paise,
+    return _build_preview_response(
+        conf=conf,
+        group=group,
+        plans=plans,
+        total_paise=total_paise,
+        delivery_mode=delivery_mode,
         host_budget=host_profile.budget,
-        expires_at=_as_utc(expires_at).isoformat(),
     )
 
 
@@ -886,7 +1394,10 @@ def approve_group_checkout(
         )
     _assert_open_and_unexpired(group)
     conf = _load_and_validate_group_confirmation(db, host, group, confirmation_id)
-    rest, resolved, total_paise, max_prep = _recompute_group_totals(db, group)
+    delivery_mode: DeliveryMode = _extract_conf_delivery_mode(conf, group.id) or (
+        "SOLO" if group.delivery_mode == "SOLO" else "JOINT"
+    )
+    plans, total_paise = _build_member_order_plans(db, host, group, delivery_mode)
     host_profile = identity_svc.get_profile(db, host)
     if host_profile.version != conf.profile_version or total_paise != conf.total_paise:
         raise HTTPException(
@@ -901,27 +1412,13 @@ def approve_group_checkout(
         conf.high_value_approved_at = now
         db.commit()
         db.refresh(conf)
-    budget_paise = host_profile.budget * 100 if host_profile.budget is not None else None
-    loc = resolve_user_location(db, host.id, group.city)
-    travel = 15
-    if loc is not None:
-        travel = compute_travel_minutes(round(haversine_km(loc[0], loc[1], rest.lat, rest.lng), 3))
-    return GroupCheckoutPreviewResponse(
-        confirmation_id=conf.id,
-        group_id=group.id,
-        version=group.version,
-        restaurant_name=rest.name,
-        total=paise_to_rupees_value(total_paise),
-        item_count=sum(it.quantity for it, _ in resolved),
-        eta_minutes=travel + max_prep,
-        high_value_required=conf.high_value_required,
-        high_value_approved=conf.high_value_approved_at is not None,
-        approval_url=f"/api/groups/{group.id}/confirmations/{conf.id}/approve"
-        if conf.high_value_required
-        else None,
-        within_host_budget=budget_paise is None or total_paise <= budget_paise,
+    return _build_preview_response(
+        conf=conf,
+        group=group,
+        plans=plans,
+        total_paise=total_paise,
+        delivery_mode=delivery_mode,
         host_budget=host_profile.budget,
-        expires_at=_as_utc(conf.expires_at).isoformat(),
     )
 
 
@@ -943,11 +1440,32 @@ def checkout_group(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "code": "GROUP_VERSION_CONFLICT",
-                "message": "Group cart changed — please refresh and review the total again.",
+                "message": "Group order changed — please refresh and review the total again.",
             },
         )
 
     conf = _load_and_validate_group_confirmation(db, host, group, req.confirmation_id)
+    conf_mode = _extract_conf_delivery_mode(conf, group.id)
+    delivery_mode: DeliveryMode = conf_mode or (
+        "SOLO" if group.delivery_mode == "SOLO" else "JOINT"
+    )
+    if req.delivery_mode is not None and req.delivery_mode != delivery_mode:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "DELIVERY_MODE_CONFLICT",
+                "message": "Delivery mode changed since preview — please preview again.",
+            },
+        )
+    if group.delivery_mode != delivery_mode:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "DELIVERY_MODE_CONFLICT",
+                "message": "Delivery mode changed since preview — please preview again.",
+            },
+        )
+
     host_profile = identity_svc.get_profile(db, host)
     if host_profile.version != conf.profile_version:
         raise HTTPException(
@@ -958,7 +1476,7 @@ def checkout_group(
             },
         )
 
-    rest, resolved, total_paise, max_prep = _recompute_group_totals(db, group)
+    plans, total_paise = _build_member_order_plans(db, host, group, delivery_mode)
     if total_paise != conf.total_paise:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -968,19 +1486,8 @@ def checkout_group(
             },
         )
 
-    budget_paise = host_profile.budget * 100 if host_profile.budget is not None else None
-    if budget_paise is not None and total_paise > budget_paise:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "BUDGET_EXCEEDED",
-                "message": (
-                    f"Group total ₹{paise_to_rupees_value(total_paise)} exceeds "
-                    f"host budget ₹{host_profile.budget}."
-                ),
-            },
-        )
-
+    # Budget restrictions intentionally do NOT block group checkout.
+    # High-value (> ₹2,000) explicit second approval remains enforced for host safety.
     high_value_required = conf.high_value_required or total_paise > _HIGH_VALUE_THRESHOLD_PAISE
     if high_value_required and conf.high_value_approved_at is None:
         raise HTTPException(
@@ -1039,73 +1546,129 @@ def checkout_group(
             },
         )
 
-    loc = resolve_user_location(db, host.id, group.city)
-    travel = 15
-    is_est = True
-    if loc is not None:
-        is_est = loc[2]
-        travel = compute_travel_minutes(round(haversine_km(loc[0], loc[1], rest.lat, rest.lng), 3))
-    eta_minutes = travel + max_prep
+    mode_label = "Joint" if delivery_mode == "JOINT" else "Solo"
+    host_order_id: str | None = None
+    first_order_id: str | None = None
 
-    order = Order(
-        id=_new_id("ord"),
-        user_id=host.id,
-        confirmation_id=conf.id,
-        cart_id=conf.cart_id,
-        cart_version=group.version,
-        profile_version=host_profile.version,
-        restaurant_id=rest.id,
-        restaurant_name=rest.name,
-        address_summary=f"{group.city} (Group: {group.title})",
-        effective_diet=host_profile.diet,
-        effective_allergens_json=json.dumps(host_profile.allergens),
-        subtotal_paise=total_paise,
-        total_paise=total_paise,
-        eta_minutes=eta_minutes,
-        is_eta_estimated=is_est,
-        status="PLACED",
-        version=1,
-        next_transition_at=now + timedelta(seconds=settings.order_accept_delay_seconds),
-        high_value_approved=high_value_required,
-        placed_at=now,
-        updated_at=now,
-    )
-    db.add(order)
-    db.flush()
+    for plan in plans:
+        is_host_plan = plan.member.user_id == host.id
+        member_cart = _get_or_create_user_cart(db, plan.member.user_id, now)
+        if is_host_plan:
+            order_conf_id = conf.id
+        else:
+            order_conf_id = _new_id("conf")
+            db.add(
+                OrderConfirmation(
+                    id=order_conf_id,
+                    user_id=plan.member.user_id,
+                    cart_id=member_cart.id,
+                    cart_version=group.version,
+                    profile_version=plan.profile.version,
+                    restaurant_id=plan.restaurant.id,
+                    restaurant_name=plan.restaurant.name,
+                    address_id=plan.dest_addr_id,
+                    address_summary=(
+                        f"{_group_conf_prefix(group.id)}Member:{plan.member.id} {group.city}"[:255]
+                    ),
+                    effective_diet=plan.profile.diet,
+                    effective_allergens_json=json.dumps(plan.profile.allergens),
+                    subtotal_paise=plan.total_paise,
+                    total_paise=plan.total_paise,
+                    eta_minutes=plan.eta_minutes,
+                    is_eta_estimated=plan.dest_is_est,
+                    items_snapshot_json=json.dumps(
+                        [
+                            {"dish_id": dish.id, "qty": it.quantity}
+                            for it, dish in plan.resolved_items
+                        ]
+                    ),
+                    high_value_required=False,
+                    high_value_approved_at=None,
+                    status="consumed",
+                    consumed_at=now,
+                    expires_at=now,
+                    created_at=now,
+                )
+            )
+            db.flush()
 
-    for it, dish in resolved:
+        addr_summary = f"{plan.dest_summary} (Group {mode_label}: {group.title})"[:255]
+        order = Order(
+            id=_new_id("ord"),
+            user_id=plan.member.user_id,
+            confirmation_id=order_conf_id,
+            cart_id=member_cart.id,
+            cart_version=group.version,
+            profile_version=plan.profile.version,
+            restaurant_id=plan.restaurant.id,
+            restaurant_name=plan.restaurant.name,
+            address_summary=addr_summary,
+            effective_diet=plan.profile.diet,
+            effective_allergens_json=json.dumps(plan.profile.allergens),
+            subtotal_paise=plan.total_paise,
+            total_paise=plan.total_paise,
+            eta_minutes=plan.eta_minutes,
+            is_eta_estimated=plan.dest_is_est,
+            status="PLACED",
+            version=1,
+            next_transition_at=now + timedelta(seconds=settings.order_accept_delay_seconds),
+            high_value_approved=high_value_required if is_host_plan else False,
+            payment_method="PAY_ON_DELIVERY",
+            delivery_mode=delivery_mode,
+            group_order_id=group.id,
+            placed_at=now,
+            updated_at=now,
+        )
+        db.add(order)
+        db.flush()
+
+        for it, dish in plan.resolved_items:
+            db.add(
+                OrderItem(
+                    id=_new_id("oi"),
+                    order_id=order.id,
+                    dish_id=dish.id,
+                    dish_name=dish.name,
+                    veg_type=dish.veg_type,
+                    jain_friendly=dish.jain_friendly,
+                    spice_level=dish.spice_level,
+                    quantity=it.quantity,
+                    unit_price_paise=dish.price_paise,
+                    line_total_paise=dish.price_paise * it.quantity,
+                    prep_minutes=dish.prep_minutes,
+                )
+            )
+
         db.add(
-            OrderItem(
-                id=_new_id("oi"),
+            OrderEvent(
+                id=_new_id("oe"),
                 order_id=order.id,
-                dish_id=dish.id,
-                dish_name=dish.name,
-                veg_type=dish.veg_type,
-                jain_friendly=dish.jain_friendly,
-                spice_level=dish.spice_level,
-                quantity=it.quantity,
-                unit_price_paise=dish.price_paise,
-                line_total_paise=dish.price_paise * it.quantity,
-                prep_minutes=dish.prep_minutes,
+                seq=1,
+                event_type="status",
+                status="PLACED",
+                message=(
+                    f"Group order '{group.title}' ({mode_label}, Pay on Delivery) placed by host "
+                    f"from {plan.restaurant.name} ({plan.item_count} item(s), "
+                    f"ETA ~{plan.eta_minutes} min)."
+                ),
+                created_at=now,
             )
         )
+        member_row = db.get(GroupOrderMember, plan.member.id)
+        if member_row is not None:
+            member_row.placed_order_id = order.id
+        if is_host_plan:
+            host_order_id = order.id
+        if first_order_id is None:
+            first_order_id = order.id
 
-    db.add(
-        OrderEvent(
-            id=_new_id("oe"),
-            order_id=order.id,
-            seq=1,
-            event_type="status",
-            status="PLACED",
-            message=f"Group order '{group.title}' placed by host ({len(resolved)} line item(s)).",
-            created_at=now,
-        )
-    )
+    target_order_id = host_order_id or first_order_id
+    assert target_order_id is not None
     group_row = db.get(GroupOrder, group.id)
     if group_row is not None:
-        group_row.order_id = order.id
+        group_row.order_id = target_order_id
     db.commit()
-    return checkout_svc.get_order(db, host, order.id)
+    return checkout_svc.get_order(db, host, target_order_id)
 
 
 def cancel_group(db: Session, host: User, group_id: str) -> GroupOrderView:
@@ -1125,4 +1688,4 @@ def cancel_group(db: Session, host: User, group_id: str) -> GroupOrderView:
     group.updated_at = _utcnow()
     db.commit()
     loaded = _load_group_for_member(db, host, group.id)
-    return _serialize_group(loaded, host)
+    return _serialize_group(loaded, host, db=db)

@@ -35,6 +35,10 @@ class GroupOrder(Base):
         String(32), ForeignKey("restaurants.id", ondelete="RESTRICT"), nullable=True
     )
     restaurant_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    delivery_mode: Mapped[str] = mapped_column(String(16), default="JOINT", nullable=False)
+    payment_method: Mapped[str] = mapped_column(
+        String(32), default="PAY_ON_DELIVERY", nullable=False
+    )
     status: Mapped[str] = mapped_column(String(24), default="OPEN", index=True, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     order_id: Mapped[str | None] = mapped_column(
@@ -67,6 +71,14 @@ class GroupOrderMember(Base):
     )
     # Intentionally non-sensitive label ONLY (never expose email, diet, allergens, or budget).
     display_label: Mapped[str] = mapped_column(String(80), nullable=False)
+    restaurant_id: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("restaurants.id", ondelete="RESTRICT"), nullable=True
+    )
+    restaurant_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    placed_order_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("orders.id", ondelete="SET NULL"), nullable=True
+    )
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     group: Mapped[GroupOrder] = relationship(back_populates="members")
@@ -91,6 +103,10 @@ class GroupOrderItem(Base):
     dish_id: Mapped[str] = mapped_column(
         String(32), ForeignKey("dishes.id", ondelete="RESTRICT"), nullable=False
     )
+    restaurant_id: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("restaurants.id", ondelete="RESTRICT"), nullable=True
+    )
+    restaurant_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     dish_name: Mapped[str] = mapped_column(String(200), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     unit_price_paise: Mapped[int] = mapped_column(Integer, nullable=False)

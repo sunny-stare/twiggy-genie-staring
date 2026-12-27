@@ -1,4 +1,4 @@
-"""Integration tests for shared-link group orders, privacy isolation, races & Alembic 0006."""
+"""Integration tests for shared-link group orders, privacy isolation, races & Alembic 0009."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from alembic import command
 from app.models.catalogue import Dish, DishAllergen, Restaurant
+from app.models.identity import UserAddress
 from app.models.order import Order
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -39,8 +40,8 @@ def _seed_group_fixture(db: Session) -> None:
                 city="Bengaluru",
                 cuisine="South Indian",
                 description="Safe demo",
-                lat=12.9716,
-                lng=77.5946,
+                lat=13.0250,
+                lng=77.6300,
                 rating=4.3,
                 open_hours="09:00-23:00",
                 is_open=True,
@@ -118,7 +119,7 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
 ) -> None:
     _seed_group_fixture(db_session)
     host_tok = _mint(client, "veg", [], "Bengaluru", 5000)
-    friend_tok = _mint(client, "veg", ["peanut"], "Bengaluru", 400)
+    friend_tok = _mint(client, "veg", ["peanut"], "Bengaluru", 100)
     mumbai_tok = _mint(client, "veg", [], "Mumbai", 500)
     outsider_tok = _mint(client, "veg", [], "Bengaluru", 500)
 
@@ -127,6 +128,9 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     mh = {"Authorization": f"Bearer {mumbai_tok}"}
     oh = {"Authorization": f"Bearer {outsider_tok}"}
 
+    host_uid = client.get("/api/profile", headers=hh).json()["user_id"]
+    friend_uid = client.get("/api/profile", headers=fh).json()["user_id"]
+
     # Create group + capture unguessable invite token
     grp = client.post("/api/groups", headers=hh, json={"title": "Friday lunch"})
     assert grp.status_code == 201
@@ -134,6 +138,16 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     gid = gdata["id"]
     invite = gdata["invite_token"]
     assert invite and len(invite) >= 16
+    assert gdata["payment_method"] == "PAY_ON_DELIVERY"
+    assert gdata["delivery_mode"] == "JOINT"
+
+    # Non-POD payment method rejected
+    bad_pay = client.post(
+        "/api/groups",
+        headers=hh,
+        json={"title": "Bad pay", "payment_method": "CARD"},
+    )
+    assert bad_pay.status_code == 422
 
     # Outsider cannot read group without joining
     assert client.get(f"/api/groups/{gid}", headers=oh).status_code == 403
@@ -145,19 +159,34 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     # Friend joins with own account
     joined = client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
     assert joined.status_code == 200
-    # Privacy check: member views contain NO email, allergens, diet, or budget!
-    raw_view = str(joined.json())
+    jdata = joined.json()
+    # STRICT PRIVACY: non-host sees ONLY self, NEVER count, NEVER host ID, NEVER allergies/email!
+    assert len(jdata["members"]) == 1
+    assert jdata["members"][0]["is_me"] is True
+    assert jdata["members"][0]["user_id"] is None
+    assert jdata["member_count"] is None
+    assert jdata["confirmed_count"] is None
+    assert jdata["all_confirmed"] is None
+    assert jdata["can_place_order"] is False
+    raw_view = str(jdata)
     assert "peanut" not in raw_view
     assert "allergen" not in raw_view
     assert "@example" not in raw_view
+    assert host_uid not in raw_view
 
-    # Host adds DG02 (safe for host), locks restaurant to RG01
+    # Host adds DG02 (safe for host), locks HOST's own restaurant to RG01
     r1 = client.post(
         f"/api/groups/{gid}/items", headers=hh, json={"dish_id": "DG02", "quantity": 1}
     )
     assert r1.status_code == 200
     assert r1.json()["restaurant_id"] == "RG01"
     host_item_id = r1.json()["items"][0]["id"]
+
+    # Friend CANNOT see host's item or restaurant!
+    friend_view = client.get(f"/api/groups/{gid}", headers=fh).json()
+    assert friend_view["items"] == []
+    assert friend_view["restaurant_id"] is None
+    assert friend_view["total"] == 0
 
     # Friend allergic to peanut CANNOT add DG02!
     bad_allergy = client.post(
@@ -166,30 +195,69 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     assert bad_allergy.status_code == 409
     assert bad_allergy.json()["detail"]["code"] == "ALLERGEN_CONFLICT"
 
-    # Friend CANNOT add from locked-out restaurant RG02
-    bad_rest = client.post(
+    # Friend CAN choose a DIFFERENT restaurant (RG02) even though host chose RG01!
+    # Also friend's budget is ₹100 but DG04 costs ₹180 -> budget ignored in group orders!
+    r_friend = client.post(
         f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG04", "quantity": 1}
+    )
+    assert r_friend.status_code == 200
+    assert r_friend.json()["restaurant_id"] == "RG02"
+    assert r_friend.json()["total"] == 180
+
+    # Friend CANNOT add from a SECOND restaurant (RG01) while locked to RG02!
+    bad_rest = client.post(
+        f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG01", "quantity": 1}
     )
     assert bad_rest.status_code == 409
     assert bad_rest.json()["detail"]["code"] == "RESTAURANT_CONFLICT"
-
-    # Friend adds safe DG01
-    r2 = client.post(
-        f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG01", "quantity": 1}
-    )
-    assert r2.status_code == 200
-    assert r2.json()["total"] == 550
 
     # Friend CANNOT delete host's item or checkout or cancel!
     assert client.delete(f"/api/groups/{gid}/items/{host_item_id}", headers=fh).status_code == 403
     assert client.post(f"/api/groups/{gid}/checkout-preview", headers=fh).status_code == 403
     assert client.post(f"/api/groups/{gid}/cancel", headers=fh).status_code == 403
 
+    # Neither can host preview/checkout before everyone confirms!
+    early_prev = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh)
+    assert early_prev.status_code == 409
+    assert early_prev.json()["detail"]["code"] == "NOT_ALL_CONFIRMED"
+
+    # Friend confirms own order -> sees only self, cannot mutate until unconfirm
+    f_conf = client.post(f"/api/groups/{gid}/confirm", headers=fh)
+    assert f_conf.status_code == 200
+    assert f_conf.json()["my_confirmed"] is True
+    assert len(f_conf.json()["members"]) == 1
+    assert f_conf.json()["member_count"] is None
+    assert (
+        client.post(
+            f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG04", "quantity": 1}
+        ).status_code
+        == 409
+    )
+
+    # Host still cannot preview before host confirms too!
+    assert client.post(f"/api/groups/{gid}/checkout-preview", headers=hh).status_code == 409
+
+    # Host confirms -> sees BOTH member IDs with checkmarks, all_confirmed=True!
+    h_conf = client.post(f"/api/groups/{gid}/confirm", headers=hh)
+    assert h_conf.status_code == 200
+    hc = h_conf.json()
+    assert hc["my_confirmed"] is True
+    assert hc["all_confirmed"] is True
+    assert hc["can_place_order"] is True
+    assert hc["member_count"] == 2
+    assert hc["confirmed_count"] == 2
+    assert {m["user_id"] for m in hc["members"]} == {host_uid, friend_uid}
+    assert all(m["is_confirmed"] is True for m in hc["members"])
+
     # Host previews & checks out atomically
-    prev = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh).json()
+    prev_resp = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh)
+    assert prev_resp.status_code == 200
+    prev = prev_resp.json()
     assert prev["confirmation_id"]
-    assert prev["total"] == 550
+    assert prev["total"] == 430
     assert prev["high_value_required"] is False
+    assert prev["payment_method"] == "PAY_ON_DELIVERY"
+    assert len(prev["member_orders"]) == 2
     ver = prev["version"]
     conf_id = prev["confirmation_id"]
 
@@ -205,7 +273,7 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     personal_bad = client.post("/api/orders", headers=hh, json={"confirmation_id": conf_id})
     assert personal_bad.status_code in (404, 409)
 
-    # Valid checkout creates real host-owned Order
+    # Valid checkout creates real Order for EVERY member!
     placed = client.post(
         f"/api/groups/{gid}/checkout",
         headers=hh,
@@ -214,6 +282,20 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     assert placed.status_code == 201
     order_id = placed.json()["id"]
     assert db_session.get(Order, order_id) is not None
+    assert placed.json()["payment_method"] == "PAY_ON_DELIVERY"
+    assert placed.json()["delivery_mode"] == "JOINT"
+
+    # Both host AND friend see their own order in Orders tab!
+    host_orders = client.get("/api/orders", headers=hh).json()
+    friend_orders = client.get("/api/orders", headers=fh).json()
+    assert len(host_orders) == 1
+    assert len(friend_orders) == 1
+    assert host_orders[0]["restaurant_id"] == "RG01"
+    assert friend_orders[0]["restaurant_id"] == "RG02"
+    assert host_orders[0]["group_order_id"] == gid
+    assert friend_orders[0]["group_order_id"] == gid
+    assert friend_orders[0]["payment_method"] == "PAY_ON_DELIVERY"
+    assert friend_orders[0]["delivery_mode"] == "JOINT"
 
     # Double checkout blocked
     dup = client.post(
@@ -222,6 +304,167 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
         json={"confirmation_id": conf_id, "expected_version": ver},
     )
     assert dup.status_code == 409
+
+
+def test_group_solo_vs_joint_addresses_different_etas_and_unlimited_items(
+    db_session: Session, client: TestClient
+) -> None:
+    _seed_group_fixture(db_session)
+    host_tok = _mint(client, "veg", [], "Bengaluru", 200)
+    friend_tok = _mint(client, "veg", [], "Bengaluru", 100)
+    hh = {"Authorization": f"Bearer {host_tok}"}
+    fh = {"Authorization": f"Bearer {friend_tok}"}
+
+    host_uid = client.get("/api/profile", headers=hh).json()["user_id"]
+    friend_uid = client.get("/api/profile", headers=fh).json()["user_id"]
+
+    # Give host and friend distinct saved addresses in Bengaluru
+    db_session.add_all(
+        [
+            UserAddress(
+                id="addr_host_1",
+                user_id=host_uid,
+                label="Host Home",
+                address_line="Host Tower 1",
+                city="Bengaluru",
+                lat=12.9716,
+                lng=77.5946,
+                is_default=True,
+            ),
+            UserAddress(
+                id="addr_friend_1",
+                user_id=friend_uid,
+                label="Friend Home",
+                address_line="Friend Villa 9",
+                city="Bengaluru",
+                lat=13.0650,
+                lng=77.6900,
+                is_default=True,
+            ),
+        ]
+    )
+    db_session.commit()
+
+    # Create SOLO group with unlimited items (> 20) & well over both budgets!
+    grp = client.post("/api/groups", headers=hh, json={"title": "Solo Feast"}).json()
+    gid, invite = grp["id"], grp["invite_token"]
+    client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
+
+    # Host orders 25x DG01 from RG01 (₹7,500 >> host budget ₹200; qty 25 > old cap 20)
+    r_h = client.post(
+        f"/api/groups/{gid}/items", headers=hh, json={"dish_id": "DG01", "quantity": 25}
+    )
+    assert r_h.status_code == 200
+    assert r_h.json()["total"] == 7500
+
+    # Friend orders 12x DG04 from RG02 (₹2,160 >> friend budget ₹100)
+    r_f = client.post(
+        f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG04", "quantity": 12}
+    )
+    assert r_f.status_code == 200
+    assert r_f.json()["total"] == 2160
+
+    client.post(f"/api/groups/{gid}/confirm", headers=hh)
+    client.post(f"/api/groups/{gid}/confirm", headers=fh)
+
+    # Host toggles delivery mode to SOLO
+    mode_res = client.patch(
+        f"/api/groups/{gid}/delivery-mode", headers=hh, json={"delivery_mode": "SOLO"}
+    )
+    assert mode_res.status_code == 200
+    assert mode_res.json()["delivery_mode"] == "SOLO"
+
+    # Preview does NOT leak friend's private street address to host!
+    prev = client.post(
+        f"/api/groups/{gid}/checkout-preview", headers=hh, json={"delivery_mode": "SOLO"}
+    ).json()
+    assert prev["delivery_mode"] == "SOLO"
+    assert prev["within_host_budget"] is True
+    assert "Friend Villa 9" not in str(prev)
+    assert prev["min_eta_minutes"] != prev["max_eta_minutes"]
+
+    # High-value > 2000 still requires approval
+    assert prev["high_value_required"] is True
+    client.post(f"/api/groups/{gid}/confirmations/{prev['confirmation_id']}/approve", headers=hh)
+
+    placed = client.post(
+        f"/api/groups/{gid}/checkout",
+        headers=hh,
+        json={
+            "confirmation_id": prev["confirmation_id"],
+            "expected_version": prev["version"],
+            "delivery_mode": "SOLO",
+        },
+    )
+    assert placed.status_code == 201
+
+    h_ord = client.get("/api/orders", headers=hh).json()[0]
+    f_ord = client.get("/api/orders", headers=fh).json()[0]
+    assert "Host Tower 1" in h_ord["address_summary"]
+    assert "Friend Villa 9" in f_ord["address_summary"]
+    assert h_ord["eta_minutes"] != f_ord["eta_minutes"]
+    assert h_ord["delivery_mode"] == "SOLO"
+    assert f_ord["delivery_mode"] == "SOLO"
+
+    # Now verify JOINT sends friend's order to HOST's address!
+    grp2 = client.post("/api/groups", headers=hh, json={"title": "Joint Lunch"}).json()
+    gid2, invite2 = grp2["id"], grp2["invite_token"]
+    client.post("/api/groups/join", headers=fh, json={"invite_token": invite2})
+    client.post(f"/api/groups/{gid2}/items", headers=hh, json={"dish_id": "DG01", "quantity": 1})
+    client.post(f"/api/groups/{gid2}/items", headers=fh, json={"dish_id": "DG04", "quantity": 1})
+    client.post(f"/api/groups/{gid2}/confirm", headers=hh)
+    client.post(f"/api/groups/{gid2}/confirm", headers=fh)
+    prev2 = client.post(
+        f"/api/groups/{gid2}/checkout-preview", headers=hh, json={"delivery_mode": "JOINT"}
+    ).json()
+    placed2 = client.post(
+        f"/api/groups/{gid2}/checkout",
+        headers=hh,
+        json={
+            "confirmation_id": prev2["confirmation_id"],
+            "expected_version": prev2["version"],
+            "delivery_mode": "JOINT",
+        },
+    )
+    assert placed2.status_code == 201
+    f_orders = client.get("/api/orders", headers=fh).json()
+    joint_f_ord = next(o for o in f_orders if o["group_order_id"] == gid2)
+    assert "Host Tower 1" in joint_f_ord["address_summary"]
+    assert "Friend Villa 9" not in joint_f_ord["address_summary"]
+
+
+def test_group_new_joiner_resets_all_confirmed_and_invalidates_preview(
+    db_session: Session, client: TestClient
+) -> None:
+    _seed_group_fixture(db_session)
+    host_tok = _mint(client, "veg", [], "Bengaluru", 5000)
+    friend_tok = _mint(client, "veg", [], "Bengaluru", 5000)
+    hh = {"Authorization": f"Bearer {host_tok}"}
+    fh = {"Authorization": f"Bearer {friend_tok}"}
+
+    grp = client.post("/api/groups", headers=hh, json={"title": "Dynamic Group"}).json()
+    gid, invite = grp["id"], grp["invite_token"]
+    client.post(f"/api/groups/{gid}/items", headers=hh, json={"dish_id": "DG01", "quantity": 1})
+    hc = client.post(f"/api/groups/{gid}/confirm", headers=hh).json()
+    assert hc["all_confirmed"] is True
+
+    prev = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh).json()
+
+    # Late joiner enters -> host confirmation board flips back to pending!
+    client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
+    host_after = client.get(f"/api/groups/{gid}", headers=hh).json()
+    assert host_after["all_confirmed"] is False
+    assert host_after["can_place_order"] is False
+    assert host_after["member_count"] == 2
+    assert host_after["confirmed_count"] == 1
+
+    # Old preview is stale and rejected
+    stale = client.post(
+        f"/api/groups/{gid}/checkout",
+        headers=hh,
+        json={"confirmation_id": prev["confirmation_id"], "expected_version": prev["version"]},
+    )
+    assert stale.status_code == 409
 
 
 def test_group_high_value_gate_blocks_unapproved_above_2000(
@@ -236,11 +479,14 @@ def test_group_high_value_gate_blocks_unapproved_above_2000(
     ).json()
     assert added["high_value_required"] is True
 
+    confirmed = client.post(f"/api/groups/{gid}/confirm", headers=hh).json()
+    assert confirmed["all_confirmed"] is True
+
     # Client-supplied high_value_approved boolean is rejected (cannot bypass preview/approval).
     bypass = client.post(
         f"/api/groups/{gid}/checkout",
         headers=hh,
-        json={"expected_version": added["version"], "high_value_approved": True},
+        json={"expected_version": confirmed["version"], "high_value_approved": True},
     )
     assert bypass.status_code == 422
 
@@ -248,7 +494,7 @@ def test_group_high_value_gate_blocks_unapproved_above_2000(
     fake = client.post(
         f"/api/groups/{gid}/checkout",
         headers=hh,
-        json={"confirmation_id": "conf_fake", "expected_version": added["version"]},
+        json={"confirmation_id": "conf_fake", "expected_version": confirmed["version"]},
     )
     assert fake.status_code == 404
 
@@ -298,11 +544,21 @@ def test_group_checkout_rechecks_member_diet_and_allergens(
     invite = created["invite_token"]
     client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
 
-    # Friend adds DG02 (peanut dish) while they have no peanut allergy.
-    r = client.post(
-        f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG02", "quantity": 1}
+    # Both add items and confirm while friend has no peanut allergy.
+    assert (
+        client.post(
+            f"/api/groups/{gid}/items", headers=hh, json={"dish_id": "DG01", "quantity": 1}
+        ).status_code
+        == 200
     )
-    assert r.status_code == 200
+    assert (
+        client.post(
+            f"/api/groups/{gid}/items", headers=fh, json={"dish_id": "DG02", "quantity": 1}
+        ).status_code
+        == 200
+    )
+    assert client.post(f"/api/groups/{gid}/confirm", headers=hh).status_code == 200
+    assert client.post(f"/api/groups/{gid}/confirm", headers=fh).status_code == 200
 
     # Create a preview while still eligible.
     prev = client.post(f"/api/groups/{gid}/checkout-preview", headers=hh)
@@ -339,7 +595,7 @@ def test_group_checkout_rechecks_member_diet_and_allergens(
     assert prev2.json()["detail"]["code"] == "ALLERGEN_CONFLICT"
 
 
-def test_alembic_0006_roundtrip(tmp_path: Path, monkeypatch) -> None:
+def test_alembic_0006_and_0009_roundtrip(tmp_path: Path, monkeypatch) -> None:
     from app.core.config import settings
 
     db_url = f"sqlite:///{tmp_path / 'mig.db'}"
@@ -347,6 +603,8 @@ def test_alembic_0006_roundtrip(tmp_path: Path, monkeypatch) -> None:
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
     cfg.set_main_option("sqlalchemy.url", db_url)
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "0008_user_address_line")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0005_agent_sessions")
     command.upgrade(cfg, "head")
@@ -427,7 +685,7 @@ async def test_genie_chat_adds_and_updates_active_group_for_host_and_member(
     gid, invite = grp["id"], grp["invite_token"]
     client.post("/api/groups/join", headers=fh, json={"invite_token": invite})
 
-    # Host adds DG02 (peanut) first -> locks group to RG01
+    # Host adds DG02 (peanut) first -> locks HOST's order to RG01
     assert (
         client.post(
             f"/api/groups/{gid}/items", headers=hh, json={"dish_id": "DG02", "quantity": 1}

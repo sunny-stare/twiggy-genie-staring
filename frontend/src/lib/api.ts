@@ -9,6 +9,7 @@ import type {
   DietType,
   EvalTokenRequest,
   GroupCheckoutPreviewResponse,
+  GroupDeliveryMode,
   GroupOrderView,
   MenuResponse,
   OrderEventResponse,
@@ -328,14 +329,45 @@ export const api = {
       { method: "DELETE" },
     );
   },
+  confirmGroupOrder(token: string, groupId: string): Promise<GroupOrderView> {
+    return request<GroupOrderView>(`/api/groups/${encodeURIComponent(groupId)}/confirm`, token, {
+      method: "POST",
+    });
+  },
+  unconfirmGroupOrder(token: string, groupId: string): Promise<GroupOrderView> {
+    return request<GroupOrderView>(`/api/groups/${encodeURIComponent(groupId)}/unconfirm`, token, {
+      method: "POST",
+    });
+  },
+  updateGroupDeliveryMode(
+    token: string,
+    groupId: string,
+    deliveryMode: GroupDeliveryMode,
+  ): Promise<GroupOrderView> {
+    return request<GroupOrderView>(
+      `/api/groups/${encodeURIComponent(groupId)}/delivery-mode`,
+      token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ delivery_mode: deliveryMode }),
+      },
+    );
+  },
   previewGroupCheckout(
     token: string,
     groupId: string,
+    deliveryMode?: GroupDeliveryMode,
   ): Promise<GroupCheckoutPreviewResponse> {
     return request<GroupCheckoutPreviewResponse>(
       `/api/groups/${encodeURIComponent(groupId)}/checkout-preview`,
       token,
-      { method: "POST" },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          delivery_mode: deliveryMode,
+          payment_method: "PAY_ON_DELIVERY",
+        }),
+      },
     );
   },
   approveGroupCheckout(
@@ -354,6 +386,7 @@ export const api = {
     groupId: string,
     confirmationId: string,
     expectedVersion: number,
+    deliveryMode?: GroupDeliveryMode,
   ): Promise<OrderResponse> {
     return request<OrderResponse>(
       `/api/groups/${encodeURIComponent(groupId)}/checkout`,
@@ -363,6 +396,8 @@ export const api = {
         body: JSON.stringify({
           confirmation_id: confirmationId,
           expected_version: expectedVersion,
+          delivery_mode: deliveryMode,
+          payment_method: "PAY_ON_DELIVERY",
         }),
       },
     );
