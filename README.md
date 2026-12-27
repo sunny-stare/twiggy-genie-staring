@@ -4,6 +4,18 @@ Twiggy Genie is a simulated food-ordering app for diners and external AI assista
 
 [Live demo](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/) · [Health](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/health) · [Live build verification](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/52144552945)
 
+## Screenshots
+
+![Twiggy Genie landing and sign-in screen](docs/screenshots/01-landing.png)
+
+| Menu discovery and live weather picks | Genie AI chat and verified cart |
+|---|---|
+| ![Menu discovery and live weather picks](docs/screenshots/02-menu-discovery.png) | ![Genie AI chat with verified safe menu cards and cart](docs/screenshots/03-genie-chat.png) |
+
+| Version-locked quote approval | Live order tracking |
+|---|---|
+| ![Version-locked order quote approval modal](docs/screenshots/04-quote-approval.png) | ![Live order tracking timeline and cancel window](docs/screenshots/05-order-tracking.png) |
+
 ## Tech stack
 
 | Layer | Versions |
