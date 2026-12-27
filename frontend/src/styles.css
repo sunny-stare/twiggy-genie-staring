@@ -1079,30 +1079,6 @@ button:disabled {
   border-bottom-left-radius: 4px;
 }
 
-.tool-trace {
-  margin-top: 0.35rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  padding: 0.45rem 0.65rem;
-  font-size: 0.8rem;
-}
-
-.tool-trace summary {
-  cursor: pointer;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.tool-trace-item {
-  margin-top: 0.4rem;
-  padding-top: 0.4rem;
-  border-top: 1px dashed var(--border);
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  word-break: break-word;
-}
-
 .chat-prompts {
   padding: 0.55rem 1rem 0;
   display: flex;
@@ -1953,15 +1929,6 @@ button:disabled {
 .msg-pending {
   opacity: 0.85;
 }
-.tool-trace-meta {
-  font-size: 0.71rem;
-  margin-top: 0.12rem;
-}
-.tool-trace-msg {
-  font-size: 0.73rem;
-  color: var(--danger);
-  margin-top: 0.12rem;
-}
 .md-p {
   margin: 0;
   white-space: pre-wrap;
@@ -2099,30 +2066,6 @@ button:disabled {
 .approval-total {
   font-size: 1.05rem;
   color: var(--ink);
-}
-.guardrail-strip {
-  border: 1px solid var(--border);
-  background: var(--bg);
-  border-radius: var(--radius-sm);
-  padding: 0.6rem 0.7rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.42rem;
-}
-.guardrail-strip-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.guardrail-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.74rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
 }
 .guardrail-chips {
   display: flex;
@@ -3529,16 +3472,6 @@ button:disabled {
   cursor: pointer;
 }
 
-.safety-shield-pill.has-blocks {
-  border-color: var(--warn-border, #f59e0b);
-  color: var(--warn, #f59e0b);
-}
-
-.safety-shield-stat {
-  opacity: 0.8;
-  font-weight: 600;
-}
-
 .safety-shield-panel {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -3568,29 +3501,6 @@ button:disabled {
   letter-spacing: 0.04em;
   color: var(--text-muted);
   font-weight: 700;
-}
-
-.safety-shield-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.55rem;
-  font-size: 0.76rem;
-}
-
-.safety-shield-ok {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  color: var(--ok);
-  font-weight: 600;
-}
-
-.safety-shield-codes {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.3rem;
 }
 
 @media print {

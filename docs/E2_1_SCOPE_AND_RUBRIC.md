@@ -11,7 +11,7 @@
 
 **Sources reconciled:**
 1. `data/raw/twiggy_genie_v1/README.md` (local organizer dataset v1 notes; archive SHA-256 `c05d33d4...ce5c68f`). Confirms fixed IDs (`R001`–`R120`, `D0001`–`D3000`), ETA = `prep_minutes` + travel, `is_open: false` blocked, prompt injections in `description`, and minimum 25/40 intents evaluated end-to-end.
-2. `Twiggy_Genie_Production_Plan.md` (Section 1 "Score and ownership map").
+2. Original internal planning baseline (Section 1 "Score and ownership map").
 3. **Owner-recovered wording from December 21 brief discussion** (note: *not* independently reopened from the live organizer portal in this session):
    - Exact wording of official Good-to-Have requirements `G1`–`G3`.
    - Exact list of 4 official additional bonus features (separate from `G1`–`G3`).

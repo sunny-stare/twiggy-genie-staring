@@ -1,6 +1,6 @@
 """M0.2 Dataset integrity audit for twiggy_genie_v1.
 
-Reproduces section 3 checks from Twiggy_Genie_Production_Plan.md:
+Dataset integrity checks:
 - SHA-256 of zip archive (if present)
 - Unique IDs and duplicate detection (restaurants, dishes, intents)
 - Foreign key integrity (every dish.restaurant_id exists, 25 dishes per restaurant)
