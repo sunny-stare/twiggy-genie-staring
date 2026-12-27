@@ -170,6 +170,11 @@ _HINGLISH_CUE_RE = re.compile(
 )
 
 
+_DIRECT_CART_PREVIEW_RE = re.compile(
+    r"(?:please\s+)?(?:preview (?:my|the|this) cart|(?:show|review) "
+    r"(?:my|the|this) checkout (?:quote|preview))[.!?]?",
+    re.IGNORECASE,
+)
 _GROUP_INTENT_RE = re.compile(r"\bgroup\b", re.IGNORECASE)
 
 _GROUP_ORDER_TOOL_SCHEMA: dict[str, Any] = {
@@ -1335,6 +1340,17 @@ class AgentController:
             if draft is not None and live_cart is not None
             else None
         )
+        if (
+            next_draft_tool is None
+            and consent.kind == "neutral"
+            and live_cart is not None
+            and has_cart_items
+            and _DIRECT_CART_PREVIEW_RE.fullmatch(user_text.strip())
+        ):
+            if "preview_order" not in allowed_tools_for_state(session.state):
+                # A new Genie session can inherit a cart built in the storefront.
+                session.state = "CART_ACTIVE"
+            next_draft_tool = _draft_tool("preview_order", {"expected_version": live_cart.version})
         used_draft_shortcut = next_draft_tool is not None
         prompt_tokens_total = 0
         completion_tokens_total = 0
@@ -1855,6 +1871,12 @@ class AgentController:
                             )
                     session.active_restrictions_json = json.dumps(restrictions)
                     session.referenced_ids_json = json.dumps(refs)
+
+                if draft_tool is not None and draft is None and not tool_res.ok:
+                    final_reply = str(
+                        tool_res.data.get("message") or "Could not prepare the checkout preview."
+                    )
+                    loop_stopped = True
 
                 if draft_tool is not None and draft is not None and live_cart is not None:
                     final_reply = "I couldn't prepare a checkout preview. Please try again."

@@ -384,6 +384,33 @@ async def test_stale_preview_rejected_on_approve_endpoint_after_external_edit(
     assert db_session.query(Order).filter(Order.user_id == uid).count() == 0
 
 
+async def test_explicit_cart_preview_uses_full_checkout_price(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_consent_fixture(db_session)
+    token, user_id = _signup(client, email="direct-preview@example.com")
+    user = db_session.get(User, user_id)
+    assert user is not None
+    cart = client.post(
+        "/api/cart/items",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"dish_id": "D0251", "quantity": 1},
+    ).raise_for_status().json()
+
+    async def unexpected_llm(*args: Any, **kwargs: Any) -> LLMResponse:
+        raise AssertionError("An explicit cart preview does not require an LLM call")
+
+    session = create_session(db_session, user)
+    result = await AgentController(llm_fn=unexpected_llm).run_turn(
+        db_session, session, _TestClientMCPAdapter(client, token), "Preview my cart"
+    )
+    assert result.state == "PREVIEW_PENDING"
+    assert result.pending_confirmation_id
+    assert cart["total"] == 253
+    assert f"₹{cart['total']} checkout preview" in result.reply
+    assert db_session.query(Order).filter(Order.user_id == user_id).count() == 0
+
+
 async def test_place_order_schema_hidden_until_turn_consent_granted(
     client: TestClient, db_session: Session
 ) -> None:
