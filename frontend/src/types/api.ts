@@ -546,6 +546,7 @@ export interface OrderResponse {
   status: string;
   version: number;
   can_cancel: boolean;
+  cancel_expires_at?: string | null;
   next_transition_at: string | null;
   cancelled_at: string | null;
   delivered_at: string | null;

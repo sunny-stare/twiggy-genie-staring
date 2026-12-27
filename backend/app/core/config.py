@@ -67,7 +67,8 @@ class Settings(BaseSettings):
 
     # M2.2 order lifecycle simulator delays (seconds)
     order_accept_delay_seconds: int = 15
-    order_prepare_delay_seconds: int = 30
+    order_prepare_delay_seconds: int = 120
+    order_cancel_window_seconds: int = 120
     order_dispatch_delay_seconds: int = 45
     order_deliver_delay_seconds: int = 60
     lifecycle_worker_enabled: bool = True

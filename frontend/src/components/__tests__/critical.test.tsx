@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as apiModule from "../../lib/api";
 import { api, ApiError } from "../../lib/api";
 import { summarizeCartChange } from "../../lib/format";
 import App from "../../App";
@@ -644,6 +645,183 @@ describe("Shared simulated payment", () => {
     );
     expect(screen.getByRole("status")).toHaveTextContent("Finalized");
     expect(screen.getByText("#2 · Payment")).toBeInTheDocument();
+  });
+
+  it("closing payment page for accepted POD order does not cancel it and reopens from Orders tab", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("twiggy_genie_token", "tok_test");
+    const acceptedPod: OrderResponse = {
+      ...BASE_ORDER,
+      status: "ACCEPTED",
+      payment_method: "PAY_ON_DELIVERY",
+      payment_status: "DUE",
+      balance_due: BASE_ORDER.total,
+      can_pay_now: true,
+      can_cancel: true,
+      cancel_expires_at: new Date(Date.now() + 90_000).toISOString(),
+      events: [
+        ...BASE_ORDER.events,
+        {
+          id: "ev_acc_2",
+          seq: 2,
+          event_type: "status",
+          status: "ACCEPTED",
+          message: "Restaurant accepted order",
+          created_at: new Date().toISOString(),
+        },
+      ],
+    };
+    vi.spyOn(api, "getProfile").mockResolvedValue(BASE_PROFILE);
+    vi.spyOn(api, "getCart").mockResolvedValue(
+      makeCart({ version: 1, items: [], item_count: 0, subtotal: 0, total: 0 }),
+    );
+    vi.spyOn(api, "listOrders").mockResolvedValue([acceptedPod]);
+    vi.spyOn(api, "getRecommendations").mockResolvedValue(null as never);
+    vi.spyOn(apiModule, "streamOrderEvents").mockImplementation(
+      (_token, _orderId, _lastSeq, _handlers, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener("abort", () => resolve());
+        }),
+    );
+    const cancelOrder = vi.spyOn(api, "cancelOrder");
+    const confirmPayment = vi.spyOn(api, "confirmPayment");
+
+    const { unmount } = render(<App />);
+    try {
+      await waitFor(() => expect(api.listOrders).toHaveBeenCalledTimes(1));
+      const ordersTabs = screen.getAllByRole("button", { name: /Orders/i });
+      await user.click(ordersTabs[0]);
+
+      const payNowBtn = await screen.findByRole("button", { name: "Pay Now" });
+      await user.click(payNowBtn);
+      expect(await screen.findByRole("heading", { name: "Payment" })).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      expect(cancelOrder).not.toHaveBeenCalled();
+      expect(confirmPayment).not.toHaveBeenCalled();
+      expect(await screen.findByRole("button", { name: "Pay Now" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Cancel order ·/i })).toBeInTheDocument();
+
+      // Reopen from Orders tab
+      await user.click(screen.getByRole("button", { name: "Pay Now" }));
+      expect(await screen.findByRole("heading", { name: "Payment" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Confirm payment/i })).toBeInTheDocument();
+      expect(cancelOrder).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem("twiggy_genie_token");
+      unmount();
+    }
+  });
+
+  it("closing payment page for Pay Now returns to checkout quote modal with Pay Now still selected", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("twiggy_genie_token", "tok_test");
+    const cartWithItem = makeCart({
+      version: 2,
+      subtotal: 200,
+      total: 200,
+      items: [
+        {
+          id: "ci_1",
+          dish_id: "D1",
+          restaurant_id: "R085",
+          name: "Masala Dosa",
+          veg_type: "veg",
+          jain_friendly: false,
+          spice_level: 1,
+          quantity: 1,
+          unit_price: 200,
+          line_total: 200,
+          prep_minutes: 15,
+          allergens: [],
+          allergens_known: true,
+          eligible: true,
+          metadata_warning: null,
+        },
+      ],
+    });
+    const quote = makePreview({ cart_version: 2, subtotal: 200, total: 200 });
+
+    vi.spyOn(api, "getProfile").mockResolvedValue(BASE_PROFILE);
+    vi.spyOn(api, "getCart").mockResolvedValue(cartWithItem);
+    vi.spyOn(api, "listOrders").mockResolvedValue([]);
+    vi.spyOn(api, "getRecommendations").mockResolvedValue(null as never);
+    vi.spyOn(api, "previewOrder").mockResolvedValue(quote);
+    const placeOrder = vi.spyOn(api, "placeOrder");
+    const cancelOrder = vi.spyOn(api, "cancelOrder");
+    const confirmPayment = vi.spyOn(api, "confirmPayment");
+
+    const { unmount } = render(<App />);
+    try {
+      await waitFor(() => expect(api.getCart).toHaveBeenCalledTimes(1));
+      const reviewBtn = await screen.findByRole("button", { name: "Review checkout quote" });
+      await user.click(reviewBtn);
+
+      expect(await screen.findByRole("heading", { name: "Review order quote" })).toBeInTheDocument();
+      await user.click(screen.getByRole("radio", { name: "Pay Now" }));
+      await user.click(screen.getByRole("button", { name: "Continue to payment" }));
+      expect(await screen.findByRole("heading", { name: "Payment" })).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      expect(await screen.findByRole("heading", { name: "Review order quote" })).toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: "Pay Now" })).toBeChecked();
+      expect(screen.getByRole("button", { name: "Continue to payment" })).toBeEnabled();
+      expect(placeOrder).not.toHaveBeenCalled();
+      expect(cancelOrder).not.toHaveBeenCalled();
+      expect(confirmPayment).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem("twiggy_genie_token");
+      unmount();
+    }
+  });
+});
+
+describe("OrdersPanel — 2-minute post-acceptance cancel countdown", () => {
+  it("shows live M:SS countdown on ACCEPTED order, updates dialog, and hides cancel when expired", async () => {
+    vi.useFakeTimers();
+    const baseNow = new Date("2026-12-27T13:00:00Z").getTime();
+    vi.setSystemTime(baseNow);
+    const onRefreshOrders = vi.fn().mockResolvedValue(undefined);
+    const acceptedOrder: OrderResponse = {
+      ...BASE_ORDER,
+      status: "ACCEPTED",
+      can_cancel: true,
+      cancel_expires_at: new Date(baseNow + 3_000).toISOString(),
+    };
+
+    try {
+      render(
+        <OrdersPanel
+          token="tok"
+          orders={[acceptedOrder]}
+          selectedOrderId={acceptedOrder.id}
+          onSelectOrder={vi.fn()}
+          onOrderUpdated={vi.fn()}
+          onRefreshOrders={onRefreshOrders}
+          onReorderDish={vi.fn().mockResolvedValue(undefined)}
+          onGoToGenie={vi.fn()}
+          onGoToMenu={vi.fn()}
+          streamState="live"
+        />,
+      );
+
+      expect(screen.getByRole("button", { name: "Cancel order · 0:03" })).toBeInTheDocument();
+      expect(screen.getByText(/Cancel window:/i)).toHaveTextContent("0:03");
+
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(screen.getByRole("button", { name: "Cancel order · 0:02" })).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+      expect(screen.queryByRole("button", { name: /Cancel order/i })).not.toBeInTheDocument();
+      expect(screen.getByText("The 2-minute cancellation window has expired.")).toBeInTheDocument();
+      expect(onRefreshOrders).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

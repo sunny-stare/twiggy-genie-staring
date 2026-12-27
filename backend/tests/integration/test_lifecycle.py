@@ -565,3 +565,44 @@ async def test_order_stream_closes_immediately_on_logout_revocation(
         await asyncio.wait_for(task, timeout=2.0)
         body = "".join(chunks)
         assert '"reason":"unauthorized"' in body
+
+
+def test_accepted_two_minute_cancel_window_enforced(
+    client: TestClient, db_session: Session
+) -> None:
+    from app.models.identity import User
+    from app.services.lifecycle import cancel_order
+
+    _seed_fixture(db_session)
+    token = _signup(client, email="cancel-window@example.com")
+    order = _place_test_order(client, token)
+    oid = str(order["id"])
+
+    # In PLACED: no acceptance countdown yet, still cancellable
+    assert order["can_cancel"] is True
+    assert order["cancel_expires_at"] is None
+
+    # Advance PLACED -> ACCEPTED
+    due_acc = _as_utc(str(order["next_transition_at"]))
+    assert advance_order_if_due(db_session, oid, now=due_acc) == "ACCEPTED"
+    accepted = client.get(f"/api/orders/{oid}", headers=_auth(token)).json()
+    assert accepted["status"] == "ACCEPTED"
+    assert accepted["can_cancel"] is True
+    expires_at = _as_utc(str(accepted["cancel_expires_at"]))
+    assert expires_at == due_acc + timedelta(seconds=120)
+
+    # Default prepare delay keeps the order ACCEPTED for the full 2-minute window
+    assert _as_utc(str(accepted["next_transition_at"])) == expires_at
+
+    # At exact deadline (even if still ACCEPTED), cancel_order rejects with 409
+    user = db_session.query(User).filter_by(email="cancel-window@example.com").one()
+    with pytest.raises(Exception) as exc_info:
+        cancel_order(db_session, user, oid, now=expires_at)
+    assert getattr(exc_info.value, "status_code", None) == 409
+    assert exc_info.value.detail["code"] == "ORDER_NOT_CANCELLABLE"
+
+    # At deadline - 1s, cancellation still succeeds
+    cancelled = cancel_order(db_session, user, oid, now=expires_at - timedelta(seconds=1))
+    assert cancelled.status == "CANCELLED"
+    assert cancelled.can_cancel is False
+    assert cancelled.cancel_expires_at is None

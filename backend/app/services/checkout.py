@@ -30,7 +30,11 @@ from app.schemas.order import (
 from app.schemas.pricing import PricingBreakdown
 from app.services import cart as cart_svc
 from app.services import identity as identity_svc
-from app.services.lifecycle import CANCELLABLE_STATUSES, next_due_at
+from app.services.lifecycle import (
+    accepted_cancel_deadline,
+    is_order_cancellable,
+    next_due_at,
+)
 from app.services.policy import (
     compute_cart_eta_minutes,
     evaluate_dish_eligibility,
@@ -137,7 +141,8 @@ def _to_order_response(order: Order) -> OrderResponse:
         is_eta_estimated=order.is_eta_estimated,
         status=order.status,
         version=order.version,
-        can_cancel=order.status in CANCELLABLE_STATUSES,
+        can_cancel=is_order_cancellable(order),
+        cancel_expires_at=accepted_cancel_deadline(order),
         next_transition_at=(
             _as_utc(order.next_transition_at) if order.next_transition_at is not None else None
         ),

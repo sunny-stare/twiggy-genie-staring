@@ -1,5 +1,5 @@
 import { PriceDetails } from "./PriceDetails";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useOrderEventStream, type OrderStreamState } from "../hooks/useOrderEventStream";
 import { api, ApiError } from "../lib/api";
 import {
@@ -93,6 +93,19 @@ function formatEtaCountdown(order: OrderResponse, nowMs: number): string | null 
   return `~${mins} min remaining`;
 }
 
+function getCancelRemainingSeconds(order: OrderResponse, nowMs: number): number | null {
+  if (order.status !== "ACCEPTED" || !order.cancel_expires_at) return null;
+  const expiresMs = new Date(order.cancel_expires_at).getTime();
+  if (!Number.isFinite(expiresMs)) return null;
+  return Math.max(0, Math.ceil((expiresMs - nowMs) / 1000));
+}
+
+function formatCountdownClock(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
 export function OrdersPanel({
   token,
   orders,
@@ -122,12 +135,34 @@ export function OrdersPanel({
     orders.find((o) => o.id === selectedOrderId) ?? orders[0] ?? null;
 
   const countdownActive = Boolean(selectedOrder && !TERMINAL_ORDER_STATUSES.has(selectedOrder.status));
+  const cancelCountdownActive = Boolean(
+    selectedOrder?.status === "ACCEPTED" && selectedOrder.cancel_expires_at,
+  );
+  const refreshedExpiredOrderRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!countdownActive) return;
     setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    const intervalMs = cancelCountdownActive ? 1_000 : 15_000;
+    const id = window.setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => window.clearInterval(id);
-  }, [countdownActive, selectedOrder?.id]);
+  }, [countdownActive, cancelCountdownActive, selectedOrder?.id]);
+
+  const cancelRemainingSec = selectedOrder
+    ? getCancelRemainingSeconds(selectedOrder, nowMs)
+    : null;
+  const cancelWindowExpired = cancelRemainingSec === 0;
+  const effectiveCanCancel = Boolean(selectedOrder?.can_cancel) && !cancelWindowExpired;
+
+  useEffect(() => {
+    if (!selectedOrder || !cancelWindowExpired) return;
+    if (refreshedExpiredOrderRef.current === selectedOrder.id) return;
+    refreshedExpiredOrderRef.current = selectedOrder.id;
+    setShowCancelConfirm(false);
+    setCancelThenFindFaster(false);
+    setInfo("The 2-minute cancellation window has expired.");
+    void onRefreshOrders();
+  }, [selectedOrder?.id, cancelWindowExpired, onRefreshOrders]);
 
   const localStreamState = useOrderEventStream({
     token,
@@ -393,6 +428,20 @@ export function OrdersPanel({
             </div>
           </div>
 
+          {effectiveCanCancel && cancelRemainingSec !== null && cancelRemainingSec > 0 && (
+            <div className="banner banner-warn tabular" role="status" aria-live="polite">
+              <span>
+                Cancel window: <strong>{formatCountdownClock(cancelRemainingSec)}</strong> left to
+                decide before preparation starts.
+              </span>
+            </div>
+          )}
+          {effectiveCanCancel && selectedOrder.status === "PLACED" && (
+            <div className="muted" style={{ fontSize: "0.82rem" }}>
+              Cancel anytime before acceptance, or within 2 minutes after the restaurant accepts.
+            </div>
+          )}
+
           <div className="row" style={{ flexWrap: "wrap", gap: "0.4rem" }}>
             {selectedOrder.can_pay_now && onPayNow && (
               <button className="btn btn-primary" type="button"
@@ -406,18 +455,22 @@ export function OrdersPanel({
                 View transaction
               </button>
             )}
-            {selectedOrder.can_cancel && (
+            {effectiveCanCancel && (
               <>
                 <button
                   type="button"
-                  className="btn btn-danger btn-sm"
+                  className="btn btn-danger btn-sm tabular"
                   disabled={cancelling}
                   onClick={() => {
                     setCancelThenFindFaster(false);
                     setShowCancelConfirm(true);
                   }}
                 >
-                  {cancelling ? "Cancelling…" : "Cancel order"}
+                  {cancelling
+                    ? "Cancelling…"
+                    : cancelRemainingSec !== null
+                      ? `Cancel order · ${formatCountdownClock(cancelRemainingSec)}`
+                      : "Cancel order"}
                 </button>
                 {onFindFaster && (
                   <button
@@ -498,9 +551,12 @@ export function OrdersPanel({
         <ConfirmDialog
           title={cancelThenFindFaster ? "Cancel and find a faster option?" : "Cancel this order?"}
           description={
-            cancelThenFindFaster
+            (cancelThenFindFaster
               ? `Cancel your order from ${selectedOrder.restaurant_name} (${formatINR(selectedOrder.total)}) and ask Genie for a faster safe alternative?`
-              : `Cancel your order from ${selectedOrder.restaurant_name} (${formatINR(selectedOrder.total)})? This action cannot be undone.`
+              : `Cancel your order from ${selectedOrder.restaurant_name} (${formatINR(selectedOrder.total)})? This action cannot be undone.`) +
+            (cancelRemainingSec !== null && cancelRemainingSec > 0
+              ? ` (${formatCountdownClock(cancelRemainingSec)} left to cancel)`
+              : "")
           }
           confirmLabel={cancelThenFindFaster ? "Cancel & find faster" : "Cancel order"}
           cancelLabel="Keep order"

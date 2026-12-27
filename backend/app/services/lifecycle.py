@@ -54,6 +54,30 @@ def _is_sqlite(db: Session) -> bool:
     return bind.dialect.name == "sqlite"
 
 
+def accepted_cancel_deadline(order: Order) -> datetime | None:
+    """Return UTC deadline for cancelling an ACCEPTED order, or None if not applicable."""
+    if order.status != "ACCEPTED":
+        return None
+    for ev in order.events:
+        if ev.status == "ACCEPTED":
+            return _as_utc(ev.created_at) + timedelta(
+                seconds=settings.order_cancel_window_seconds
+            )
+    return None
+
+
+def is_order_cancellable(order: Order, *, now: datetime | None = None) -> bool:
+    """Check status and the 2-minute post-acceptance cancellation window."""
+    if order.status == "PLACED":
+        return True
+    if order.status != "ACCEPTED":
+        return False
+    deadline = accepted_cancel_deadline(order)
+    if deadline is None:
+        return True
+    return _as_utc(now or _utcnow()) < deadline
+
+
 def delay_for_status(target_status: str) -> timedelta | None:
     """Return configured dwell duration before transitioning out of target_status."""
     if target_status == "PLACED":
@@ -216,7 +240,11 @@ def cancel_order(
     current_time = _as_utc(now or _utcnow())
     clean_reason = reason.strip() if reason and reason.strip() else "Cancelled by customer"
 
-    stmt = select(Order).where(Order.id == oid, Order.user_id == user.id)
+    stmt = (
+        select(Order)
+        .options(selectinload(Order.events))
+        .where(Order.id == oid, Order.user_id == user.id)
+    )
     if not _is_sqlite(db):
         stmt = stmt.with_for_update()
 
@@ -244,6 +272,18 @@ def cancel_order(
                 "code": "ORDER_NOT_CANCELLABLE",
                 "message": f"Order cannot be cancelled in status {order.status}",
                 "status": order.status,
+            },
+        )
+
+    cancel_deadline = accepted_cancel_deadline(order)
+    if cancel_deadline is not None and current_time >= cancel_deadline:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "ORDER_NOT_CANCELLABLE",
+                "message": "The 2-minute cancellation window after acceptance has expired",
+                "status": order.status,
+                "cancel_expires_at": cancel_deadline.isoformat(),
             },
         )
 

@@ -102,6 +102,7 @@ class OrderResponse(BaseModel):
     status: str
     version: int
     can_cancel: bool
+    cancel_expires_at: datetime | None = None
     next_transition_at: datetime | None = None
     cancelled_at: datetime | None = None
     delivered_at: datetime | None = None
@@ -140,6 +141,7 @@ class TrackOrderResponse(BaseModel):
     status: str | None = None
     version: int | None = None
     can_cancel: bool | None = None
+    cancel_expires_at: datetime | None = None
     next_transition_at: datetime | None = None
     cancelled_at: datetime | None = None
     delivered_at: datetime | None = None
