@@ -236,7 +236,7 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> tuple[
             did = arguments.get("dish_id")
             if not isinstance(did, str) or not did.strip():
                 return False, f"dish_id is required for manage_group_order action '{action}'"
-        if "quantity" in arguments:
+        if action in {"add", "set_quantity"} and "quantity" in arguments:
             qty = arguments["quantity"]
             if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0 or qty > 10_000:
                 return False, "quantity must be an integer between 0 and 10000"

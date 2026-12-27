@@ -86,7 +86,11 @@ export function GroupOrderPanel({
 
   // Clear stale checkout preview whenever selected group version/status changes.
   useEffect(() => {
-    if (!preview || !selected) return;
+    if (!selected) return;
+    if (selected.status === "CHECKED_OUT" && info && info.toLowerCase().includes("waiting for all members")) {
+      setInfo(null);
+    }
+    if (!preview) return;
     if (
       selected.id !== preview.group_id ||
       selected.status !== "OPEN" ||
@@ -95,7 +99,7 @@ export function GroupOrderPanel({
       setPreview(null);
       setHvConfirmed(false);
     }
-  }, [selected?.id, selected?.status, selected?.version, preview]);
+  }, [selected?.id, selected?.status, selected?.version, preview, info]);
 
   // Lightweight 4s poll while viewing an OPEN group order so confirmations update live.
   useEffect(() => {
@@ -409,6 +413,7 @@ export function GroupOrderPanel({
       );
       setPreview(null);
       setHvConfirmed(false);
+      setInfo(null);
       await refreshGroups();
       await onOrderPlaced(order);
       setInfo(

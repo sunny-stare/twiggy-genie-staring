@@ -130,6 +130,12 @@ export function QuoteModal({
           </div>
           <div className="muted mono quote-conf-id">
             ID: {preview.confirmation_id}
+            {preview.expires_at && Number.isFinite(new Date(preview.expires_at).getTime())
+              ? ` · Valid until ${new Date(preview.expires_at).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}`
+              : ""}
           </div>
         </div>
 

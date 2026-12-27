@@ -149,7 +149,13 @@ export function DiscoveryPanel({
     }
   }, [token, city, query, maxPrice, maxEta, spicy, profile.version]);
 
+  const hasSearchedOnceRef = useRef(false);
   useEffect(() => {
+    if (!hasSearchedOnceRef.current) {
+      hasSearchedOnceRef.current = true;
+      void runSearch();
+      return;
+    }
     const timer = window.setTimeout(() => {
       void runSearch();
     }, 200);

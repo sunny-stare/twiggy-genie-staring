@@ -532,6 +532,17 @@ export function ChatPanel({
     cancelSpeech();
     lastAnnouncedAssistantIdRef.current = null;
     await onNewSession();
+    if (historyOpen) {
+      setHistoryLoading(true);
+      try {
+        const list = await api.listAgentSessions(token, 20);
+        setHistoryItems(list);
+      } catch {
+        // ignore transient refresh failure
+      } finally {
+        setHistoryLoading(false);
+      }
+    }
   }
 
   async function handleApprovePending() {
