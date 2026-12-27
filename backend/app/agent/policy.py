@@ -166,6 +166,7 @@ _UNTRUSTED_OR_SECRET_KEYS = frozenset(
         "secret",
         "api_key",
         "authorization",
+        "second_approval_challenge",
     }
 )
 

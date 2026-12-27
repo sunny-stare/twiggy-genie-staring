@@ -532,6 +532,7 @@ export const api = {
       confirmation_id: string;
       cart_version: number;
       profile_version: number;
+      second_approval_challenge?: string;
     },
   ): Promise<AgentApproveResponse> {
     return request<AgentApproveResponse>(

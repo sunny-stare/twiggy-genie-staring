@@ -8,6 +8,7 @@ or untrusted catalogue text.
 from __future__ import annotations
 
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -243,6 +244,19 @@ def build_pending_preview_snapshot(
         "created_turn_index": created_turn_index,
         "first_approval_granted": False,
         "first_approval_turn_index": None,
+    }
+
+
+def record_first_high_value_approval(
+    snapshot: dict[str, Any], confirmation_id: str, turn_index: int
+) -> dict[str, Any]:
+    return {
+        **snapshot,
+        "confirmation_id": confirmation_id,
+        "high_value_required": True,
+        "first_approval_granted": True,
+        "first_approval_turn_index": turn_index,
+        "second_approval_challenge": secrets.token_urlsafe(24),
     }
 
 

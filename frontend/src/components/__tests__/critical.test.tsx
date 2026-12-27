@@ -90,6 +90,7 @@ function makePendingSession(overrides: {
   highValueRequired: boolean;
   highValueApproved?: boolean;
   firstApprovalGranted?: boolean;
+  secondApprovalChallenge?: string;
   state?: string;
 }): AgentSessionResponse {
   return {
@@ -108,6 +109,7 @@ function makePendingSession(overrides: {
         high_value_required: overrides.highValueRequired,
         high_value_approved: overrides.highValueApproved ?? false,
         first_approval_granted: overrides.firstApprovalGranted ?? false,
+        second_approval_challenge: overrides.secondApprovalChallenge,
       },
     },
     messages: [
@@ -257,7 +259,7 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
     expect(onOrderPlaced).toHaveBeenCalledTimes(1);
   });
 
-  it("enforces two-step approval at ₹2,001 and blocks premature order placement on Step 1", async () => {
+  it("retries a lost first approval response before sending the second approval challenge", async () => {
     const user = userEvent.setup();
     const step1Session = makePendingSession({
       total: 2001,
@@ -268,12 +270,14 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
       total: 2001,
       highValueRequired: true,
       firstApprovalGranted: true,
+      secondApprovalChallenge: "server-issued-challenge",
     });
 
     const onOrderPlaced = vi.fn().mockResolvedValue(undefined);
     const onSessionChange = vi.fn();
     const approveSpy = vi
       .spyOn(api, "approveAgentPreview")
+      .mockRejectedValueOnce(new Error("Response lost"))
       .mockResolvedValueOnce({
         session_id: "ags_test",
         state: "HIGH_VALUE_PENDING",
@@ -310,11 +314,16 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
     );
 
     expect(screen.getByText(/Approve high-value total/i)).toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "Step 1: Approve high-value order (> ₹2,000)" }),
-    );
+    const firstButton = { name: "Step 1: Approve high-value order (> ₹2,000)" };
+    const firstApproval = { confirmation_id: "conf_hv1", cart_version: 2, profile_version: 1 };
+    await user.click(screen.getByRole("button", firstButton));
+    await screen.findByText("Could not approve order.");
+    expect(onOrderPlaced).not.toHaveBeenCalled();
 
-    await waitFor(() => expect(approveSpy).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", firstButton));
+    await waitFor(() => expect(onSessionChange).toHaveBeenCalledWith(step2Session));
+    expect(approveSpy).toHaveBeenNthCalledWith(1, "tok", "ags_test", firstApproval);
+    expect(approveSpy).toHaveBeenNthCalledWith(2, "tok", "ags_test", firstApproval);
     expect(onOrderPlaced).not.toHaveBeenCalled();
 
     // Parent updates session prop after Step 1 refresh
@@ -332,11 +341,14 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Approve & place order" }));
-    await waitFor(() => expect(approveSpy).toHaveBeenCalledTimes(2));
-    expect(onOrderPlaced).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onOrderPlaced).toHaveBeenCalledTimes(1));
+    expect(approveSpy).toHaveBeenNthCalledWith(3, "tok", "ags_test", {
+      ...firstApproval,
+      second_approval_challenge: "server-issued-challenge",
+    });
   });
 
-  it("skips Step 1 visually when preview already has high_value_approved=true", () => {
+  it("shows Step 1 for a legacy approval snapshot without a challenge", () => {
     const session = makePendingSession({
       total: 2500,
       highValueRequired: true,
@@ -355,7 +367,9 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
         onGoToMenu={vi.fn()}
       />,
     );
-    expect(screen.getByRole("button", { name: "Approve & place order" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Step 1: Approve high-value order (> ₹2,000)" }),
+    ).toBeInTheDocument();
   });
 
   it("shows stale recovery message on CONFIRMATION_CONSUMED and never places order", async () => {

@@ -30,6 +30,7 @@ from app.agent.consent import (
     check_preview_freshness,
     classify_user_consent,
     make_event,
+    record_first_high_value_approval,
 )
 from app.agent.draft import parse_order_draft
 from app.agent.mcp_client import MCPToolClient, MCPToolResult
@@ -1100,7 +1101,7 @@ class AgentController:
         edit_invalidated_preview: bool = False,
     ) -> list[dict[str, Any]]:
         restrictions = _safe_json_loads(session.active_restrictions_json)
-        refs = _safe_json_loads(session.referenced_ids_json)
+        refs = sanitize_payload(_safe_json_loads(session.referenced_ids_json))
         context_note = (
             f"Current state: {session.state}. "
             f"Active restrictions: {json.dumps(restrictions)}. "
@@ -1417,10 +1418,7 @@ class AgentController:
                     pending_preview.get("first_approval_turn_index") if pending_preview else None
                 )
                 if not first_done:
-                    snap = dict(pending_preview or {"confirmation_id": cid})
-                    snap["high_value_required"] = True
-                    snap["first_approval_granted"] = True
-                    snap["first_approval_turn_index"] = turn_index
+                    snap = record_first_high_value_approval(pending_preview or {}, cid, turn_index)
                     refs["pending_preview"] = snap
                     session.state = "HIGH_VALUE_PENDING"
                     session.referenced_ids_json = json.dumps(refs)

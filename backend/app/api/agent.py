@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agent.consent import check_preview_freshness, make_event
+from app.agent.consent import check_preview_freshness, make_event, record_first_high_value_approval
 from app.agent.controller import AgentController, create_session, get_owned_session
 from app.agent.mcp_client import StreamableHTTPMCPClient
 from app.agent.providers import PROVIDER_ENDPOINTS, EvalRequestPacer, ProviderConfig, ProviderName
@@ -39,6 +39,7 @@ class ApprovePreviewRequest(BaseModel):
     confirmation_id: str = Field(..., min_length=1, max_length=64)
     cart_version: int = Field(..., ge=1)
     profile_version: int = Field(..., ge=1)
+    second_approval_challenge: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 def _api_key_for(provider: str) -> str:
@@ -420,7 +421,12 @@ def approve_agent_preview(
 ) -> dict[str, Any]:
     """Authoritative UI button event tied to displayed confirmation_id and versions."""
     user, _ = us
-    session = get_owned_session(db, user, session_id)
+    # Serialize writes to the pending approval so concurrent first requests share one challenge.
+    session = db.scalar(
+        select(AgentSession)
+        .where(AgentSession.id == session_id, AgentSession.user_id == user.id)
+        .with_for_update()
+    )
     if session is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -454,20 +460,23 @@ def approve_agent_preview(
     snap = refs.get("pending_preview") if isinstance(refs.get("pending_preview"), dict) else {}
     conf = fresh.confirmation
 
-    if conf.high_value_required and conf.high_value_approved_at is None:
-        if not snap.get("first_approval_granted"):
-            snap = dict(snap)
-            snap["confirmation_id"] = conf.id
-            snap["high_value_required"] = True
-            snap["first_approval_granted"] = True
-            snap["first_approval_turn_index"] = session.turn_count
-            refs["pending_preview"] = snap
-            session.state = "HIGH_VALUE_PENDING"
-            session.referenced_ids_json = json.dumps(refs)
-            db.commit()
+    if conf.high_value_required:
+        challenge = (
+            snap.get("second_approval_challenge")
+            if snap.get("confirmation_id") == conf.id
+            else None
+        )
+        if body.second_approval_challenge is None:
+            if not challenge:
+                refs["pending_preview"] = record_first_high_value_approval(
+                    snap, conf.id, session.turn_count
+                )
+                session.state = "HIGH_VALUE_PENDING"
+                session.referenced_ids_json = json.dumps(refs)
+                db.commit()
             return {
                 "session_id": session.id,
-                "state": session.state,
+                "state": "HIGH_VALUE_PENDING",
                 "requires_second_approval": True,
                 "confirmation_id": conf.id,
                 "events": [
@@ -478,10 +487,15 @@ def approve_agent_preview(
                     )
                 ],
             }
+        if body.second_approval_challenge != challenge:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "SECOND_APPROVAL_MISMATCH",
+                    "message": "Review the high-value approval step again before confirming.",
+                },
+            )
         checkout_svc.approve_high_value(db, user, conf.id)
-        snap = dict(snap)
-        snap["high_value_approved"] = True
-        refs["pending_preview"] = snap
 
     order = checkout_svc.place_order(db, user, PlaceOrderRequest(confirmation_id=conf.id))
     session.state = "ORDER_PLACED"

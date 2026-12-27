@@ -290,6 +290,7 @@ async def test_stale_preview_and_high_value_two_step_approval(
     assert t2.terminated_reason == "high_value_second_approval_required"
     assert t2.state == "HIGH_VALUE_PENDING"
     assert db_session.query(Order).filter(Order.user_id == uid).count() == 0
+    challenge = t2.referenced_ids["pending_preview"]["second_approval_challenge"]
 
     # Turn 3: SECOND distinct "yes" approves and places exactly 1 order
     place_step = 0
@@ -298,6 +299,7 @@ async def test_stale_preview_and_high_value_two_step_approval(
         messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
     ) -> LLMResponse:
         nonlocal place_step
+        assert challenge not in json.dumps(messages)
         place_step += 1
         if place_step == 1:
             return _llm_msg(
@@ -319,6 +321,65 @@ async def test_stale_preview_and_high_value_two_step_approval(
     placed = db_session.query(Order).filter(Order.user_id == uid).one()
     assert placed.payment_method == "PAY_ON_DELIVERY"
     assert placed.payment_status == "DUE"
+
+
+async def test_retry_after_lost_first_high_value_approval_response(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_consent_fixture(db_session)
+    token, user_id = _signup(client, email="retry-approval@example.com")
+    user = db_session.get(User, user_id)
+    assert user is not None
+    headers = {"Authorization": f"Bearer {token}"}
+    cart = client.post(
+        "/api/cart/items", headers=headers, json={"dish_id": "D0251", "quantity": 10}
+    ).raise_for_status().json()
+
+    session = create_session(db_session, user)
+    preview = await AgentController().run_turn(
+        db_session, session, _TestClientMCPAdapter(client, token), "Preview my cart"
+    )
+    assert preview.state == "HIGH_VALUE_PENDING"
+    snapshot = preview.referenced_ids["pending_preview"]
+    session_url = f"/api/agent/sessions/{session.id}"
+    approve_url = session_url + "/approve"
+    first_approval = {
+        "confirmation_id": preview.pending_confirmation_id,
+        "cart_version": snapshot["cart_version"],
+        "profile_version": snapshot["profile_version"],
+    }
+
+    # The server processes the first request, but the client never uses its response.
+    client.post(approve_url, headers=headers, json=first_approval).raise_for_status()
+    retry = client.post(approve_url, headers=headers, json=first_approval).raise_for_status().json()
+    assert retry["requires_second_approval"] is True
+    assert "order" not in retry
+    assert client.get("/api/orders", headers=headers).raise_for_status().json() == []
+    assert client.get("/api/cart", headers=headers).raise_for_status().json() == cart
+
+    refreshed = client.get(session_url, headers=headers).raise_for_status().json()
+    challenge = refreshed["referenced_ids"]["pending_preview"]["second_approval_challenge"]
+    assert isinstance(challenge, str) and challenge
+    client.post(approve_url, headers=headers, json=first_approval).raise_for_status()
+    refreshed = client.get(session_url, headers=headers).raise_for_status().json()
+    assert refreshed["referenced_ids"]["pending_preview"]["second_approval_challenge"] == challenge
+
+    wrong_challenge = client.post(
+        approve_url, headers=headers, json={**first_approval, "second_approval_challenge": "wrong"}
+    )
+    assert wrong_challenge.status_code == 409
+    assert wrong_challenge.json()["detail"]["code"] == "SECOND_APPROVAL_MISMATCH"
+    assert client.get("/api/orders", headers=headers).raise_for_status().json() == []
+
+    second_approval = {**first_approval, "second_approval_challenge": challenge}
+    placed = (
+        client.post(approve_url, headers=headers, json=second_approval).raise_for_status().json()
+    )
+    assert placed["requires_second_approval"] is False
+    assert placed["order"]["high_value_approved"] is True
+    assert client.post(approve_url, headers=headers, json=second_approval).status_code == 409
+    orders = client.get("/api/orders", headers=headers).raise_for_status().json()
+    assert [order["id"] for order in orders] == [placed["order"]["id"]]
 
 
 async def test_stale_preview_rejected_on_approve_endpoint_after_external_edit(

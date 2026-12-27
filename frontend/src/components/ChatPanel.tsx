@@ -543,16 +543,7 @@ export function ChatPanel({
 
   async function handleApprovePending() {
     if (!session || !session.pending_confirmation_id) return;
-    const snap = session.referenced_ids.pending_preview as
-      | {
-          confirmation_id?: string;
-          cart_version?: number;
-          profile_version?: number;
-          total?: number;
-          high_value_required?: boolean;
-          first_approval_granted?: boolean;
-        }
-      | undefined;
+    const snap = pendingSnap;
     if (
       !snap ||
       typeof snap.cart_version !== "number" ||
@@ -568,6 +559,9 @@ export function ChatPanel({
         confirmation_id: session.pending_confirmation_id,
         cart_version: snap.cart_version,
         profile_version: snap.profile_version,
+        ...(snap.second_approval_challenge && {
+          second_approval_challenge: snap.second_approval_challenge,
+        }),
       });
       const refreshed = await api.getAgentSession(token, session.session_id);
       onSessionChange(refreshed);
@@ -576,9 +570,14 @@ export function ChatPanel({
         await onOrderPlaced(res.order);
       }
     } catch (err) {
-      if (err instanceof ApiError && isStaleConfirmationCode(err.code)) {
+      if (
+        err instanceof ApiError &&
+        (err.code === "SECOND_APPROVAL_MISMATCH" || isStaleConfirmationCode(err.code))
+      ) {
         setError(
-          "This confirmation is stale because your cart or profile changed. Request a fresh quote.",
+          err.code === "SECOND_APPROVAL_MISMATCH"
+            ? err.message
+            : "This confirmation is stale because your cart or profile changed. Request a fresh quote.",
         );
         try {
           const refreshed = await api.getAgentSession(token, session.session_id);
@@ -607,8 +606,7 @@ export function ChatPanel({
           line_total?: number;
         }[];
         high_value_required?: boolean;
-        high_value_approved?: boolean;
-        first_approval_granted?: boolean;
+        second_approval_challenge?: string;
       }
     | undefined;
 
@@ -621,9 +619,7 @@ export function ChatPanel({
 
   const activeStateLabel = busy ? "Sending turn…" : session?.state ?? "READY";
   const needsHighValueStep1 = Boolean(
-    pendingSnap?.high_value_required &&
-      !pendingSnap?.high_value_approved &&
-      !pendingSnap?.first_approval_granted,
+    pendingSnap?.high_value_required && !pendingSnap.second_approval_challenge,
   );
 
   return (
@@ -893,27 +889,15 @@ export function ChatPanel({
             {pendingSnap.high_value_required && (
               <div className="hv-gate">
                 <div
-                  className={`hv-step ${
-                    pendingSnap.high_value_approved || pendingSnap.first_approval_granted
-                      ? "done"
-                      : "active"
-                  }`}
+                  className={`hv-step ${needsHighValueStep1 ? "active" : "done"}`}
                 >
                   <span className="hv-step-num">
-                    {pendingSnap.high_value_approved || pendingSnap.first_approval_granted ? (
-                      <IconCheck size={12} />
-                    ) : (
-                      "1"
-                    )}
+                    {needsHighValueStep1 ? "1" : <IconCheck size={12} />}
                   </span>
                   <span>Approve high-value total (&gt; ₹2,000)</span>
                 </div>
                 <div
-                  className={`hv-step ${
-                    pendingSnap.high_value_approved || pendingSnap.first_approval_granted
-                      ? "active"
-                      : ""
-                  }`}
+                  className={`hv-step ${needsHighValueStep1 ? "" : "active"}`}
                 >
                   <span className="hv-step-num">2</span>
                   <span>Confirm &amp; place order</span>
