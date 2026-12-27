@@ -45,6 +45,10 @@ frontend/.vite/
 private/
 *Intelligence_Report*.md
 
+# Local-only planning docs
+Twiggy_Genie_Master_Enhancement_Production_Plan.md
+Twiggy_Genie_Production_Plan.md
+
 # OS / IDE
 .DS_Store
 Thumbs.db
