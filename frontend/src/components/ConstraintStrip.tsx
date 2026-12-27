@@ -45,7 +45,7 @@ export function ConstraintStrip({ profile, onEdit }: ConstraintStripProps) {
           type="button"
           className="constraint-edit-btn"
           onClick={onEdit}
-          aria-label={`Edit dietary preferences (profile version ${profile.version})`}
+          aria-label="Edit dietary preferences"
         >
           <IconEdit size={13} />
           <span>Edit</span>

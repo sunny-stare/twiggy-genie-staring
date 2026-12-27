@@ -575,7 +575,6 @@ export function GroupOrderPanel({
                     ? ` · Your restaurant: ${selected.restaurant_name}`
                     : " · Pick your first item to lock your restaurant"
                   : ""}
-                {selected.is_host ? ` · v${selected.version}` : ""}
               </span>
             </div>
             <div className="row" style={{ gap: "0.4rem" }}>

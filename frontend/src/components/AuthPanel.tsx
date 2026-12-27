@@ -113,7 +113,7 @@ export function AuthPanel({
 
           <span className="auth-eyebrow">
             <IconSparkles size={14} />
-            <span>{getMealGreeting(resolvedTheme)} · policy-enforced AI ordering</span>
+            <span>{getMealGreeting(resolvedTheme)}</span>
           </span>
 
           <h1 className="auth-title">

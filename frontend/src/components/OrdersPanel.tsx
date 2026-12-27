@@ -44,7 +44,7 @@ function formatReceiptText(order: OrderResponse): string {
   const lines = [
     `Twiggy Genie Receipt — ${order.id}`,
     `Restaurant: ${order.restaurant_name}`,
-    `Status: ${statusLabel(order.status)} (v${order.version})`,
+    `Status: ${statusLabel(order.status)}`,
     `Placed: ${new Date(order.placed_at).toLocaleString()}`,
     `Policy: ${humanizeDiet(order.effective_diet)} | Excluded allergens: ${
       order.effective_allergens.length > 0
@@ -324,7 +324,7 @@ export function OrdersPanel({
             <div style={{ minWidth: 0 }}>
               <h2 style={{ margin: 0, fontSize: "1.12rem" }}>{selectedOrder.restaurant_name}</h2>
               <div className="muted mono truncate-line">
-                {selectedOrder.id} · v{selectedOrder.version}
+                {selectedOrder.id}
               </div>
               <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap", marginTop: "0.25rem" }}>
                 {selectedOrder.group_order_id && (

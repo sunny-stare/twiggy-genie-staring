@@ -126,8 +126,6 @@ export function QuoteModal({
         </div>
 
         <div className="row" style={{ gap: "0.35rem" }}>
-          <span className="badge badge-neutral mono">Cart v{preview.cart_version}</span>
-          <span className="badge badge-neutral mono">Profile v{preview.profile_version}</span>
           <span className="badge badge-ok">{humanizeDiet(preview.effective_diet)}</span>
           {preview.effective_allergens.map((a) => (
             <span key={a} className="badge badge-warn">

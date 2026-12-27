@@ -13,7 +13,6 @@ import type { OrderStreamState } from "../hooks/useOrderEventStream";
 import { extractGroundedDishes, type GroundedChatDish } from "../lib/chatDishes";
 import {
   buildConstraintSummary,
-  formatCallCount,
   formatElapsedSeconds,
   formatEtaLabel,
   formatSpice,
@@ -109,11 +108,6 @@ interface ChatPanelProps {
   voiceControl?: ReactNode;
   /** Current cart quantities keyed by dish_id so grounded cards stay in sync. */
   cartDishCounts?: Record<string, number>;
-}
-
-function getToolRunMessage(run: AgentToolRunItem): string | null {
-  const msg = run.result?.message;
-  return typeof msg === "string" && msg.trim() ? msg.trim() : null;
 }
 
 const LIVE_TOOL_LABELS: Record<string, { running: string; done: string }> = {
@@ -260,8 +254,7 @@ export function ChatPanel({
   }, [visibleMessages, ttsEnabled, voiceLang]);
 
   // Never fall back to old session tool runs after a turn explicitly ran 0 tools.
-  const isCurrentTurnTrace = lastTurnToolRuns !== null;
-  const displayToolRuns = isCurrentTurnTrace
+  const displayToolRuns = lastTurnToolRuns !== null
     ? lastTurnToolRuns
     : session?.tool_runs ?? [];
   const groundedDishes = extractGroundedDishes(displayToolRuns, 4);
@@ -649,7 +642,7 @@ export function ChatPanel({
           </div>
           {!compact && (
             <p className="muted chat-subtitle">
-              Real MCP tools · {humanizeDiet(profile.diet)} policy active · explicit approval required
+              {humanizeDiet(profile.diet)} policy active · explicit approval required
             </p>
           )}
         </div>
@@ -767,7 +760,7 @@ export function ChatPanel({
               {profile.display_name ? `, ${profile.display_name}` : ""} — what sounds good?
             </h3>
             <p className="muted">
-              Ask in English or Hinglish. Genie queries real restaurant menus through MCP using your{" "}
+              Ask in English or Hinglish. Genie queries real restaurant menus using your{" "}
               <strong>{constraintSummary}</strong> policy and never places an order without your
               approval.
             </p>
@@ -895,12 +888,6 @@ export function ChatPanel({
               </ul>
             )}
             <div className="row" style={{ gap: "0.35rem" }}>
-              <span className="badge badge-neutral mono">
-                Cart v{pendingSnap.cart_version ?? "?"}
-              </span>
-              <span className="badge badge-neutral mono">
-                Profile v{pendingSnap.profile_version ?? "?"}
-              </span>
               <span className="muted mono">{session.pending_confirmation_id}</span>
             </div>
             {pendingSnap.high_value_required && (
@@ -955,64 +942,6 @@ export function ChatPanel({
                 Cancel preview
               </button>
             </div>
-          </div>
-        )}
-
-        {!busy && displayToolRuns.length > 0 && (
-          <div className="guardrail-strip" aria-label="Real backend MCP tool activity">
-            <div className="guardrail-strip-head">
-              <span className="guardrail-label">
-                <IconShield size={13} />
-                {isCurrentTurnTrace ? "Backend MCP trace · this turn" : "Recent session MCP trace"}{" "}
-                · {formatCallCount(displayToolRuns.length)}
-              </span>
-            </div>
-            <div className="guardrail-chips">
-              {displayToolRuns.slice(-8).map((r, idx) => {
-                const ok = r.status === "ok";
-                const msg = getToolRunMessage(r);
-                return (
-                  <span
-                    key={r.id ?? `${r.tool_name}-${idx}`}
-                    className={`guardrail-chip ${ok ? "ok" : "error"}`}
-                    title={msg ?? r.error_code ?? undefined}
-                  >
-                    {ok ? <IconCheck size={12} /> : <IconX size={12} />}
-                    <span className="mono">{r.tool_name}</span>
-                    {r.error_code ? <span className="guardrail-code">{r.error_code}</span> : null}
-                    {typeof r.latency_ms === "number" ? (
-                      <span className="guardrail-latency tabular">
-                        {Math.round(r.latency_ms)}ms
-                      </span>
-                    ) : null}
-                  </span>
-                );
-              })}
-            </div>
-            <details className="tool-trace">
-              <summary>Inspect raw call summary ({formatCallCount(displayToolRuns.length)})</summary>
-              {displayToolRuns.slice(-10).map((r, idx) => {
-                const msg = getToolRunMessage(r);
-                const modelMeta = [r.provider, r.model].filter(Boolean).join(" / ");
-                return (
-                  <div key={r.id ?? `${r.tool_name}-detail-${idx}`} className="tool-trace-item">
-                    <div>
-                      <strong>{r.tool_name}</strong> ·{" "}
-                      <span style={{ color: r.status === "ok" ? "var(--ok)" : "var(--danger)" }}>
-                        {r.status}
-                      </span>
-                      {r.error_code ? ` (${r.error_code})` : ""}
-                      {typeof r.latency_ms === "number" ? ` · ${r.latency_ms.toFixed(1)}ms` : ""}
-                      {typeof r.turn_index === "number" ? ` · turn ${r.turn_index}` : ""}
-                    </div>
-                    {modelMeta && <div className="muted tool-trace-meta">{modelMeta}</div>}
-                    {msg && r.status !== "ok" && (
-                      <div className="tool-trace-msg">{msg}</div>
-                    )}
-                  </div>
-                );
-              })}
-            </details>
           </div>
         )}
 

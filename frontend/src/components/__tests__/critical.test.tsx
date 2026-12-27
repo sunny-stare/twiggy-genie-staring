@@ -419,7 +419,10 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
       />,
     );
 
-    expect(screen.getByText(/Recent session MCP trace/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Recent session MCP trace/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Backend MCP trace/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Real MCP tools/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Inspect raw call summary/i)).not.toBeInTheDocument();
     const input = screen.getByLabelText("Message Twiggy Genie");
     await user.type(input, "Hello Genie");
     await user.click(screen.getByRole("button", { name: "Send message" }));
@@ -445,7 +448,6 @@ describe("ChatPanel — inline high-value gate (E1-G01)", () => {
     await waitFor(() =>
       expect(screen.queryByText("working on your order")).not.toBeInTheDocument(),
     );
-    // 0-tool turn must NOT fall back to old session.tool_runs
     expect(screen.queryByText(/MCP trace/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "New chat" }));
@@ -2750,7 +2752,7 @@ describe("Batch B: Chat history switcher, Favorites & Complete Meal Combo builde
 });
 
 describe("Batch C: Safety Shield & OrdersPanel ETA/Receipt/Find-Faster", () => {
-  it("expands SafetyShield with real ok/blocked counts and error codes", async () => {
+  it("expands SafetyShield with policy summary and hides MCP/version/block UI details", async () => {
     const user = userEvent.setup();
     const { SafetyShield } = await import("../SafetyShield");
     const session: AgentSessionResponse = {
@@ -2777,10 +2779,82 @@ describe("Batch C: Safety Shield & OrdersPanel ETA/Receipt/Find-Faster", () => {
     render(
       <SafetyShield profile={BASE_PROFILE} session={session} toolRuns={session.tool_runs} />,
     );
-    await user.click(screen.getByRole("button", { name: /Safety Shield/i }));
-    expect(screen.getByText("1 blocked")).toBeInTheDocument();
-    expect(screen.getByText("CONSENT_REQUIRED")).toBeInTheDocument();
-    expect(screen.getByText(/Bound Cart v2 · Profile v1 · 2-step HV/i)).toBeInTheDocument();
+    const pill = screen.getByRole("button", { name: /Safety Shield/i });
+    expect(pill).not.toHaveClass("has-blocks");
+    expect(screen.queryByText(/blocked/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/verified/i)).not.toBeInTheDocument();
+    await user.click(pill);
+    expect(screen.getByText("Vegetarian")).toBeInTheDocument();
+    expect(screen.getByText("Peanut")).toBeInTheDocument();
+    expect(screen.getByText("₹500")).toBeInTheDocument();
+    expect(screen.getByText("Bengaluru")).toBeInTheDocument();
+    expect(screen.queryByText(/MCP call/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/unsafe attempt/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("CONSENT_REQUIRED")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Bound Cart v2/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/All checks run server-side/i)).not.toBeInTheDocument();
+  });
+
+  it("hides requested landing, version, policy-edit, and chat MCP strings", () => {
+    const { unmount: unmountAuth } = render(
+      <AuthPanel
+        onAuthenticated={vi.fn().mockResolvedValue(undefined)}
+        themeMode="night"
+        resolvedTheme="night"
+        onThemeModeChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Good evening")).toBeInTheDocument();
+    expect(screen.queryByText(/policy-enforced AI ordering/i)).not.toBeInTheDocument();
+    unmountAuth();
+
+    const { unmount: unmountProfile } = render(
+      <ProfileModal
+        token="tok"
+        profile={BASE_PROFILE}
+        onClose={vi.fn()}
+        onSaved={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.queryByText("v1")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Changes immediately update deterministic policy checks across Genie, Menu, and Cart.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/invalidate stale/i)).not.toBeInTheDocument();
+    unmountProfile();
+
+    const { unmount: unmountCart } = render(
+      <CartDrawer
+        token="tok"
+        cart={makeCart()}
+        busy={false}
+        onRefreshCart={vi.fn().mockResolvedValue(undefined)}
+        onCartUpdated={vi.fn()}
+        onOpenPreview={vi.fn().mockResolvedValue(undefined)}
+        onGoToGenie={vi.fn()}
+        onGoToMenu={vi.fn()}
+        onEditProfile={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("v2")).not.toBeInTheDocument();
+    unmountCart();
+
+    const { unmount: unmountQuote } = render(
+      <QuoteModal
+        token="tok"
+        preview={makePreview()}
+        onClose={vi.fn()}
+        onRefreshQuote={vi.fn().mockResolvedValue(undefined)}
+        onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
+        onPreviewUpdated={vi.fn()}
+        onPayNow={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/Cart v2/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Profile v1/i)).not.toBeInTheDocument();
+    unmountQuote();
   });
 
   it("shows live ETA countdown, copies receipt, and triggers Cancel & find faster handoff", async () => {

@@ -182,22 +182,17 @@ export function CartDrawer({
             <IconBag size={17} className="text-accent" />
             <h2 style={{ margin: 0, fontSize: "1.02rem" }}>Your cart</h2>
           </div>
-          {cart && (
-            <div className="row" style={{ gap: "0.35rem" }}>
-              {cart.items.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm cart-clear-btn"
-                  disabled={busy || clearing}
-                  onClick={() => setConfirmClear(true)}
-                  aria-label="Clear cart"
-                >
-                  <IconTrash size={12} />
-                  Clear
-                </button>
-              )}
-              <span className="badge badge-neutral mono">v{cart.version}</span>
-            </div>
+          {cart && cart.items.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm cart-clear-btn"
+              disabled={busy || clearing}
+              onClick={() => setConfirmClear(true)}
+              aria-label="Clear cart"
+            >
+              <IconTrash size={12} />
+              Clear
+            </button>
           )}
         </div>
 
