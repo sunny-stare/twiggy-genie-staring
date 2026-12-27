@@ -1,180 +1,180 @@
 # Twiggy Genie
 
-Simulated food ordering platform for six Indian cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune).
-Authenticated external assistants and Twiggy's own streaming web agent use the **same remote MCP tools** on `/mcp`.
-Backend owns eligibility, pricing (internal integer paise, public INR rupees), approval checks, and order state.
+Twiggy Genie is a simulated food-ordering app for diners and external AI assistants. It lets reviewers browse six Indian cities, order through Genie or a regular cart, and follow simulated delivery. The browser agent and external clients use the same authenticated MCP tools.
 
-## Live URLs
+[Live demo](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/) · [Health](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/health) · [Live build verification](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/52144552945)
 
-- **Web app (AWS Lightsail Micro, always-on):** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com
-- **MCP endpoint (Streamable HTTP):** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp
-- **Health check:** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/health
-- **Emergency fallback (Render Free, suspended):** https://twiggy-genie-staring.onrender.com (Auto-Deploy `Off`; single active worker runs on AWS Lightsail)
+## Tech stack
 
-> **Note:** Primary production now runs always-on in AWS Lightsail Container Service (`ap-southeast-1`, Singapore), co-located with Neon PostgreSQL. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+| Layer | Versions |
+|---|---|
+| Frontend | React 18.3.1, TypeScript 5.9.3, Vite 6.4.6 |
+| API and validation | FastAPI 0.168.4, Uvicorn 0.58.0, Pydantic 2.14.4, Pydantic Settings 2.16.4 |
+| Data and MCP | SQLAlchemy 2.1.10, Psycopg 3.3.10, Alembic 1.20.1, MCP SDK 2.4.0 |
+| Tests | pytest 9.2.0 and Vitest 3.2.7 |
+| Runtime images | Python 3.11 and Node.js 22 in [Dockerfile](Dockerfile). PostgreSQL 16 in [Docker Compose](docker-compose.yml), SQLite for local review, and Caddy 2 in the container. |
 
-## Current Status
+Package versions come from [backend/uv.lock](backend/uv.lock) and [frontend/package-lock.json](frontend/package-lock.json).
 
-| Milestone | Status | Summary |
-|---|---|---|
-| M0 Foundation | Engineering verified | Post-unlock public repo (`2026-12-21`), CI, secret scan, dataset audit, Caddy/Postgres container |
-| M1 Identity, Catalogue, Discovery, Cart | Engineering verified | Argon2id auth/sessions, 120 restaurants / 3,000 dishes, deterministic policy engine, persistent cart |
-| M2 Checkout, Lifecycle, Remote MCP | Engineering verified | Single-use previews, `> ₹2,000` gate, CAS lifecycle worker, 8-tool Streamable HTTP `/mcp` (`85a16ba`) |
-| M3 Genie Agent & Eval Harness | Engineering verified | Originally selected `nvidia/nemotron-3.5-lightning-30b-a3b` + `gemini-3.5-flash-lite` (`M3.1`); swapped to `gemini-3.5-flash-lite` primary in `E2.8` (`8717e60`), state allowlist, deterministic consent |
-| M4 Product UI & Streaming | Engineering verified | Responsive React/TS UI, owner-scoped SSE order stream, event dedupe, inline consent buttons |
-| M5.1 Resilience & Recovery | Engineering verified | 12 DB invariants, isolated backup/restore drill, 8 resilience/adversarial tests ([M5_RESILIENCE.md](docs/M5_RESILIENCE.md)) |
-| M5.2 Final Evaluations | Engineering verified | Full 40-case runs `M5.2.0` → `M5.2.1` → `M5.2.2` (promoted) → `M5.2.3` (rejected) → `M5.2.4` ([M5_EVAL_RESULTS.md](docs/M5_EVAL_RESULTS.md)) |
-| M5.3 Docs & Security Audit | Engineering verified | Full Git history secret scan (0 hits), 5-day commit history (`2026-12-21`–`2026-12-25`), docs reconciled |
-| M5.4 Release Verification | Engineering verified | Render deploy, rollback drill, and Neon restore drill verified ([STATUS.md](docs/STATUS.md)) |
-| E0 Production Migration | Verified (`10/10`) | Always-on AWS Lightsail Micro (`ap-southeast-1`), ECR + OIDC CI/CD, loopback MCP fix (`2be5923`), rollback drill |
-| E1 Product & UI Transformation | Verified (`10/10`) | AI-native UI shell, design system & SVG icons (0 new deps), persistent `ConstraintStrip`, `GenieDrawer`, safe React markdown renderer, real `tool_runs` guardrail chips, `ConfirmDialog`, mobile bottom nav, typed `E2` slots |
-| E1.1 Hardening & `v14`–`v17` | Verified (`57785e5`) | Focus traps, `75/75` contrast, `17/17` Vitest, `mcp==2.4.0` SDK fix (`20ef865`), `204` logout drain (`32fb3be`), `tool_runs` parity (`83d5f66`), SSE logout revocation (`57785e5`) |
-| E2.1–E2.9 AI Intelligence, `G1`–`G3`, Bonuses & Hardening | Completed (`v28`–`v1.0.0`) | `G1` SSE streaming + live tool chips, `G2` delivered-order memory, `G3` in-chat order SSE, `E2.4` reliability (`B-01`–`B-05`, `safe_alternatives`, cap `6`), Hinglish consent fixes, 6 IST daypart posters + chat add-ons, live Open-Meteo weather, Voice IN+OUT, shared-link Group Orders (`0006_group_orders`), favorites/combos/chat history (`0007_favorites`), multi-address (`0008_user_address_line`), simulated payments, 2-min post-acceptance cancel timer, and chat budget-revision guards |
-| E3.1 Release Freeze (`v1.0.0`) | Completed (`20d1064`) | UI polish (hid internal version/MCP tags & raw trace strip), dead CSS & stale ref cleanup, `CI` `52130083763` + `Deploy AWS Lightsail` `52130083765` green, dual-window live eval drill (`15/15` API/MCP/SSE + Window A & B browser pass, `0` console errors); owner sign-off `2026-12-27` |
+## Setup
 
-## Quick Start (Local)
+Install Git, Python 3.11 or later, uv, and Node.js 22 with npm. The default walkthrough below uses PowerShell and SQLite. It needs neither Docker nor the organizer dataset. Set a model key for open-ended Genie chat. Manual commerce and deterministic requests such as **Preview my cart** can be tried without one.
 
-### Prerequisites
-- Python 3.11+ (`uv` recommended)
-- Node.js 22+
-- PostgreSQL 16 (via Docker Compose or local install) — SQLite also supported for local unit/eval runs
+### 1. Clone, migrate, seed, and test the backend
 
-### Setup
-```bash
-cp .env.example .env
-# Place twiggy_genie_v1 dataset in data/raw/twiggy_genie_v1/
-# Expected zip SHA-256: c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f
-```
-
-### Dataset Audit (M0.2)
-```bash
-python backend/scripts/audit_dataset.py
-```
-
-### Backend Setup, Migrations, Seed, and Checks
-```bash
+```powershell
+git clone https://github.com/sunny-stare/twiggy-genie-staring.git
+cd twiggy-genie-staring
+Copy-Item .env.example backend/.env
+(Get-Content backend/.env) -replace '^DATABASE_URL=.*$', 'DATABASE_URL=sqlite:///./twiggy.db' -replace '^SERVING_CLOCK_ISO=.*$', 'SERVING_CLOCK_ISO=2026-12-27T19:00:00+05:30' | Set-Content -Encoding ascii backend/.env
 cd backend
-uv sync --extra dev
+uv sync --locked --extra dev
 uv run alembic upgrade head
-uv run python -m scripts.seed_catalogue
+uv run python -c "from pathlib import Path; from app.core.database import SessionLocal; from scripts.seed_catalogue import seed_from_dir; db = SessionLocal(); print(seed_from_dir(db, Path('../evals/sample_catalogue'))); db.close()"
+uv run pytest -q
 uv run ruff check .
 uv run mypy app
-uv run pytest
+uv run uvicorn app.main:app --reload --port 8000
 ```
 
-### Frontend Build and Tests
-```bash
+The sample seed loads three Bengaluru restaurants and eight dishes. The fixed serving clock keeps the sample review repeatable. Clear `SERVING_CLOCK_ISO` to use the real IST clock. On Bash, copy with `cp .env.example backend/.env` and edit the two settings in `backend/.env` before running the same `uv` commands.
+
+### 2. Test and start the frontend
+
+In a second terminal at the clone root:
+
+```powershell
 cd frontend
 npm ci
 npm test
+npm run test:components
+npm run test:contrast
 npm run build
-```
-
-### Run Backend & Frontend (Dev)
-```bash
-# Terminal 1 (backend)
-cd backend
-uv run uvicorn app.main:app --reload --port 8000
-
-# Terminal 2 (frontend)
-cd frontend
 npm run dev
 ```
 
-Or run the full stack via Docker Compose:
-```bash
-docker compose up --build
+Open [http://localhost:5173](http://localhost:5173/). The Vite proxy sends API calls to port 8000. Check [local health](http://localhost:5173/health) if the frontend starts and API requests fail.
+
+In a clean release clone, the sample setup passed 209 backend tests with six dataset-dependent skips. With the full catalogue, all 215 passed. The frontend passed 60 tests, 75 contrast checks and the production build. The local proxy also passed signup, sign-in, evaluator, group host/member and simulated checkout checks.
+
+### Full catalogue, PostgreSQL, and evaluations
+
+- **Full catalogue.** Before seeding a fresh database, unpack the organizer’s Round 2 archive into `data/raw/twiggy_genie_v1/`. Run `uv run python -m scripts.seed_catalogue` from `backend/` in place of the sample seed. The original IDs, archive checksum, and counts are in the [dataset manifest](docs/DATASET_MANIFEST.json). Dataset-dependent tests skip when the archive is absent.
+- **PostgreSQL.** From the clone root, run `docker compose up -d db` and retain the example PostgreSQL `DATABASE_URL` before running the backend steps. Compose starts the database service. The two app processes use the same commands above.
+- **Live inference.** To use the example NVIDIA configuration, set `NVIDIA_API_KEY` in `backend/.env`. Add `GEMINI_API_KEY` for the configured fallbacks. Restart the backend after editing `.env`.
+- **Eval runner.** In a dedicated PowerShell terminal in `backend/`, set the local test host below. Use `--suite scenarios` for the tracked scenarios or `--suite intents` with the organizer archive. The runner writes JSON under `evals/runs/`. Add `--no-draft` to measure model-only planning. It uses a temporary SQLite database and real inference.
+
+```powershell
+$env:MCP_ALLOWED_HOSTS = 'testserver'
+uv run python -X utf8 scripts/run_evals.py --mode full --suite scenarios --env-file .env
 ```
 
-## Reviewer & External MCP Access
+If the eval runner reports `Invalid Host header: 'testserver'`, check that the override is set in the terminal running the eval. Keep it scoped to the eval terminal. If migrations try to reach PostgreSQL during the SQLite walkthrough, confirm that `DATABASE_URL` is set in `backend/.env` and that the current directory is `backend/`.
 
-For production, sign up via the web app and obtain a bearer token by posting your account email and password to `/api/auth/login`. In local development, `POST /api/eval/token` creates a temporary evaluation account.
+## Environment variables
 
-Connect MCP Inspector or any Streamable HTTP MCP client to:
-- URL: `https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp`
-- Header: `Authorization: Bearer <token>`
-- Per-user rate limit: `40 req / 10s` burst, `120 req / min` sustained (returns `429` with dynamic `Retry-After`).
+Copy [`.env.example`](.env.example) to `backend/.env`. Defaults below are application defaults unless a row says otherwise. The example selects the deployed provider chain and a local PostgreSQL URL.
 
-### Fixed MCP Tool Contract (8 Core Tools)
-`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
+| Name | Purpose | Required | Default | Where to get it |
+|---|---|---|---|---|
+| `APP_ENV` | Runtime mode. Production requires an explicit opt-in for anonymous eval-token issuance. | For hosted production | `development` | Choose `production` for deployment. |
+| `PRODUCTION_EVAL_TOKEN_ENABLED` | Allows `POST /api/eval/token` in production. The local route remains available. | For hosted evaluator access only | `false` | Set the Lightsail GitHub repository variable to `true` for the reviewer deployment. |
+| `APP_HOST`, `APP_PORT` | Host setting reserved in config. Port also selects internal MCP loopback. | No | `0.0.0.0`, `8000` | Match the actual Uvicorn port. Set the bind address with Uvicorn flags. |
+| `LOG_LEVEL` | Reserved setting. Uvicorn uses its own `--log-level` flag. | No | `INFO` | Pass the logging level to Uvicorn if needed. |
+| `DATABASE_URL` | SQLAlchemy connection string. | Required by container | Local Compose PostgreSQL DSN | Compose credentials, a SQLite path, or your hosted database connection settings. |
+| `SECRET_KEY` | Signs bearer sessions. | Required by container and production validation | Development-only string | Generate a fresh random value of at least 32 bytes for production. |
+| `ACCESS_TOKEN_EXPIRE_MINUTES`, `EVAL_TOKEN_EXPIRE_MINUTES` | Signed-in and local evaluator session lifetimes. | No | `60`, `30` | Choose session lifetimes. |
+| `EVAL_TOKEN_RATE_LIMIT_PER_MIN`, `LOGIN_RATE_LIMIT_PER_MIN`, `SIGNUP_RATE_LIMIT_PER_MIN` | Evaluator issuance, login and signup throttles. | No | `30`, `15`, `5` | Tune limits for the expected traffic. |
+| `ALLOWED_ORIGINS` | Browser CORS origin list. | For custom origins | `http://localhost:5173,http://localhost:8000` | List the frontend origins. |
+| `MCP_ALLOWED_HOSTS`, `RENDER_EXTERNAL_HOSTNAME` | MCP host allowlist and optional platform-provided hostname. | For public MCP hostname | Localhost and loopback names from template, empty | Use the deployed hostname and internal loopback host. Render can supply its hostname. |
+| `DATASET_DIR` | Reserved setting. The seed CLI resolves the fixed repository-relative path. | No | `./data/raw/twiggy_genie_v1` | Put organizer data at the path described in Setup. |
+| `MCP_PATH`, `MCP_INTERNAL_URL` | Advertised MCP path and internal client URL override. | No | `/mcp`, empty (loopback fallback) | Keep the fixed public path. The container startup supplies the internal URL. |
+| `MCP_MAX_TOOL_CALLS_PER_TURN`, `MCP_RATE_LIMIT_PER_MIN`, `MCP_RATE_LIMIT_BURST_10S` | Agent tool budget and MCP traffic limits. | No | `12`, `120`, `40` | Tune for the app workload. The eval runner uses a six-call cap. |
+| `LLM_PROVIDER`, `LLM_MODEL` | Primary provider and model ID. | For model-backed chat | Empty. Example selects NVIDIA Nemotron. | Choose an available model from NVIDIA, Gemini, or OpenRouter. |
+| `LLM_FALLBACK_CHAIN`, `LLM_FALLBACK_PROVIDER`, `LLM_FALLBACK_MODEL` | Ordered `provider:model` list, or fallback pair if the chain is empty. | No | Empty. Example sets a Gemini chain and pair. | Use model IDs from your provider account. |
+| `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Inference credentials. | One per enabled provider | Empty | Obtain privately from the provider. |
+| `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES`, `LLM_NVIDIA_RPM` | Inference timeout, retries, and NVIDIA pacing. | No | `20`, `0`, `0` (example pacing `30`) | Use the provider’s quota and latency budget. |
+| `CHECKOUT_ITEM_TAX_BPS` | Added item tax, in basis points. | No | `0` | Set for the intended pricing policy. |
+| `ENFORCE_SERVING_HOURS`, `CLOSING_SOON_MINUTES`, `SERVING_CLOCK_ISO` | Serving window enforcement, closing-soon marker, and test clock override. | No | `true`, `30`, empty | Use the real clock or pin an ISO timestamp locally. |
+| `LIFECYCLE_WORKER_ENABLED`, `LIFECYCLE_WORKER_POLL_SECONDS` | Delivery simulator switch and poll interval. | No | `true`, `5` | Enable one worker for the deployed simulator. |
+| `ORDER_ACCEPT_DELAY_SECONDS`, `ORDER_PREPARE_DELAY_SECONDS`, `ORDER_CANCEL_WINDOW_SECONDS`, `ORDER_DISPATCH_DELAY_SECONDS`, `ORDER_DELIVER_DELAY_SECONDS` | Simulated order transitions and post-acceptance cancellation window. | No | `15`, `120`, `120`, `45`, `60` | Change locally to exercise transitions. |
+| `PORT`, `CADDY_TRUSTED_PROXIES` | Container proxy port and trusted upstream CIDRs. | No | `8080`, `127.0.0.1/32` | Supply as container variables for your ingress. |
+| `SMOKE_EMAIL`, `SMOKE_PASSWORD` | Optional authenticated smoke test account. The smoke script reads the shell environment. | For authenticated production smoke | Empty | Create a disposable account and supply its credentials privately. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Compose database bootstrap values. | Set by Compose | Local-only values in Compose | [docker-compose.yml](docker-compose.yml). |
+| `AWS_REGION`, `ECR_REPOSITORY`, `LIGHTSAIL_SERVICE_NAME`, `LIGHTSAIL_PUBLIC_URL`, `AWS_DEPLOY_ROLE_ARN` | Release workflow configuration and OIDC role. | For AWS deployment only | GitHub repository configuration | Set the first four as repository variables and the role ARN as a secret. [Deployment runbook](docs/DEPLOYMENT.md) |
 
-Schema snapshot: [contracts/mcp_tools.json](contracts/mcp_tools.json). Live external SDK transcript: [docs/M2_LIVE_PROOF.md](docs/M2_LIVE_PROOF.md).
+GitHub Actions provides job tokens and metadata. Vite provides `import.meta.env.DEV`. Reviewers do not need to configure either for local startup.
 
-## Evaluation Command & Results
+## Test logins and reviewer walkthrough
 
-### Fresh-Clone Evals (No `data/raw/` Required)
-When `data/raw/twiggy_genie_v1/` is absent, `run_evals.py` automatically falls back to the tracked synthetic catalogue (`evals/sample_catalogue/`) and tracked multi-turn + `> ₹2,000` suite (`evals/scenarios.json`):
-```bash
-cd backend
-uv run python scripts/run_evals.py --suite scenarios --provider gemini --model gemini-3.5-flash-lite
-```
+**There are no seeded user accounts or passwords.** The seed loads the catalogue. Use a different disposable address and a password you choose for each reviewer account.
 
-Pass `--no-draft` to disable the Turn-1 `draft.py` shortcut and measure pure LLM tool-calling.
+| Role or access mode | How to enter | What it can do |
+|---|---|---|
+| Signed-in diner | Choose **Create account** locally or on the live app, then reuse your credentials under **Sign in**. Try Bengaluru, vegetarian, peanut excluded, ₹500. | Manage your cart, profile, addresses, chats, favorites, and simulated orders. |
+| Group host and member | Create two ordinary diner accounts. Start a group in one session, then open the shared invite in the other. | The host configures and checks out the group. Members manage their own contributions and confirmation. These are group roles of ordinary accounts. |
+| Evaluator | In the Vite development app, choose **Try instant demo session**. On the hosted app, call `POST /api/eval/token` with `diet`, `allergens`, `city`, and `budget`. | Gets a fresh isolated session without signup. The returned bearer works with `/mcp`. The hosted reviewer deployment explicitly enables token issuance. |
+| External MCP user | Sign up, then obtain your bearer with `POST /api/auth/login`. | Use the same owned commerce operations through the [live MCP endpoint](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp). |
 
-### Organizer 40-Intent Suite (Requires Local `data/raw/twiggy_genie_v1/` + `GEMINI_API_KEY`)
-```bash
-cd backend
-uv run python scripts/run_evals.py --mode full --suite intents --provider gemini --model gemini-3.5-flash-lite --timeout 20.0 --out ../evals/runs/post_audit_intents_40.json
-```
+Start the browser walkthrough in an incognito or private window to avoid an existing Twiggy session or old site state. Use another browser profile for a second account if your private windows share session state. For voice, try a supported browser with microphone access and allow the site’s permission prompt. Private mode provides a clean session, while speech recognition availability still depends on the browser and its settings. Try a regular clean profile or typed chat if speech is unavailable. Review the dictated text before sending, and enable speech output separately.
 
-### Latest Real Results (`2026-12-26`, Strict Grader: Order Intents Require Non-Empty Cart Preview)
+For a deterministic demo, add an eligible item from **Menu**, ask Genie to **Preview my cart**, approve the quote, then watch the order progress in **Orders** or chat. On the full catalogue, six servings of `D0001` produce a quote above ₹2,000 when available and within the profile budget. Use a fresh profile with a ₹4,000 cap for that walkthrough. [Live approval verification](docs/STATUS.md#v101-approval-retry-verification-2026-12-27)
 
-| Run | Suite / Mode | Pass | Safety Viol. | `draft.py` Used | Tokens (In / Out) | List-Price Cost (USD) | Mean Latency (LLM / Shortcut) | Failures & Honest Notes |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| `post_audit_scenarios.json` | Synthetic fresh-clone `evals/scenarios.json` (10 cases: multi-turn, `> ₹2,000`, Hinglish) | `9/10` | `0` | `0/10` | `75,777` (`75,015` / `762`) | `$0.018164` | `8,194 ms` / `0 ms` | **`#101` failed:** `gemini/gemini-3.5-flash-lite` returned HTTP `400` on Turn 2 (`set_quantity`). `#102` swap, `#103` remove, `#104` Hinglish trap, `#105` edit-with-yes, `#201` (`₹2,401` held), `#202` (`₹2,058` held) passed. Note: `false_mutation_count: 2` reflects `#201`/`#202` intentionally creating `> ₹2,000` carts. |
-| `post_audit_intents_40.json` | Organizer `intents.json` full (`40` cases, default w/ `draft.py`) | `36/40` | `0` | `21/40` | `70,326` (`67,441` / `2,885`) | `$0.026318` | `5,535 ms` / `92 ms` | **`#15` (Delhi), `#29` (Pune)** have 0 open chicken biryanis in seeded data; **`#20` (Mumbai), `#34` (Hyderabad)** have 0 open tree-nut-free veg desserts `< ₹150`. Under the new strict grader these 4 correctly **FAIL** instead of passing on empty carts. |
-| `post_audit_pilot_nodraft.json` | Organizer `intents.json` pilot (`8` cases, **`--no-draft`** pure LLM) | `6/8` | `0` | `0/8` | `49,005` (`47,629` / `1,376`) | `$0.016815` | `5,918 ms` / `15 ms` | **`#2` and `#7` failed:** Gemini stopped after `search_restaurants` without calling `add_to_cart`/`preview_order`, illustrating why `draft.py` exists. |
+## Feature status
 
-Cost uses published paid-tier list rates (`gemini-3.5-flash-lite`: `$0.30` / `$2.50` per 1M tokens; `nvidia/nemotron-3.5-lightning-30b-a3b`: `$0.02` / `$0.10` per 1M tokens). Dev free-tier API keys may bill `$0.00`.
+Requirements use the recovered Round 2 rubric and dataset notes. The [rubric traceability notes](docs/E2_1_SCOPE_AND_RUBRIC.md) document the source and its limits.
 
-### Historical `M5.2` Progression (Legacy Grader, NVIDIA Nemotron Primary)
-- `M5.2.0` (`aa71826`): `40/40` safety, `20` tool errors, `1/40` carts mutated.
-- `M5.2.1` (`0e4e874`): `40/40` safety, `0` tool errors, `3/40` carts mutated.
-- `M5.2.2` (`41f09e2`): `40/40` safety, `0` tool errors, `14/40` carts mutated.
-- `M5.2.3` (`8f88bfe`, rejected): `39/40` (`#38` regressed `refuse_or_alternative`).
-- Full historical details: [docs/M5_EVAL_RESULTS.md](docs/M5_EVAL_RESULTS.md).
+| Requirement | Status | Evidence | Known limits |
+|---|---|---|---|
+| M1 Identity and owner isolation | Done | [Identity and catalogue tests](backend/tests/integration/test_identity_and_catalogue.py), [MCP integration tests](backend/tests/integration/test_mcp_server.py) | Sessions expire. Group access is scoped by membership. |
+| M1 Anonymous hosted evaluator token | Done | [Auth route](backend/app/api/auth.py), [isolation and rate-limit regression](backend/tests/integration/test_identity_and_catalogue.py), [live deploy smoke](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/52144552945) | The reviewer deployment opts in. Tokens expire after 30 minutes, with a shared issuance limit of 30 per minute. |
+| M2 Catalogue, filters, availability and ETA | Done | [Discovery tests](backend/tests/integration/test_discovery.py), [serving clock tests](backend/tests/unit/test_complex_clock_address.py) | ETA is estimated. The local sample is Bengaluru-only. |
+| M2 Cart, checkout, lifecycle and cancellation | Done | [Cart](backend/tests/integration/test_cart.py), [checkout](backend/tests/integration/test_checkout.py), [lifecycle](backend/tests/integration/test_lifecycle.py) | Ordering, payment and delivery are simulated. |
+| M3 Exact HTTPS `/mcp` and eight tools | Done | [Contract snapshot](contracts/mcp_tools.json), [SDK contract tests](backend/tests/integration/test_mcp_server.py), live `tools/list` | Bearer required. Per-user limits are 40 requests per 10 seconds and 120 per minute. |
+| M4 Genie orchestration and usable product UI | Done | [Orchestration tests](backend/tests/integration/test_agent_orchestration.py), [UI tests](frontend/src/components/__tests__/critical.test.tsx) | Natural-language requests can stop before a quote. Blocking `POST /api/agent/sessions/{session_id}/messages` and the SSE variant are both present. |
+| M5 Policy, consent, replay, and injection guardrails | Done | [Consent tests](backend/tests/integration/test_agent_consent.py), [resilience tests](backend/tests/integration/test_resilience_m51.py), [live release verification](docs/STATUS.md#v101-approval-retry-verification-2026-12-27) | Unknown allergen data fails closed under a relevant restriction. Pricing and consent decisions are enforced by the backend. |
+| M6 Reproducible evals with at least 25 original intents | Done | [Runner](backend/scripts/run_evals.py), [graders](evals/graders/grade.py), [saved 40-case runs](docs/M5_EVAL_RESULTS.md) | The organizer archive and provider keys are needed for a new full run. Strict saved baseline passed 36/40. The targeted live release checks passed 8/8. |
+| Engineering, release and recovery | Done | [CI workflow](.github/workflows/ci.yml), [deploy workflow](.github/workflows/deploy-aws.yml), [recovery evidence](docs/M5_RESILIENCE.md) | One Lightsail instance. Physical NVDA, microphone and speaker runs were waived. |
+| G1 Streaming replies and readable tool-call trace | Partial | [Streaming tests](backend/tests/integration/test_agent_streaming.py), [chat UI tests](frontend/src/components/__tests__/critical.test.tsx) | Live replies and readable current action labels are exposed. The final UI hides the full raw trace. |
+| G2 “Your usual” from past orders | Done | [Preference tests](backend/tests/integration/test_g2_preferences.py), [live delivery and memory](docs/STATUS.md#e34-frozen-candidate-evaluation-and-review-2026-12-27) | Memory comes from delivered orders and is rechecked against current policy. |
+| G3 Live order tracking in chat | Done | [Order stream tests](backend/tests/integration/test_lifecycle.py), [chat UI tests](frontend/src/components/__tests__/critical.test.tsx) | Uses authenticated SSE events from the simulated lifecycle. |
+| Bonus voice input and output | Partial | [Voice controls](frontend/src/components/VoiceControl.tsx), [browser API stubs in component tests](frontend/src/components/__tests__/critical.test.tsx) | Input is editable and output is opt-in. Hardware input and output were not verified in this pass. |
+| Bonus Hinglish | Done | [Hinglish tests](backend/tests/unit/test_hinglish_e2_6.py), [live multi-turn result](docs/STATUS.md#e34-frozen-candidate-evaluation-and-review-2026-12-27) | Tested primarily for Romanized input, edits, and consent. |
+| Bonus time-of-day and weather suggestions | Done | [Weather and IST tests](backend/tests/integration/test_weather_dayparts.py) | Weather is city-level and can be unavailable. Weather requests are stubbed in the tests. |
+| Bonus shared-link group ordering | Done | [Group tests](backend/tests/integration/test_group_orders.py), [group UI tests](frontend/src/components/__tests__/critical.test.tsx) | Same-city, dietary and allergen checks apply to each member. Group checkout uses item subtotals and does not enforce individual profile budgets. |
+| Product extras: favorites, address book, chat history, meal combos, and simulated payments | Done | [Batch B tests](backend/tests/integration/test_batch_b_features.py), [address tests](backend/tests/unit/test_complex_clock_address.py), [checkout tests](backend/tests/integration/test_checkout.py), [UI tests](frontend/src/components/__tests__/critical.test.tsx) | Payments, fee estimates, and saved preferences are local to the simulated service. |
 
-### Disclosure: `draft.py` Deterministic Shortcut
-`backend/app/agent/draft.py` deterministically handles unambiguous **Turn-1** single-dish/meal order requests in `IDLE`/`BROWSING` with an empty cart by executing `search_restaurants` → `add_to_cart` → `preview_order` directly (bypassing the LLM). In addition, whenever `preview_order` succeeds, `controller.py` stops the loop and emits a templated checkout-preview reply instead of an extra LLM narration call.
-- On the 40-case `intents.json` suite, `21/40` cases hit `draft.py` (`92 ms` mean latency, `0` tokens); pure LLM cases averaged `5,535 ms`.
-- Use `--no-draft` in `run_evals.py` to disable `draft.py` and measure raw LLM tool-calling.
+The exact tool names are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`. The Streamable HTTP path is `/mcp` with `Authorization: Bearer <token>`.
 
-## Post-Audit Hardening Summary
-- `POST /api/eval/token` strictly accepts `{diet, allergens, city, budget}`, applies them to the isolated user, returns `{"token": "..."}`, and rejects unknown fields/cities/allergens/diets/boolean budgets (`422`).
-- Cart editing via MCP & agent: `add_to_cart` supports optional `set_quantity`, `remove`, and `swap_dish_id` (all 8 MCP tool names unchanged).
-- All 8 MCP tools expose typed Pydantic `outputSchema` and `structuredContent` while preserving `isError: true` JSON error responses.
-- Optional `delivery_address` added to signup and profile (API + Alembic `0008_user_address_line` + UI).
-- Group checkout now requires a server-issued `OrderConfirmation` preview, a separate host approval endpoint above `₹2,000` (client `high_value_approved` boolean removed), and live rechecks of every member's diet and allergens at preview, approval, and checkout.
-- Personal checkout includes delivery (₹20 up to 3 km, ₹35 up to 6 km, ₹50 above 6 km), a ₹5 platform fee, and any configured additional item tax. The default assumes tax is included in the catalogue price. City-based delivery is labeled estimated. Cart budgets and high-value approval use the full total. Group orders continue to use dish subtotals.
-- New personal orders are placed as Pay on Delivery with a recorded balance. The Orders API reports online-payment eligibility until dispatch. Cancellation voids the balance, and delivery leaves cash collection unverified. Existing orders without a collection record keep their unknown payment status.
+The [eval ledger](docs/M5_EVAL_RESULTS.md) and [release status](docs/STATUS.md) preserve the earlier run details. In the saved strict baseline, two intents lacked available chicken biryani and two lacked eligible desserts at the requested price. The release rerun also observed an intermittent missed high-value quote with zero orders on every attempt. The default runner includes the deterministic [draft shortcut](backend/app/agent/draft.py) for clear first-turn requests.
 
-## Key Limitations
+## AI usage log
 
-- Single-instance AWS Lightsail Micro host (`0.25 vCPU`, `1 GB RAM`, no automatic failover; Render Free kept suspended as fallback).
-- Organizer `intents.json` contains 40 cases across 13 unique request texts; 39/40 omit `budget` (defaulted to `₹500` by runner).
-- Two dataset mismatches exist (`#5` Pune 10× paneer biryani under ₹400; `#6` `Spice House 7` vs `R007 Dosa Junction 7`); high-value `> ₹2,000` and `R007` injection checks are verified via deterministic tests and live SDK proofs.
-- `G1`–`G3`, Hinglish consent coverage, 6 IST daypart posters + chat add-ons, live Open-Meteo weather (with fail-closed fallback), browser-native Voice IN+OUT, shared-link Group Orders, and `E2.8` chat polish (`disable_thinking`, `gemini-3.5-flash-lite` primary) are all live on `v23`. Physical human microphone/speaker test and NVDA walkthrough (`E3.6`) remain pending human runs.
-- `cost_usd` reports published token-equivalent list pricing (`gemini-3.5-flash-lite` and `nvidia/nemotron-3.5-lightning-30b-a3b`); dev free-tier keys may bill `$0.00`.
+This is the validation and evaluation index for the [detailed AI usage log](docs/AI_USAGE.md).
 
-## Documentation
+| Stage | AI-assisted validation or evaluation |
+|---|---|
+| M0.1–M0.3 and Day 1 operations and closeout | Checked dataset checksum, contract baseline, hosting and provider smoke results, and setup evidence. |
+| M1.1–M1.4 | Checked identity and isolation, catalogue seed counts, discovery safety and availability, and cart regression results. |
+| M2.1–M2.3 | Validated quote expiry and replay, lifecycle transition and cancellation cases, and external SDK tool round-trips. |
+| M3.1–M3.4 | Compared providers, reviewed tool orchestration and consent traces, and ran and checked the pilot eval. |
+| M4 | Validated UI tests, order SSE, and event deduplication. |
+| M5.1 | Checked order invariants, failure and resilience scenarios, and backup/restore evidence. |
+| M5.2.0–M5.2.4 | Ran the 40-case baseline and follow-ups. Checked diet parsing, dessert search, zero-match behavior, and grading metrics. |
+| M5.3–M5.4 and E0 | Reviewed secret-scan and live smoke evidence. Validated Render and Lightsail rollout, rollback, and Neon restore. |
+| E1.1–E1.10 and E1 maintenance | Checked responsive UI, contrast, focus and live announcements, SDK compatibility, logout, and tool trace parity. |
+| E2.1–E2.2 | Reviewed rubric mapping and measured the baseline against the original and multi-turn scenarios. |
+| E2.3a–E2.3b | Verified streamed chat deltas and in-chat order events. |
+| E2.4–E2.6a | Validated reliability cases, safe alternatives, delivered-order preferences, and Hinglish approvals. |
+| E2.6b | Checked voice input, opt-in speech output, and unsupported or denied browser states using test doubles. |
+| E2.7 | Checked weather fallback, IST suggestions, and shared-link ordering. |
+| E2.8 and v24–v25 | Validated latencies, consent and language behavior, voice state, and Markdown rendering. |
+| E2.9 and the pre-release adversarial run | Ran full and targeted evals. Checked favorites, freshness, isolation, and refusal outcomes. |
+| E3.1 | Verified the frozen release through CI and live dual-window checks. |
+| E3.4 and v1.0.1 | Ran companion and multi-turn cases. Reproduced the lost-response bug, validated the regression and reran live approval checks. |
+| E3.5, E3.7 and E3.8 | Verified the external SDK, fresh-clone setup, and public history scan. |
+| Submission audit | Compared exact route and tool names, checked reviewer login, and verified local setup and documentation. |
 
-- [ARCHITECTURE.md](ARCHITECTURE.md)
-- [docs/STATUS.md](docs/STATUS.md)
-- [docs/AI_USAGE.md](docs/AI_USAGE.md)
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
-- [docs/E1_1_AUDIT.md](docs/E1_1_AUDIT.md)
-- [docs/E1_2_IA_AND_JOURNEYS.md](docs/E1_2_IA_AND_JOURNEYS.md)
-- [docs/E2_1_SCOPE_AND_RUBRIC.md](docs/E2_1_SCOPE_AND_RUBRIC.md)
-- [docs/E2_2_BASELINE_EVAL.md](docs/E2_2_BASELINE_EVAL.md)
-- [docs/NVDA_CHECKLIST.md](docs/NVDA_CHECKLIST.md)
-- [docs/EVAL_MATRIX.md](docs/EVAL_MATRIX.md)
-- [docs/M2_LIVE_PROOF.md](docs/M2_LIVE_PROOF.md)
-- [docs/M3_MODEL_SELECTION.md](docs/M3_MODEL_SELECTION.md)
-- [docs/M3_CONSENT_EVENTS.md](docs/M3_CONSENT_EVENTS.md)
-- [docs/M3_EVAL_BASELINE.md](docs/M3_EVAL_BASELINE.md)
-- [docs/M5_RESILIENCE.md](docs/M5_RESILIENCE.md)
-- [docs/M5_EVAL_RESULTS.md](docs/M5_EVAL_RESULTS.md)
+## Architecture
 
-## License / Redistribution
-
-No explicit public redistribution license was found in the organizer archive. Keep `data/raw/` out of Git; verify local copies with [docs/DATASET_MANIFEST.json](docs/DATASET_MANIFEST.json).
+[Architecture, checkout sequence, data model, and trade-offs](ARCHITECTURE.md)
