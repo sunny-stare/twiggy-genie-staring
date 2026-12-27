@@ -640,7 +640,9 @@ describe("OrdersPanel — cancel ConfirmDialog & single banner", () => {
       ],
     });
 
-    const deliveredOrder: OrderResponse = { ...BASE_ORDER, status: "DELIVERED", can_cancel: true };
+    const deliveredOrder: OrderResponse = {
+      ...BASE_ORDER, status: "DELIVERED", can_cancel: true, payment_method: "PAY_ON_DELIVERY",
+    };
     render(
       <OrdersPanel
         token="tok"
@@ -655,6 +657,7 @@ describe("OrdersPanel — cancel ConfirmDialog & single banner", () => {
       />,
     );
 
+    expect(screen.queryByText("Pay on Delivery")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel order" }));
     expect(screen.getByRole("dialog", { name: "Cancel this order?" })).toBeInTheDocument();
 
@@ -1443,6 +1446,12 @@ describe("GroupOrderPanel shared-link ordering", () => {
     });
     // Normal screen before host confirms: friend ID is NOT shown yet
     expect(screen.queryByText("usr_friend_2")).not.toBeInTheDocument();
+
+    const cancelSpy = vi.spyOn(api, "cancelGroup");
+    await user.click(screen.getByRole("button", { name: "Cancel group" }));
+    expect(screen.getByRole("dialog", { name: "Cancel group order?" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep group" }));
+    expect(cancelSpy).not.toHaveBeenCalled();
 
     // Host clicks Confirm order -> transitions to Host Confirmation Board
     await user.click(screen.getByRole("button", { name: /Confirm order/i }));

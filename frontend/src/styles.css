@@ -2969,9 +2969,12 @@ button:disabled {
 
 .group-forms {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: 0.6rem;
 }
+
+.group-inline-form input { min-width: 0; }
+.group-inline-form button { white-space: nowrap; }
 
 .group-inline-form {
   display: flex;

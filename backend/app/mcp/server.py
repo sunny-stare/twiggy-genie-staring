@@ -15,10 +15,11 @@ from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.mcp.registry import REQUIRED_TOOLS
 from app.models.identity import User
 from app.schemas.cart import AddCartItemRequest, CartResponse
@@ -299,7 +300,15 @@ def cancel_order(order_id: str, reason: str | None = None) -> OrderResponse:
         _raise_tool_error(exc)
 
 
-_TRANSPORT_SECURITY = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+_TRANSPORT_SECURITY = TransportSecuritySettings(
+    allowed_hosts=[
+        host.strip()
+        for host in [*settings.mcp_allowed_hosts.split(","), settings.render_external_hostname]
+        if host.strip()
+    ],
+    allowed_origins=settings.cors_origins,
+)
+mcp_transport_guard = TransportSecurityMiddleware(_TRANSPORT_SECURITY)
 _active_session_manager: StreamableHTTPSessionManager | None = None
 
 

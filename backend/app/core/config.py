@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
 
     app_env: str = "development"
     app_host: str = "0.0.0.0"
@@ -18,6 +21,26 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     eval_token_expire_minutes: int = 30
     eval_token_rate_limit_per_min: int = 30
+
+    login_rate_limit_per_min: int = 15
+    signup_rate_limit_per_min: int = 5
+    mcp_allowed_hosts: str = "localhost,localhost:*,127.0.0.1,127.0.0.1:*,[::1],[::1]:*"
+    render_external_hostname: str = ""
+
+    @property
+    def production(self) -> bool:
+        return self.app_env.strip().lower() in {"prod", "production"}
+
+    @model_validator(mode="after")
+    def validate_signing_key(self) -> Settings:
+        if self.production and (
+            len(self.secret_key.strip().encode()) < 32
+            or self.secret_key.strip() in {
+                "dev-only-insecure-secret-change-me", "replace-with-32-byte-random-secret"
+            }
+        ):
+            raise ValueError("Production SECRET_KEY requires a random secret of at least 32 bytes")
+        return self
 
     allowed_origins: str = "http://localhost:5173,http://localhost:8000"
     dataset_dir: str = "./data/raw/twiggy_genie_v1"

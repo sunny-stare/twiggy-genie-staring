@@ -1,5 +1,10 @@
 # Production & Fallback Deployment
 
+On Lightsail, Caddy trusts the private ingress proxy and reads the forwarded IP chain from right to left. It sends a single resolved client address to Uvicorn on loopback. Other deployments default to trusting loopback only. Enable ingress proxy trust only where direct access to Caddy is restricted to the trusted proxy network.
+
+Production smoke checks sign in to a dedicated test account. Provision that account and set the GitHub Actions secrets `SMOKE_EMAIL` and `SMOKE_PASSWORD`. For a custom domain, include its authority in `MCP_ALLOWED_HOSTS` alongside the internal MCP authority, and its browser origin in `ALLOWED_ORIGINS`.
+
+
 ## Primary Production — AWS Lightsail Micro (`E0`, `2026-12-25`)
 
 - **Live URL:** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com

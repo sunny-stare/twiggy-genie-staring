@@ -24,6 +24,8 @@ settings.serving_clock_iso = "2026-12-27T19:00:00+05:30"
 
 @pytest.fixture(autouse=True)
 def _reset_eval_rate_limit() -> Generator[None, None, None]:
+    auth_api._login_limiter.reset()
+    auth_api._signup_limiter.reset()
     auth_api._eval_requests.clear()
     reset_provider_cooldowns()
     reset_mcp_limiters()
@@ -63,6 +65,6 @@ def client(db_session: Session) -> Generator[TestClient, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = _override_get_db
-    with TestClient(app) as tc:
+    with TestClient(app, base_url="http://localhost") as tc:
         yield tc
     app.dependency_overrides.clear()

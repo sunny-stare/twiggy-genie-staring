@@ -412,6 +412,7 @@ export const api = {
         method: "POST",
         body: JSON.stringify({
           confirmation_id: confirmationId,
+          idempotency_key: confirmationId,
           expected_version: expectedVersion,
           delivery_mode: deliveryMode,
           payment_method: "PAY_ON_DELIVERY",

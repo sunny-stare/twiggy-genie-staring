@@ -55,8 +55,8 @@ function formatReceiptText(order: OrderResponse): string {
     ),
     "",
     `Total: ${formatINR(order.total)}`,
-    `Payment: ${order.payment_method === "PAY_ON_DELIVERY" ? "Pay on Delivery" : order.payment_method ?? "Pay on Delivery"}`,
-    ...(order.delivery_mode
+    ...(order.group_order_id ? ["Payment: Pay on Delivery"] : []),
+    ...(order.group_order_id && order.delivery_mode
       ? [`Group delivery mode: ${order.delivery_mode === "SOLO" ? "Solo" : "Joint"}`]
       : []),
     `Estimated ETA: ~${order.eta_minutes} min`,
@@ -101,11 +101,13 @@ export function OrdersPanel({
   const selectedOrder =
     orders.find((o) => o.id === selectedOrderId) ?? orders[0] ?? null;
 
+  const countdownActive = Boolean(selectedOrder && !TERMINAL_ORDER_STATUSES.has(selectedOrder.status));
   useEffect(() => {
-    if (!selectedOrder || TERMINAL_ORDER_STATUSES.has(selectedOrder.status)) return;
+    if (!countdownActive) return;
+    setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
     return () => window.clearInterval(id);
-  }, [selectedOrder]);
+  }, [countdownActive, selectedOrder?.id]);
 
   const localStreamState = useOrderEventStream({
     token,
@@ -271,7 +273,7 @@ export function OrdersPanel({
                     Group · {selectedOrder.delivery_mode === "SOLO" ? "Solo" : "Joint"}
                   </span>
                 )}
-                {selectedOrder.payment_method === "PAY_ON_DELIVERY" && (
+                {selectedOrder.group_order_id && selectedOrder.payment_method === "PAY_ON_DELIVERY" && (
                   <span className="badge badge-neutral">Pay on Delivery</span>
                 )}
               </div>

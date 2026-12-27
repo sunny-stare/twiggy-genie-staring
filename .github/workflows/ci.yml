@@ -71,6 +71,10 @@ jobs:
           export SECRET_KEY="$(openssl rand -hex 32)"
           docker run --detach --name twiggy --network host -e DATABASE_URL -e SECRET_KEY twiggy-smoke
           curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/health
-          uv run --directory backend --locked --no-dev python scripts/smoke_deployment.py http://127.0.0.1:8080
+          export SMOKE_EMAIL=smoke@example.test SMOKE_PASSWORD="$(openssl rand -hex 24)"
+          curl --fail --silent --output /dev/null -H 'Content-Type: application/json' \
+            --data "$(jq -nc '{email:env.SMOKE_EMAIL,password:env.SMOKE_PASSWORD,display_name:"Smoke",diet:"veg",allergens:[],city:"Bengaluru",budget:500}')" \
+            http://127.0.0.1:8080/api/auth/signup
+          uv run --directory backend --locked --no-dev python scripts/smoke_deployment.py --production http://127.0.0.1:8080
       - if: failure()
         run: docker logs twiggy

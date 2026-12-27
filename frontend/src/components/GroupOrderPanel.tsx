@@ -1,3 +1,4 @@
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
 import { formatINR } from "../lib/events";
@@ -56,6 +57,9 @@ export function GroupOrderPanel({
   const [searchResults, setSearchResults] = useState<RestaurantDiscoveryItem[]>([]);
   const [preview, setPreview] = useState<GroupCheckoutPreviewResponse | null>(null);
   const [hvConfirmed, setHvConfirmed] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<string | null>(null);
+  const [joining, setJoining] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -148,7 +152,7 @@ export function GroupOrderPanel({
         const m = cleaned.match(/group=([^&\s]+)/);
         if (m) invite = m[1];
       }
-      setBusy(true);
+      setJoining(true);
       setError(null);
       setInfo(null);
       try {
@@ -161,7 +165,7 @@ export function GroupOrderPanel({
       } catch (err) {
         setError(err instanceof ApiError ? err.message : "Could not join group order.");
       } finally {
-        setBusy(false);
+        setJoining(false);
       }
     },
     [token],
@@ -176,7 +180,7 @@ export function GroupOrderPanel({
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
+    setCreating(true);
     setError(null);
     setInfo(null);
     try {
@@ -192,7 +196,7 @@ export function GroupOrderPanel({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not create group order.");
     } finally {
-      setBusy(false);
+      setCreating(false);
     }
   }
 
@@ -497,7 +501,7 @@ export function GroupOrderPanel({
               placeholder="Group title (e.g. Friday biryani)"
               aria-label="Group order title"
             />
-            <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={creating || joining}>
               Create link
             </button>
           </form>
@@ -519,7 +523,7 @@ export function GroupOrderPanel({
             <button
               type="submit"
               className="btn btn-sm"
-              disabled={busy || !joinInput.trim()}
+              disabled={joining || creating || !joinInput.trim()}
             >
               Join
             </button>
@@ -807,7 +811,7 @@ export function GroupOrderPanel({
                     type="button"
                     className="btn btn-ghost btn-sm"
                     disabled={busy}
-                    onClick={() => void handleCancel()}
+                    onClick={() => setCancelTarget(selected.id)}
                   >
                     Cancel group
                   </button>
@@ -957,7 +961,7 @@ export function GroupOrderPanel({
                   type="button"
                   className="btn btn-ghost btn-sm"
                   disabled={busy}
-                  onClick={() => void handleCancel()}
+                  onClick={() => setCancelTarget(selected.id)}
                 >
                   Cancel group
                 </button>
@@ -973,7 +977,7 @@ export function GroupOrderPanel({
                     <strong className="tabular">{formatINR(preview.total)}</strong>
                   </div>
                   <p className="muted group-sub">
-                    {preview.item_count} item(s) · Pay on Delivery only · ETA{" "}
+                    {preview.item_count} item(s) · No added fees or taxes · Pay on Delivery only · ETA{" "}
                     {preview.min_eta_minutes !== undefined &&
                     preview.max_eta_minutes !== undefined &&
                     preview.min_eta_minutes !== preview.max_eta_minutes
@@ -1036,6 +1040,21 @@ export function GroupOrderPanel({
             </div>
           )}
         </div>
+      )}
+      {cancelTarget && selected?.id === cancelTarget && (
+        <ConfirmDialog
+          title="Cancel group order?"
+          description={`Cancel "${selected.title}" for everyone in the group?`}
+          confirmLabel="Cancel group"
+          cancelLabel="Keep group"
+          danger
+          busy={busy}
+          onCancel={() => setCancelTarget(null)}
+          onConfirm={async () => {
+            await handleCancel();
+            setCancelTarget(null);
+          }}
+        />
       )}
     </section>
   );

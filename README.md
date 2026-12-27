@@ -9,7 +9,6 @@ Backend owns eligibility, pricing (internal integer paise, public INR rupees), a
 - **Web app (AWS Lightsail Micro, always-on):** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com
 - **MCP endpoint (Streamable HTTP):** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp
 - **Health check:** https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/health
-- **Eval token route:** `POST https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/api/eval/token`
 - **Emergency fallback (Render Free, suspended):** https://twiggy-genie-staring.onrender.com (Auto-Deploy `Off`; single active worker runs on AWS Lightsail)
 
 > **Note:** Primary production now runs always-on in AWS Lightsail Container Service (`ap-southeast-1`, Singapore), co-located with Neon PostgreSQL. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
@@ -88,14 +87,7 @@ docker compose up --build
 
 ## Reviewer & External MCP Access
 
-Create a fresh isolated user via the public evaluation token route (no interactive login or organizer secret required):
-```bash
-curl -sS -X POST https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/api/eval/token \
-  -H "Content-Type: application/json" \
-  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
-```
-
-Response: `{"token":"..."}` (issued with a shared 30 req/min rate limit).
+For production, sign up via the web app and obtain a bearer token by posting your account email and password to `/api/auth/login`. In local development, `POST /api/eval/token` creates a temporary evaluation account.
 
 Connect MCP Inspector or any Streamable HTTP MCP client to:
 - URL: `https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/mcp`

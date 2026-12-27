@@ -149,7 +149,7 @@ export function QuoteModal({
             </div>
           ))}
           <div className="between quote-total-row">
-            <strong>Total</strong>
+            <strong>Total <small>(items only)</small></strong>
             <strong className="tabular quote-total-val">{formatINR(preview.total)}</strong>
           </div>
         </div>

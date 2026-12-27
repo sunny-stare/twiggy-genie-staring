@@ -87,6 +87,14 @@ def _signup(client: TestClient, *, email: str, allergens: list[str] | None = Non
     return str(res.json()["token"])
 
 
+def test_discovery_requires_configured_host_and_origin(client: TestClient) -> None:
+    token = _signup(client, email="discovery@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/mcp", headers={**headers, "Host": "other.example"}).status_code == 421
+    response = client.get("/mcp", headers={**headers, "Origin": "https://other.example"})
+    assert response.status_code == 403
+
+
 def _seed_mcp_fixture(db: Session) -> None:
     db.add(
         Restaurant(
@@ -205,7 +213,7 @@ async def test_genie_sdk_client_preserves_tool_schemas_and_policy_refusals(
     transport = httpx2.ASGITransport(app=app)
 
     async with app.router.lifespan_context(app), httpx2.AsyncClient(
-        transport=transport, base_url="http://testserver"
+        transport=transport, base_url="http://localhost"
     ) as http:
         response = await http.post(
             "/api/eval/token",
@@ -213,7 +221,7 @@ async def test_genie_sdk_client_preserves_tool_schemas_and_policy_refusals(
         )
         token = response.raise_for_status().json()["token"]
         http.headers["Authorization"] = f"Bearer {token}"
-        client = StreamableHTTPMCPClient("http://testserver/mcp", token, http_client=http)
+        client = StreamableHTTPMCPClient("http://localhost/mcp", token, http_client=http)
 
         tools = {tool["function"]["name"]: tool["function"] for tool in await client.list_tools()}
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))

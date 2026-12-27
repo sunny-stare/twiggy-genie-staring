@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api import auth
+from app.core.config import Settings, settings
 from app.models.catalogue import Dish, Restaurant
 from app.models.identity import User
 from scripts.seed_catalogue import seed_from_dir
@@ -86,6 +88,28 @@ def test_signup_login_profile_roundtrip_and_revocation(client: TestClient) -> No
     )
     assert login.status_code == 200
     assert login.json()["token"] != token
+
+
+def test_auth_attempt_limits(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auth._login_limiter, "limit", 1)
+    monkeypatch.setattr(auth._signup_limiter, "limit", 1)
+    account = {"email": "limit@example.com", "password": "test-password"}
+    for route, first_status in (("signup", 201), ("login", 200)):
+        path = f"/api/auth/{route}"
+        assert client.post(path, json=account).status_code == first_status
+        limited = client.post(path, json=account)
+        assert limited.status_code == 429
+        assert int(limited.headers["Retry-After"]) > 0
+
+
+def test_production_auth_config(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError, match="SECRET_KEY"):
+        Settings(app_env="production", secret_key="replace-with-32-byte-random-secret")
+    monkeypatch.setattr(settings, "app_env", "production")
+    response = client.post(
+        "/api/eval/token", json={"diet": "veg", "allergens": [], "city": "Pune", "budget": 500}
+    )
+    assert response.status_code == 404
 
 
 def test_all_four_diets_roundtrip_via_eval_token(client: TestClient) -> None:

@@ -273,17 +273,27 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
     personal_bad = client.post("/api/orders", headers=hh, json={"confirmation_id": conf_id})
     assert personal_bad.status_code in (404, 409)
 
+    payload = {"confirmation_id": conf_id, "expected_version": ver, "idempotency_key": conf_id}
     # Valid checkout creates real Order for EVERY member!
     placed = client.post(
         f"/api/groups/{gid}/checkout",
         headers=hh,
-        json={"confirmation_id": conf_id, "expected_version": ver},
+        json=payload,
     )
     assert placed.status_code == 201
     order_id = placed.json()["id"]
     assert db_session.get(Order, order_id) is not None
     assert placed.json()["payment_method"] == "PAY_ON_DELIVERY"
     assert placed.json()["delivery_mode"] == "JOINT"
+
+    replay = client.post(f"/api/groups/{gid}/checkout", headers=hh, json=payload)
+    assert replay.status_code == 201
+    assert replay.json()["id"] == order_id
+    conflict = client.post(
+        f"/api/groups/{gid}/checkout", headers=hh, json={**payload, "expected_version": ver + 1}
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
 
     # Both host AND friend see their own order in Orders tab!
     host_orders = client.get("/api/orders", headers=hh).json()

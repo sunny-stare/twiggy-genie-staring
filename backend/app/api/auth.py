@@ -7,11 +7,12 @@ from threading import Lock
 from time import monotonic
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.identity import User, UserSession
 from app.schemas.identity import (
     AuthResponse,
@@ -31,6 +32,16 @@ _eval_requests: deque[float] = deque()
 _eval_requests_lock = Lock()
 
 
+_login_limiter = SlidingWindowRateLimiter(settings.login_rate_limit_per_min)
+_signup_limiter = SlidingWindowRateLimiter(settings.signup_rate_limit_per_min)
+
+
+def _limit_auth(request: Request, limiter: SlidingWindowRateLimiter) -> None:
+    allowed, retry = limiter.check(request.client.host if request.client else "unknown")
+    if not allowed:
+        raise HTTPException(429, "Too many attempts", headers={"Retry-After": str(retry)})
+
+
 def current_user_session(
     authorization: Annotated[str | None, Header()] = None,
     db: Session = Depends(get_db),  # noqa: B008
@@ -39,13 +50,15 @@ def current_user_session(
 
 
 @router.post("/auth/signup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def signup(req: SignupRequest, db: Session = Depends(get_db)) -> AuthResponse:  # noqa: B008
+def signup(request: Request, req: SignupRequest, db: Session = Depends(get_db)) -> AuthResponse:  # noqa: B008
+    _limit_auth(request, _signup_limiter)
     user, token = identity_svc.signup_user(db, req)
     return AuthResponse(token=token, user_id=user.id)
 
 
 @router.post("/auth/login", response_model=AuthResponse)
-def login(req: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:  # noqa: B008
+def login(request: Request, req: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:  # noqa: B008
+    _limit_auth(request, _login_limiter)
     user, token = identity_svc.login_user(db, req.email, req.password)
     return AuthResponse(token=token, user_id=user.id)
 
@@ -64,6 +77,8 @@ def eval_token(
     req: EvalTokenRequest,
     db: Session = Depends(get_db),  # noqa: B008
 ) -> EvalTokenResponse:
+    if settings.production:
+        raise HTTPException(404, "Not found")
     # Shared issuance budget for the single-worker Day 1 deployment.
     with _eval_requests_lock:
         now = monotonic()

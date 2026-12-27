@@ -1,16 +1,33 @@
 {
-	admin off
+    admin off
+    servers {
+        trusted_proxies static {$CADDY_TRUSTED_PROXIES:127.0.0.1/32}
+        trusted_proxies_strict
+    }
+}
+
+(app_proxy) {
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Forwarded-For {client_ip}
+    }
 }
 
 :{$PORT:8080} {
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+        Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+        Strict-Transport-Security "max-age=31536000"
+    }
     handle /api/* {
-        reverse_proxy 127.0.0.1:8000
+        import app_proxy
     }
     handle /mcp* {
-        reverse_proxy 127.0.0.1:8000
+        import app_proxy
     }
     handle /health {
-        reverse_proxy 127.0.0.1:8000
+        import app_proxy
     }
     handle {
         root * /srv

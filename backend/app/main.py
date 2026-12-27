@@ -30,6 +30,7 @@ from app.mcp.server import (
     get_session_manager,
     mcp_request_context,
     mcp_session_manager_lifespan,
+    mcp_transport_guard,
 )
 from app.models.identity import User, UserSession
 from app.services.lifecycle import advance_due_orders
@@ -95,8 +96,10 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=[
+        "Authorization", "Content-Type", "Last-Event-ID", "MCP-Protocol-Version", "Mcp-Session-Id",
+    ],
 )
 
 app.include_router(auth_router)
@@ -186,6 +189,9 @@ async def mcp_endpoint(
         )
     accept = request.headers.get("accept", "").lower()
     if request.method == "GET" and "text/event-stream" not in accept:
+        rejected = await mcp_transport_guard.validate_request(request, is_post=False)
+        if rejected is not None:
+            return rejected
         return JSONResponse(
             {
                 "protocol": "mcp",

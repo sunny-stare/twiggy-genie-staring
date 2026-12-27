@@ -342,26 +342,30 @@ export function AuthPanel({
             </button>
           </form>
 
-          <div className="auth-divider">or explore instantly</div>
+          {import.meta.env.DEV && (
+            <>
+              <div className="auth-divider">or explore instantly</div>
 
-          <div>
-            <button
-              type="button"
-              className="btn btn-block demo-btn"
-              disabled={busy}
-              onClick={handleDemoSession}
-            >
-              <IconZap size={16} />
-              <span>Try instant demo session</span>
-            </button>
-            <p className="auth-footnote">
-              Creates a private temporary account
-              {mode === "signup"
-                ? " using the preferences above."
-                : " (Vegetarian · Bengaluru · ₹500 cap — editable inside)."}
-              {" "}Cleared when you sign out.
-            </p>
-          </div>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-block demo-btn"
+                  disabled={busy}
+                  onClick={handleDemoSession}
+                >
+                  <IconZap size={16} />
+                  <span>Try instant demo session</span>
+                </button>
+                <p className="auth-footnote">
+                  Creates a private temporary account
+                  {mode === "signup"
+                    ? " using the preferences above."
+                    : " (Vegetarian · Bengaluru · ₹500 cap — editable inside)."}
+                  {" "}Cleared when you sign out.
+                </p>
+              </div>
+            </>
+          )}
         </section>
       </div>
     </div>

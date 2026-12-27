@@ -101,6 +101,8 @@ class GroupCheckoutPreviewRequest(BaseModel):
 class GroupCheckoutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+
     confirmation_id: str = Field(..., min_length=1, max_length=64)
     expected_version: int = Field(..., ge=1)
     delivery_mode: DeliveryMode | None = None
@@ -1618,6 +1620,19 @@ def checkout_group(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "HOST_ONLY", "message": "Only the group host can place the order."},
         )
+    if req.idempotency_key:
+        existing = db.scalar(select(Order).where(
+            Order.user_id == host.id, Order.idempotency_key == req.idempotency_key
+        ))
+        if existing:
+            if (
+                existing.cart_version == req.expected_version
+                and (req.delivery_mode is None or existing.delivery_mode == req.delivery_mode)
+                and existing.group_order_id == group.id
+                and existing.confirmation_id == req.confirmation_id
+            ):
+                return checkout_svc.get_order(db, host, existing.id)
+            raise HTTPException(409, detail={"code": "IDEMPOTENCY_CONFLICT"})
     _assert_open_and_unexpired(group)
     if group.version != req.expected_version:
         raise HTTPException(
@@ -1794,8 +1809,9 @@ def checkout_group(
             id=_new_id("ord"),
             user_id=plan.member.user_id,
             confirmation_id=order_conf_id,
+            idempotency_key=req.idempotency_key if is_host_plan else None,
             cart_id=member_cart.id,
-            cart_version=group.version,
+            cart_version=req.expected_version,
             profile_version=plan.profile.version,
             restaurant_id=plan.restaurant.id,
             restaurant_name=plan.restaurant.name,
@@ -1817,7 +1833,17 @@ def checkout_group(
             updated_at=now,
         )
         db.add(order)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            if is_host_plan and req.idempotency_key and db.scalar(
+                select(Order.id).where(
+                    Order.user_id == host.id, Order.idempotency_key == req.idempotency_key
+                )
+            ):
+                raise HTTPException(409, detail={"code": "IDEMPOTENCY_CONFLICT"}) from None
+            raise
 
         for it, dish in plan.resolved_items:
             db.add(
