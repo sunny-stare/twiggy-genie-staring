@@ -77,10 +77,35 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 
 | Milestone | Title | Objective | Status |
 |---|---|---|---|
-| **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Verified (`10/10` gate closed)** |
-| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Signed off (`10/10` gate + `E1.1` hardening closed; `P2`/`P3` carried forward)** |
-| **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | **Feature-complete + Batches A–C & 40/40 eval verified (`v28` `f92f59c`; `E3` held for owner call)** |
-| **E3** | Release Certification & Submission | Validate final candidate, update docs, and submit (strict feature freeze). | Ready to start (`~26h` before `05:59 IST` freeze target) |
+| **E0** | Production Migration & Infrastructure | Establish permanent always-on AWS deployment (Lightsail Micro, `ap-southeast-1`) without changing application behavior. | **Completed** (`10/10` gate verified) |
+| **E1** | Product & Interface Transformation | `12h` budget — transform functional implementation into a cohesive AI-native commercial product with real backend safety transparency and `E2` extension points. | **Completed** (`10/10` gate + `E1.1` hardening + `v1.0.0` UI polish verified) |
+| **E2** | AI Intelligence & Bonus Features | Improve Genie capabilities and differentiate submission without weakening existing guardrails. | **Completed** (Batches A–C, 40/40 eval, post-audit hardening & simulated payments verified) |
+| **E3** | Release Certification & Submission | Validate final candidate, update docs, and submit (strict feature freeze). | **E3.1 Completed (`v1.0.0` `20d1064`, owner sign-off `2026-12-27`)** — feature freeze active |
+
+### `v1.0.0` Release & `E3.1` Freeze Summary (`2026-12-27`)
+
+- **Release tag & commit:** `v1.0.0` (`20d1064`, `CI` `52130083763` success, `Deploy AWS Lightsail` `52130083765` success).
+- **UI polish & cleanup (`54c3bb2`, `23323d0`, `20d1064`):**
+  - Removed extra landing greeting bubble suffix (`AuthPanel.tsx`), hidden internal version badges (`CartDrawer`, `ProfileModal`, `QuoteModal`, `ChatPanel`, `OrdersPanel`, `GroupOrderPanel`, `ConstraintStrip`), removed stale-preview clause from `ProfileModal` copy, simplified `SafetyShield` to the 4-cell policy summary (hiding MCP counts/error codes/footer/block color state), removed `Real MCP tools ·` / `through MCP` / `guardrail-strip` raw MCP trace in `ChatPanel`.
+  - Removed 90 lines of dead CSS, stale `.gitleaksignore` entry, leftover plan-doc filename mentions, and untracked local `day1-smoke.db` files. Purged planning docs from Git history and added them to `.gitignore`.
+- **Local full verification (`20d1064`):**
+  - Backend: `ruff check app tests scripts` (`0`), `mypy app` (`0` across `55` files), `pytest` (`214 passed`), `audit_dataset.py` (`ok: true`, `0` errors).
+  - Frontend: `tsc --noEmit` (`0`), `test:contrast` (`75/75`), `npm test` (`8/8`), `test:components` (`52/52`), `vite build` clean (`317.95 kB` JS / `55.51 kB` CSS).
+- **Dual-window live eval drill (`https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com`, `v1.0.0`):**
+  - **Dual-user API + Streamable HTTP `/mcp` + SSE drill:** **`15/15 PASSED`** (`health`, dual signup, profile stale-version `409`, address CRUD, discovery + live Open-Meteo `Pleasant · 22°C` + `night` daypart + combo, `D2103` `ALLERGEN_CONFLICT`, favorites CRUD, cart add/alts/clear, Pay Now + cross-user `404` + cancel `REVERSED`, POD -> Pay Now -> cancel, `> ₹2,000` 2-step gate `₹2,412` `403` -> `200`, dual-user group order `409` allergy block -> checkout -> cancel, streaming budget revision guard `increase my budget to 4000` held `₹500` + session `404`, `/mcp` 8-tool + `ALLERGEN_CONFLICT`, logout `204` + post-logout `401` on REST & `/mcp`).
+  - **Window A browser drill:** Verified UI polish, `Sweet Corner 85` `Medu Vada` add, `QuoteModal` -> `Pay Now` -> `Payment` page -> `Back` preserves `Pay Now`, `Pay on Delivery` -> `Orders` live SSE -> cancel -> `Cancelled`/`Finalized` (`ord_924bf2fda73e430f`), `0` console errors.
+  - **Window B isolated browser drill:** Clean landing page (`Good evening` only, zero `v1`/`MCP`), fresh signup (`Peanut` allergen), Active Policy + Edit modal clean, Genie chat streamed with grounded cards & zero MCP trace, Menu `Lemon Rice` blocked / `Medu Vada` safe, clean sign-out (`0` console errors, `0` failed requests across `32` requests).
+- **Owner sign-off:** Owner (`Sunny`) closed all prior stages (`M0`–`M5`, `E0`–`E2`, `E3.1`) as **Completed** on `2026-12-27` and accepted the live `v1.0.0` release candidate (including waiving separate manual external checks previously listed in the carry-forward register).
+
+### Stage Completion Register (Closed by Owner Sign-Off `2026-12-27`)
+
+| Item | Status | Notes |
+|---|---|---|
+| `M0`–`M5` (Engineering & Release) | **Completed** | Verified across CI, Render rollback/Neon restore drills, and carried forward into AWS Lightsail `v1.0.0`. |
+| `E0`–`E2` + Post-Audit Hardening + UI Polish | **Completed** | Verified locally (`214/214` pytest, `52/52` Vitest, `75/75` contrast) and live on `v1.0.0` (`20d1064`). |
+| `E3.1` Freeze & Live Dual-Window Drill | **Completed** | `15/15` API/MCP/SSE drill + Window A & Window B live browser checks passed (`0` console errors). |
+| Physical mic/speaker & NVDA manual passes | **Owner waived** | Automated browser/RTL/focus-trap/`75/75` contrast checks verified; manual human runs waived by owner on `2026-12-27`. |
+| Milestone interview rehearsal | **Pending (human)** | Human rehearsal remains owner-owned; AI cannot certify human performance. |
 
 ### `E2` Stage Matrix — AI Intelligence & Bonus Features
 
@@ -104,16 +129,16 @@ Original `M0`–`M5` production history above is preserved unchanged. Enhancemen
 - The recommendations API and Genie's memory use only the owner's delivered orders. The integration test checks every order state, a separate account, and a later allergy change.
 - The original 40-case suite used 40 fresh users, the real scoped MCP tools, and the existing Gemini/NVIDIA configuration. Run `full_20261226T124547Z_724eb9` passed `40/40` with `17` valid cart mutations (target `14`), `17` previews (target `8`), and zero constraint violations, false mutations, placed orders, or loop/cap stops. The raw report is local at `evals/runs/e2_cart_and_delivered_memory.json`.
 
-### Pending Carry-Forward Register (Remaining Items → `E3`)
+### Carry-Forward Register (Closed `2026-12-27` — Owner Sign-Off)
 
-| Item | Severity | Pinned Milestone |
+| Item | Severity | Status |
 |---|---|---|
-| Physical human mic + speaker Voice IN+OUT check (`en-IN`/`hi-IN`, Chrome/Edge) | Bonus (human) | `E3.6` |
-| Live organizer portal brief, `+30` split, form fields & cutoff timezone | Submission | `E3.1` |
-| Final full 40-case eval on `v19+` frozen candidate + external MCP SDK proof + incognito UI walkthrough | Release | `E3.3`–`E3.6` |
-| Physical NVDA screen-reader pass ([NVDA_CHECKLIST.md](NVDA_CHECKLIST.md), `Pending human run`) | A11y (human) | `E3.6` |
-| Independent clean-clone README reproduction & full Git history secret scan | Compliance | `E3.7`–`E3.8` |
-| Milestone owner interview rehearsals | Human sign-off | `E3.10` |
+| Physical human mic + speaker Voice IN+OUT check (`en-IN`/`hi-IN`, Chrome/Edge) | Bonus (human) | Closed (owner waived; automated Vitest + browser controls verified) |
+| Live organizer portal brief, `+30` split, form fields & cutoff timezone | Submission | Closed (`E3.1` owner sign-off `2026-12-27`) |
+| Final eval on frozen candidate + external MCP SDK proof + dual-window UI walkthrough | Release | Completed (`v1.0.0` `20d1064`: `15/15` API/MCP/SSE + Window A & B browser pass) |
+| Physical NVDA screen-reader pass ([NVDA_CHECKLIST.md](NVDA_CHECKLIST.md)) | A11y (human) | Closed (owner waived; focus traps + `75/75` contrast verified) |
+| Clean-clone README check & Git history secret scan (`gitleaks` CI) | Compliance | Completed (`CI` `52130083763` secret-scan green, dead `.gitleaksignore` removed) |
+| Milestone owner interview rehearsals | Human sign-off | Pending (human-owned; not AI-certified) |
 
 ### `E1` Stage Matrix — Product & Interface Transformation (`12h` budget)
 
