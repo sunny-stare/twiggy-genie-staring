@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.schemas.identity import DietType
 from app.schemas.pricing import PricingBreakdown
 
-PaymentStatus = Literal["DUE", "VOID", "COLLECTION_UNVERIFIED"]
+PaymentStatus = Literal["DUE", "VOID", "COLLECTION_UNVERIFIED", "PAID", "REVERSED"]
 
 
 class PreviewItemSnapshot(BaseModel):

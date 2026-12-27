@@ -311,6 +311,11 @@ def test_group_order_privacy_restaurant_lock_and_checkout(
         assert order["balance_due"] is None
         assert order["can_pay_now"] is False
 
+    group_payment = client.post(
+        "/api/payments/confirm", headers=hh, json={"source": "POD", "order_id": order_id}
+    )
+    assert group_payment.status_code == 409
+
     # Double checkout blocked
     dup = client.post(
         f"/api/groups/{gid}/checkout",

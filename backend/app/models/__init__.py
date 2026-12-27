@@ -6,7 +6,7 @@ from app.models.catalogue import Dish, DishAllergen, Restaurant
 from app.models.favorites import SavedDish
 from app.models.group import GroupOrder, GroupOrderItem, GroupOrderMember
 from app.models.identity import User, UserAddress, UserAllergen, UserProfile, UserSession
-from app.models.order import Order, OrderConfirmation, OrderEvent, OrderItem
+from app.models.order import Order, OrderConfirmation, OrderEvent, OrderItem, PaymentTransaction
 
 __all__ = [
     "AgentMessage",
@@ -23,6 +23,7 @@ __all__ = [
     "OrderConfirmation",
     "OrderEvent",
     "OrderItem",
+    "PaymentTransaction",
     "Restaurant",
     "SavedDish",
     "User",

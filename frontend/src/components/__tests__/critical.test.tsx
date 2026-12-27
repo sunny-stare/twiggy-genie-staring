@@ -16,6 +16,7 @@ import { CartDrawer } from "../CartDrawer";
 import { ChatPanel } from "../ChatPanel";
 import { DaypartPoster } from "../DaypartPoster";
 import { GroupOrderPanel } from "../GroupOrderPanel";
+import { PaymentPage } from "../PaymentPage";
 import { OrdersPanel } from "../OrdersPanel";
 import { ProfileModal } from "../ProfileModal";
 import { QuoteModal } from "../QuoteModal";
@@ -482,6 +483,7 @@ describe("QuoteModal — boundary, stepper, stale recovery, and Escape", () => {
         onRefreshQuote={vi.fn().mockResolvedValue(undefined)}
         onOrderPlaced={onOrderPlaced}
         onPreviewUpdated={onPreviewUpdated}
+        onPayNow={vi.fn()}
       />,
     );
 
@@ -502,12 +504,14 @@ describe("QuoteModal — boundary, stepper, stale recovery, and Escape", () => {
         onRefreshQuote={vi.fn().mockResolvedValue(undefined)}
         onOrderPlaced={onOrderPlaced}
         onPreviewUpdated={onPreviewUpdated}
+        onPayNow={vi.fn()}
       />,
     );
 
     await user.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
 
+    await user.click(screen.getByRole("radio", { name: "Pay on Delivery" }));
     await user.click(screen.getByRole("button", { name: /Confirm & place/i }));
     await waitFor(() => expect(placeSpy).toHaveBeenCalledTimes(1));
     expect(onOrderPlaced).toHaveBeenCalledTimes(1);
@@ -528,13 +532,118 @@ describe("QuoteModal — boundary, stepper, stale recovery, and Escape", () => {
         onRefreshQuote={onRefreshQuote}
         onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
         onPreviewUpdated={vi.fn()}
+        onPayNow={vi.fn()}
       />,
     );
 
+    await user.click(screen.getByRole("radio", { name: "Pay on Delivery" }));
     await user.click(screen.getByRole("button", { name: /Confirm & place/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Quote expired or cart changed/i);
     await user.click(screen.getByRole("button", { name: "Refresh quote from latest cart" }));
     expect(onRefreshQuote).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Shared simulated payment", () => {
+  it("requires a cart payment choice and opens the payment page without placing a POD order", async () => {
+    const user = userEvent.setup();
+    const onPayNow = vi.fn();
+    const quote = makePreview();
+    const placeOrder = vi.spyOn(api, "placeOrder");
+    render(<QuoteModal token="tok" preview={quote} onClose={vi.fn()}
+      onRefreshQuote={vi.fn()} onOrderPlaced={vi.fn()} onPreviewUpdated={vi.fn()}
+      onPayNow={onPayNow} />);
+    expect(screen.getByRole("button", { name: /Confirm & place/i })).toBeDisabled();
+    await user.click(screen.getByRole("radio", { name: "Pay Now" }));
+    await user.click(screen.getByRole("button", { name: "Continue to payment" }));
+    expect(onPayNow).toHaveBeenCalledWith(quote);
+    expect(placeOrder).not.toHaveBeenCalled();
+  });
+
+  it("confirms an eligible POD order and displays its simulated transaction", async () => {
+    const user = userEvent.setup();
+    const order: OrderResponse = { ...BASE_ORDER, payment_status: "DUE",
+      balance_due: BASE_ORDER.total, can_pay_now: true };
+    const paid: OrderResponse = { ...order, payment_status: "PAID",
+      payment_method: "SIMULATED_ONLINE", balance_due: 0, can_pay_now: false };
+    const confirm = vi.spyOn(api, "confirmPayment").mockResolvedValue({
+      id: "txn_sample", mode: "SIMULATED", source: "POD", currency: "INR",
+      amount: BASE_ORDER.total, status: "SUCCEEDED", created_at: BASE_ORDER.placed_at,
+      reversed_at: null, order: paid,
+    });
+    const onViewOrder = vi.fn();
+    render(<PaymentPage token="tok" target={{ kind: "POD", order }}
+      onBack={vi.fn()} onViewOrder={onViewOrder} />);
+    await user.click(screen.getByRole("button", { name: /Confirm payment/i }));
+    expect(confirm).toHaveBeenCalledWith("tok", { source: "POD", order_id: order.id });
+    expect(await screen.findByText("txn_sample")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Confirm payment/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "View order" }));
+    expect(onViewOrder).toHaveBeenCalledWith(paid);
+  });
+
+  it("preserves controlled QuoteModal payment method and shows Finalized/Payment labels in OrdersPanel", async () => {
+    const quote = makePreview();
+    render(
+      <QuoteModal
+        token="tok"
+        preview={quote}
+        paymentMethod="ONLINE"
+        onPaymentMethodChange={vi.fn()}
+        onClose={vi.fn()}
+        onRefreshQuote={vi.fn()}
+        onOrderPlaced={vi.fn()}
+        onPreviewUpdated={vi.fn()}
+        onPayNow={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("radio", { name: "Pay Now" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Continue to payment" })).toBeEnabled();
+
+    const cancelledPaid: OrderResponse = {
+      ...BASE_ORDER,
+      status: "CANCELLED",
+      payment_method: "SIMULATED_ONLINE",
+      payment_status: "REVERSED",
+      balance_due: 0,
+      can_pay_now: false,
+      can_cancel: false,
+      events: [
+        ...BASE_ORDER.events,
+        {
+          id: "oe_pay_2",
+          seq: 2,
+          event_type: "PAYMENT",
+          status: "PLACED",
+          message: "Simulated payment completed.",
+          created_at: BASE_ORDER.placed_at,
+        },
+        {
+          id: "oe_cancel_3",
+          seq: 3,
+          event_type: "CANCELLED",
+          status: "CANCELLED",
+          message: "Order cancelled: Cancelled by user",
+          created_at: BASE_ORDER.placed_at,
+        },
+      ],
+    };
+    render(
+      <OrdersPanel
+        token="tok"
+        orders={[cancelledPaid]}
+        selectedOrderId={cancelledPaid.id}
+        onSelectOrder={vi.fn()}
+        onOrderUpdated={vi.fn()}
+        onRefreshOrders={vi.fn().mockResolvedValue(undefined)}
+        onReorderDish={vi.fn().mockResolvedValue(undefined)}
+        onGoToGenie={vi.fn()}
+        onGoToMenu={vi.fn()}
+        streamState="live"
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Finalized");
+    expect(screen.getByText("#2 · Payment")).toBeInTheDocument();
   });
 });
 
@@ -871,12 +980,13 @@ describe("Modal focus management", () => {
         onRefreshQuote={vi.fn().mockResolvedValue(undefined)}
         onOrderPlaced={vi.fn().mockResolvedValue(undefined)}
         onPreviewUpdated={vi.fn()}
+        onPayNow={vi.fn()}
       />,
     );
 
     expect(screen.getByRole("button", { name: "Close quote modal" })).toHaveFocus();
     await user.tab();
-    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(screen.getByRole("radio", { name: "Pay Now" })).toHaveFocus();
 
     unmount();
     expect(document.activeElement).toBe(trigger);

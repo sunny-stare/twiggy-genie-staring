@@ -14,6 +14,8 @@ import type {
   MenuResponse,
   OrderEventResponse,
   OrderResponse,
+  PaymentRequest,
+  PaymentTransaction,
   PreviewOrderResponse,
   ProfileResponse,
   ProfileUpdateRequest,
@@ -267,6 +269,17 @@ export const api = {
       `/api/orders/confirmations/${encodeURIComponent(confirmationId)}/approve`,
       token,
       { method: "POST" },
+    );
+  },
+  confirmPayment(token: string, payment: PaymentRequest) {
+    return request<PaymentTransaction>("/api/payments/confirm", token, {
+      method: "POST",
+      body: JSON.stringify(payment),
+    });
+  },
+  getPaymentTransaction(token: string, orderId: string) {
+    return request<PaymentTransaction>(
+      `/api/payments/orders/${encodeURIComponent(orderId)}`, token,
     );
   },
   placeOrder(

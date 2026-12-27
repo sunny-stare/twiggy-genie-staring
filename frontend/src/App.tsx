@@ -20,6 +20,7 @@ import {
 } from "./components/Icons";
 import { OrdersPanel } from "./components/OrdersPanel";
 import { ProfileModal } from "./components/ProfileModal";
+import { PaymentPage, type PaymentPageTarget } from "./components/PaymentPage";
 import { QuoteModal } from "./components/QuoteModal";
 import { RecommendationsCard } from "./components/RecommendationsCard";
 import { ThemeToggle } from "./components/ThemeToggle";
@@ -99,6 +100,8 @@ export default function App() {
   const [groupShareTokens, setGroupShareTokens] = useState<Record<string, string>>({});
   const [agentSession, setAgentSession] = useState<AgentSessionResponse | null>(null);
   const [preview, setPreview] = useState<PreviewOrderResponse | null>(null);
+  const [quotePaymentMethod, setQuotePaymentMethod] = useState<"POD" | "ONLINE" | null>(null);
+  const [payment, setPayment] = useState<PaymentPageTarget | null>(null);
   const [tab, setTab] = useState<Tab>("chat");
   const [showProfile, setShowProfile] = useState(false);
   const [showCartSheet, setShowCartSheet] = useState(false);
@@ -158,6 +161,8 @@ export default function App() {
     setSelectedOrderId(null);
     setAgentSession(null);
     setPreview(null);
+    setQuotePaymentMethod(null);
+    setPayment(null);
     setTab("chat");
     setShowProfile(false);
     setShowCartSheet(false);
@@ -332,6 +337,7 @@ export default function App() {
   const handleOrderPlaced = useCallback(
     async (order: OrderResponse, stayInChat = false) => {
       setPreview(null);
+      setQuotePaymentMethod(null);
       setShowCartSheet(false);
       setShowGenieDrawer(false);
       handleOrderUpdated(order);
@@ -453,6 +459,7 @@ export default function App() {
       applyCartUpdate(freshCart, true);
       const quote = await api.previewOrder(token, freshCart.version);
       setShowCartSheet(false);
+      setQuotePaymentMethod(null);
       setPreview(quote);
     } catch (err) {
       setGlobalError(err instanceof ApiError ? err.message : "Could not create checkout quote.");
@@ -576,6 +583,25 @@ export default function App() {
           )}
         </div>
       </div>
+    );
+  }
+
+  if (payment) {
+    return (
+      <PaymentPage
+        token={token}
+        target={payment}
+        onBack={() => setPayment(null)}
+        onViewOrder={(order) => {
+          setPayment(null);
+          if (payment.kind === "CART") {
+            void handleOrderPlaced(order);
+          } else {
+            handleOrderUpdated(order);
+            handleViewOrder(order.id);
+          }
+        }}
+      />
     );
   }
 
@@ -793,6 +819,8 @@ export default function App() {
               orders={orders}
               selectedOrderId={selectedOrderId}
               onSelectOrder={setSelectedOrderId}
+              onPayNow={(order) => setPayment({ kind: "POD", order })}
+              onViewTransaction={(order) => setPayment({ kind: "RECEIPT", order })}
               onOrderUpdated={handleOrderUpdated}
               onRefreshOrders={refreshOrders}
               onReorderDish={handleReorderDish}
@@ -1028,10 +1056,16 @@ export default function App() {
         <QuoteModal
           token={token}
           preview={preview}
-          onClose={() => setPreview(null)}
+          paymentMethod={quotePaymentMethod}
+          onPaymentMethodChange={setQuotePaymentMethod}
+          onClose={() => {
+            setPreview(null);
+            setQuotePaymentMethod(null);
+          }}
           onRefreshQuote={handleOpenPreview}
           onOrderPlaced={handleOrderPlaced}
           onPreviewUpdated={setPreview}
+          onPayNow={(quote) => setPayment({ kind: "CART", quote })}
         />
       )}
     </div>

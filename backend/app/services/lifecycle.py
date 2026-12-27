@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.models.identity import User
-from app.models.order import Order, OrderEvent
+from app.models.order import Order, OrderEvent, PaymentTransaction
 from app.schemas.order import OrderEventResponse, OrderResponse
 
 NON_TERMINAL_STATUSES: tuple[str, ...] = (
@@ -264,6 +264,7 @@ def cancel_order(
                 cancelled_at=current_time,
                 payment_status=case(
                     (Order.payment_status == "DUE", "VOID"),
+                    (Order.payment_status == "PAID", "REVERSED"),
                     else_=Order.payment_status,
                 ),
                 cancellation_reason=clean_reason,
@@ -288,6 +289,15 @@ def cancel_order(
                     "status": fresh_status,
                 },
             )
+
+        db.execute(
+            update(PaymentTransaction)
+            .where(
+                PaymentTransaction.order_id == oid,
+                PaymentTransaction.reversed_at.is_(None),
+            )
+            .values(reversed_at=current_time)
+        )
 
         seq = _next_event_seq(db, oid)
         db.add(

@@ -14,7 +14,7 @@ import app.models  # noqa: F401
 from app.core.database import Base, get_db
 from app.main import app
 from app.models.catalogue import Dish, Restaurant
-from app.models.order import Order, OrderConfirmation
+from app.models.order import Order, OrderConfirmation, PaymentTransaction
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -377,3 +377,95 @@ def test_order_history_owner_isolation(client: TestClient, db_session: Session) 
     assert len(client.get("/api/orders", headers=_auth(token_a)).json()) == 1
     assert client.get("/api/orders", headers=_auth(token_b)).json() == []
     assert client.get(f"/api/orders/{order['id']}", headers=_auth(token_b)).status_code == 404
+
+def test_simulated_cart_payment_is_atomic_and_owner_scoped(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_checkout_fixture(db_session)
+    token, _ = _signup(client, email="sim-cart@example.com")
+    foreign, _ = _signup(client, email="sim-foreign@example.com")
+    headers = _auth(token)
+    cart = client.post("/api/cart/items", headers=headers, json={"dish_id": "D500"}).json()
+    quote = client.post("/api/orders/preview", headers=headers).json()
+    request = {"source": "CART", "confirmation_id": quote["confirmation_id"]}
+    payment_url = "/api/payments/confirm"
+    injected = client.post(payment_url, headers=headers, json={**request, "amount": 1})
+    assert injected.status_code == 422
+    assert client.post(payment_url, headers=_auth(foreign), json=request).status_code == 404
+    assert db_session.query(Order).count() == 0
+
+    receipt = client.post(payment_url, headers=headers, json=request).raise_for_status().json()
+    order = receipt["order"]
+    assert receipt["status"] == "SUCCEEDED" and receipt["mode"] == "SIMULATED"
+    assert receipt["amount"] == cart["total"] == order["total"]
+    assert order["payment_method"] == "SIMULATED_ONLINE" and order["payment_status"] == "PAID"
+    assert order["balance_due"] == 0 and order["can_pay_now"] is False
+    assert client.get("/api/cart", headers=headers).json()["items"] == []
+    assert client.post(payment_url, headers=headers, json=request).json()["id"] == receipt["id"]
+    receipt_url = f"/api/payments/orders/{order['id']}"
+    assert client.get(receipt_url, headers=_auth(foreign)).status_code == 404
+    assert client.get(receipt_url, headers=headers).json()["id"] == receipt["id"]
+    assert db_session.query(Order).count() == db_session.query(PaymentTransaction).count() == 1
+
+    cancelled = client.post(f"/api/orders/{order['id']}/cancel", headers=headers).json()
+    assert cancelled["payment_status"] == "REVERSED"
+    reversed_receipt = client.get(receipt_url, headers=headers).json()
+    assert reversed_receipt["status"] == "REVERSED"
+    assert reversed_receipt["reversed_at"] is not None
+
+
+def test_pod_simulation_rechecks_eligibility_and_recovers_retries(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_checkout_fixture(db_session)
+    token, _ = _signup(client, email="sim-pod@example.com")
+    headers = _auth(token)
+
+    def place() -> dict:
+        client.post("/api/cart/items", headers=headers, json={"dish_id": "D500"}).raise_for_status()
+        quote = client.post("/api/orders/preview", headers=headers).raise_for_status().json()
+        return client.post(
+            "/api/orders", headers=headers, json={"confirmation_id": quote["confirmation_id"]}
+        ).raise_for_status().json()
+
+    order = place()
+    request = {"source": "POD", "order_id": order["id"]}
+    assert client.get(f"/api/payments/orders/{order['id']}", headers=headers).status_code == 404
+    response = client.post("/api/payments/confirm", headers=headers, json=request)
+    receipt = response.raise_for_status().json()
+    assert receipt["source"] == "POD" and receipt["amount"] == order["balance_due"]
+    assert receipt["order"]["id"] == order["id"]
+    assert receipt["order"]["version"] == order["version"] + 1
+    assert receipt["order"]["payment_status"] == "PAID"
+    replay = client.post("/api/payments/confirm", headers=headers, json=request)
+    assert replay.json()["id"] == receipt["id"]
+    assert db_session.query(Order).count() == db_session.query(PaymentTransaction).count() == 1
+
+    dispatched = place()
+    row = db_session.get(Order, dispatched["id"])
+    assert row is not None
+    row.status = "OUT_FOR_DELIVERY"
+    db_session.commit()
+    rejected = client.post(
+        "/api/payments/confirm", headers=headers, json={"source": "POD", "order_id": row.id}
+    )
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "PAYMENT_NOT_AVAILABLE"
+    assert db_session.query(PaymentTransaction).count() == 1
+
+
+def test_simulated_checkout_preserves_high_value_and_stale_quote_checks(
+    client: TestClient, db_session: Session
+) -> None:
+    _seed_checkout_fixture(db_session)
+    token, _ = _signup(client, email="sim-high-value@example.com")
+    headers = _auth(token)
+    client.post("/api/cart/items", headers=headers, json={"dish_id": "D502"}).raise_for_status()
+    quote = client.post("/api/orders/preview", headers=headers).raise_for_status().json()
+    request = {"source": "CART", "confirmation_id": quote["confirmation_id"]}
+    pay = "/api/payments/confirm"
+    assert client.post(pay, headers=headers, json=request).status_code == 403
+    client.post(quote["approval_url"], headers=headers).raise_for_status()
+    client.delete("/api/cart", headers=headers).raise_for_status()
+    assert client.post(pay, headers=headers, json=request).status_code == 409
+    assert db_session.query(Order).count() == db_session.query(PaymentTransaction).count() == 0

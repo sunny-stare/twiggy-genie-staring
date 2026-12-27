@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.models.cart import Cart, CartItem
 from app.models.catalogue import Restaurant
 from app.models.identity import User, UserAddress
-from app.models.order import Order, OrderConfirmation, OrderEvent, OrderItem
+from app.models.order import Order, OrderConfirmation, OrderEvent, OrderItem, PaymentTransaction
 from app.schemas.identity import DietType, normalize_allergens
 from app.schemas.order import (
     OrderEventResponse,
@@ -41,6 +41,7 @@ from app.services.policy import (
 )
 from app.services.pricing import CheckoutPrice, price_checkout
 
+PAYABLE_ORDER_STATUSES = ("PLACED", "ACCEPTED", "PREPARING")
 PREVIEW_TTL_MINUTES = 5
 HIGH_VALUE_THRESHOLD_PAISE = 200_000  # Exact ₹2,000 is ordinary; > ₹2,000 requires second approval
 
@@ -110,12 +111,12 @@ def _to_preview_response(conf: OrderConfirmation) -> PreviewOrderResponse:
 
 
 def _to_order_response(order: Order) -> OrderResponse:
-    personal_pod = order.group_order_id is None and order.payment_method == "PAY_ON_DELIVERY"
-    payment_status = cast(PaymentStatus | None, order.payment_status) if personal_pod else None
+    personal = order.group_order_id is None
+    payment_status = cast(PaymentStatus | None, order.payment_status) if personal else None
     balance_due = None
     if payment_status == "DUE":
         balance_due = paise_to_rupees_value(order.total_paise)
-    elif payment_status == "VOID":
+    elif payment_status in ("VOID", "PAID", "REVERSED"):
         balance_due = 0
 
     return OrderResponse(
@@ -150,7 +151,8 @@ def _to_order_response(order: Order) -> OrderResponse:
         can_pay_now=(
             payment_status == "DUE"
             and order.total_paise > 0
-            and order.status in ("PLACED", "ACCEPTED", "PREPARING")
+            and order.payment_method == "PAY_ON_DELIVERY"
+            and order.status in PAYABLE_ORDER_STATUSES
         ),
         delivery_mode=order.delivery_mode,
         group_order_id=order.group_order_id,
@@ -498,6 +500,8 @@ def place_order(
     db: Session,
     user: User,
     req: PlaceOrderRequest,
+    *,
+    simulated_payment: bool = False,
 ) -> OrderResponse:
     """Atomically verify preview, lock cart, consume confirmation, create order, finalize cart."""
     # Lost-response recovery via idempotency key
@@ -722,8 +726,8 @@ def place_order(
             eta_minutes=eta_mins,
             is_eta_estimated=is_est,
             status="PLACED",
-            payment_method="PAY_ON_DELIVERY",
-            payment_status="DUE",
+            payment_method="SIMULATED_ONLINE" if simulated_payment else "PAY_ON_DELIVERY",
+            payment_status="PAID" if simulated_payment else "DUE",
             version=1,
             next_transition_at=next_due_at("PLACED", base_time=now),
             idempotency_key=req.idempotency_key,
@@ -733,6 +737,15 @@ def place_order(
         )
         db.add(order)
         db.flush()
+
+        if simulated_payment:
+            db.add(PaymentTransaction(
+                id=f"txn_{uuid.uuid4().hex}",
+                order_id=order_id,
+                source="CART",
+                amount_paise=pricing.total_paise,
+                created_at=now,
+            ))
 
         for item in snapshot_items:
             db.add(
@@ -760,7 +773,8 @@ def place_order(
                 status="PLACED",
                 message=(
                     f"Order placed from {rest.name}. "
-                    f"₹{paise_to_rupees_value(pricing.total_paise)} due on delivery."
+                    f"₹{paise_to_rupees_value(pricing.total_paise)} "
+                    + ("paid (simulation)." if simulated_payment else "due on delivery.")
                 ),
                 created_at=now,
             )

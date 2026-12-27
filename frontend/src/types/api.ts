@@ -511,6 +511,22 @@ export interface OrderEventResponse {
   created_at: string;
 }
 
+export type PaymentRequest =
+  | { source: "CART"; confirmation_id: string }
+  | { source: "POD"; order_id: string };
+
+export interface PaymentTransaction {
+  id: string;
+  source: PaymentRequest["source"];
+  mode: "SIMULATED";
+  status: "SUCCEEDED" | "REVERSED";
+  currency: "INR";
+  amount: number;
+  created_at: string;
+  reversed_at: string | null;
+  order: OrderResponse;
+}
+
 export interface OrderResponse {
   pricing?: PricingBreakdown | null;
   id: string;
@@ -536,7 +552,7 @@ export interface OrderResponse {
   cancellation_reason: string | null;
   high_value_approved: boolean;
   payment_method?: string;
-  payment_status?: "DUE" | "VOID" | "COLLECTION_UNVERIFIED" | null;
+  payment_status?: "DUE" | "VOID" | "COLLECTION_UNVERIFIED" | "PAID" | "REVERSED" | null;
   balance_due?: number | null;
   can_pay_now?: boolean;
   delivery_mode?: GroupDeliveryMode | null;

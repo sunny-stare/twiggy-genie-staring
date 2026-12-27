@@ -33,6 +33,8 @@ interface OrdersPanelProps {
   onReorderDish: (dishId: string, quantity: number) => Promise<void>;
   onGoToGenie: () => void;
   onGoToMenu: () => void;
+  onPayNow?: (order: OrderResponse) => void;
+  onViewTransaction?: (order: OrderResponse) => void;
   onFindFaster?: (prompt: string) => void;
   streamState?: OrderStreamState;
   onRegisterStreamAbort?: (abortFn: ((graceful?: boolean) => void) | null) => void;
@@ -66,6 +68,8 @@ function formatReceiptText(order: OrderResponse): string {
     ...(order.payment_status === "DUE" && order.balance_due != null
       ? [`Payment: ${formatINR(order.balance_due)} due on delivery`]
       : []),
+    ...(order.payment_status === "PAID" ? ["Payment: Paid (simulated)"] : []),
+    ...(order.payment_status === "REVERSED" ? ["Payment: Reversed (simulated)"] : []),
     ...(order.payment_status === "VOID" ? ["Payment: No amount due"] : []),
     ...(order.payment_status === "COLLECTION_UNVERIFIED"
       ? ["Payment: Cash collection unverified"]
@@ -100,6 +104,8 @@ export function OrdersPanel({
   onGoToGenie,
   onGoToMenu,
   onFindFaster,
+  onPayNow,
+  onViewTransaction,
   streamState: externalStreamState,
   onRegisterStreamAbort,
 }: OrdersPanelProps) {
@@ -131,6 +137,10 @@ export function OrdersPanel({
     enabled: externalStreamState === undefined,
   });
   const streamState = externalStreamState ?? localStreamState;
+  const displayStreamState =
+    selectedOrder && TERMINAL_ORDER_STATUSES.has(selectedOrder.status)
+      ? "done"
+      : streamState;
 
   async function handleCancelConfirm() {
     if (!selectedOrder) return;
@@ -295,6 +305,12 @@ export function OrdersPanel({
                     {formatINR(selectedOrder.balance_due)} due on delivery
                   </span>
                 )}
+                {selectedOrder.payment_status === "PAID" && (
+                  <span className="badge badge-neutral">Paid (simulated)</span>
+                )}
+                {selectedOrder.payment_status === "REVERSED" && (
+                  <span className="badge badge-neutral">Payment reversed (simulated)</span>
+                )}
                 {selectedOrder.payment_status === "VOID" && (
                   <span className="badge badge-neutral">No amount due</span>
                 )}
@@ -310,16 +326,16 @@ export function OrdersPanel({
               )}
             </div>
             <span
-              className={`stream-pill ${streamState}`}
+              className={`stream-pill ${displayStreamState}`}
               role="status"
               aria-live="polite"
             >
               <span className="stream-dot" aria-hidden="true" />
-              {streamState === "live"
+              {displayStreamState === "live"
                 ? "Live"
-                : streamState === "reconnecting"
+                : displayStreamState === "reconnecting"
                   ? "Reconnecting…"
-                  : streamState === "done"
+                  : displayStreamState === "done"
                     ? "Finalized"
                     : "Idle"}
             </span>
@@ -378,6 +394,18 @@ export function OrdersPanel({
           </div>
 
           <div className="row" style={{ flexWrap: "wrap", gap: "0.4rem" }}>
+            {selectedOrder.can_pay_now && onPayNow && (
+              <button className="btn btn-primary" type="button"
+                onClick={() => onPayNow(selectedOrder)}>
+                Pay Now
+              </button>
+            )}
+            {selectedOrder.payment_method === "SIMULATED_ONLINE" && onViewTransaction && (
+              <button className="btn btn-sm" type="button"
+                onClick={() => onViewTransaction(selectedOrder)}>
+                View transaction
+              </button>
+            )}
             {selectedOrder.can_cancel && (
               <>
                 <button
@@ -452,7 +480,7 @@ export function OrdersPanel({
                 >
                   <div className="between">
                     <strong>
-                      #{ev.seq} · {statusLabel(ev.status)}
+                      #{ev.seq} · {ev.event_type === "PAYMENT" ? "Payment" : statusLabel(ev.status)}
                     </strong>
                     <span className="muted tabular">
                       {new Date(ev.created_at).toLocaleTimeString()}

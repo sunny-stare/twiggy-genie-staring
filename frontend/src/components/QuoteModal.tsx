@@ -10,20 +10,32 @@ import { IconCheck, IconClock, IconRefresh, IconShield, IconX } from "./Icons";
 interface QuoteModalProps {
   token: string;
   preview: PreviewOrderResponse;
+  paymentMethod?: "POD" | "ONLINE" | null;
+  onPaymentMethodChange?: (method: "POD" | "ONLINE" | null) => void;
   onClose: () => void;
   onRefreshQuote: () => Promise<void>;
   onOrderPlaced: (order: OrderResponse) => Promise<void>;
   onPreviewUpdated: (preview: PreviewOrderResponse) => void;
+  onPayNow: (preview: PreviewOrderResponse) => void;
 }
 
 export function QuoteModal({
   token,
   preview,
+  paymentMethod,
+  onPaymentMethodChange,
   onClose,
   onRefreshQuote,
   onOrderPlaced,
   onPreviewUpdated,
+  onPayNow,
 }: QuoteModalProps) {
+  const [localMethod, setLocalMethod] = useState<"POD" | "ONLINE" | null>(null);
+  const method = paymentMethod !== undefined ? paymentMethod : localMethod;
+  const setMethod = (next: "POD" | "ONLINE" | null) => {
+    if (onPaymentMethodChange) onPaymentMethodChange(next);
+    else setLocalMethod(next);
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isStale, setIsStale] = useState(false);
@@ -51,6 +63,11 @@ export function QuoteModal({
   }
 
   async function handleConfirmOrder() {
+    if (method === "ONLINE") {
+      onPayNow(preview);
+      return;
+    }
+    if (method !== "POD") return;
     setBusy(true);
     setError(null);
     try {
@@ -151,7 +168,7 @@ export function QuoteModal({
           ))}
           {preview.pricing && <PriceDetails subtotal={preview.subtotal} pricing={preview.pricing} />}
           <div className="between quote-total-row">
-            <strong>Due on delivery</strong>
+            <strong>Total</strong>
             <strong className="tabular quote-total-val">{formatINR(preview.total)}</strong>
           </div>
         </div>
@@ -169,6 +186,22 @@ export function QuoteModal({
               <span>Confirm &amp; place order</span>
             </div>
           </div>
+        )}
+
+        {!isStale && (
+          <fieldset className="payment-options" disabled={busy}>
+            <legend>Payment method</legend>
+            <label>
+              <input type="radio" name="checkout-payment" checked={method === "ONLINE"}
+                onChange={() => setMethod("ONLINE")} />
+              Pay Now
+            </label>
+            <label>
+              <input type="radio" name="checkout-payment" checked={method === "POD"}
+                onChange={() => setMethod("POD")} />
+              Pay on Delivery
+            </label>
+          </fieldset>
         )}
 
         {error && (
@@ -208,10 +241,12 @@ export function QuoteModal({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy}
+              disabled={busy || method === null}
               onClick={handleConfirmOrder}
             >
-              {busy ? "Placing order…" : `Confirm & place (${formatINR(preview.total)})`}
+              {method === "ONLINE"
+                ? "Continue to payment"
+                : busy ? "Placing order…" : `Confirm & place (${formatINR(preview.total)})`}
             </button>
           )}
         </div>
