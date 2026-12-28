@@ -2,7 +2,9 @@
 
 Twiggy Genie is a simulated food-ordering app for diners and external AI assistants. It lets reviewers browse six Indian cities, order through Genie or a regular cart, and follow simulated delivery. The browser agent and external clients use the same authenticated MCP tools.
 
-[Live demo](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/) · [Health](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/health) · [Live build verification](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/52144552945)
+[Live demo](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/) · [Health](https://twiggy-genie.2sekgwycxnr6e.ap-southeast-1.cs.amazonlightsail.com/health) · [Live build verification](https://github.com/sunny-stare/twiggy-genie-staring/actions/runs/52144552945) · [MIT License](LICENSE)
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## Screenshots
 
@@ -190,3 +192,7 @@ This is the validation and evaluation index for the [detailed AI usage log](docs
 ## Architecture
 
 [Architecture, checkout sequence, data model, and trade-offs](ARCHITECTURE.md)
+
+## License
+
+Source code and documentation in this repository are licensed under the [MIT License](LICENSE). Any third-party organizer dataset archive referenced during setup is excluded from this repository and is not covered by the MIT License.
