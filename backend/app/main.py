@@ -20,6 +20,8 @@ from app.api.auth import router as auth_router
 from app.api.cart import router as cart_router
 from app.api.discovery import router as discovery_router
 from app.api.groups import router as groups_router
+from app.api.mcp_oauth import current_mcp_session
+from app.api.mcp_oauth import router as mcp_oauth_router
 from app.api.orders import router as orders_router
 from app.api.payments import router as payments_router
 from app.api.preferences import router as preferences_router
@@ -111,6 +113,7 @@ app.include_router(payments_router)
 app.include_router(groups_router)
 app.include_router(preferences_router)
 app.include_router(agent_router)
+app.include_router(mcp_oauth_router)
 
 
 @app.get("/health")
@@ -171,7 +174,7 @@ async def _dispatch_mcp_asgi(request: Request, db: Session, user_id: str) -> Res
 @app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
 async def mcp_endpoint(
     request: Request,
-    us: Annotated[tuple[User, UserSession], Depends(current_user_session)],
+    us: Annotated[tuple[User, UserSession], Depends(current_mcp_session)],
     db: Session = Depends(get_db),  # noqa: B008
 ) -> Response:
     """Authenticated Streamable HTTP MCP endpoint (/mcp) with JSON discovery fallback on GET."""

@@ -53,5 +53,7 @@ def create_access_token(
     return encoded, token_id, expire
 
 
-def decode_access_token(token: str) -> dict[str, Any]:
-    return jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+def decode_access_token(token: str, *, verify_audience: bool = True) -> dict[str, Any]:
+    return jwt.decode(
+        token, settings.secret_key, algorithms=[ALGORITHM], options={"verify_aud": verify_audience}
+    )

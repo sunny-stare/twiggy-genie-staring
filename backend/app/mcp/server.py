@@ -37,6 +37,7 @@ from app.services import cart as cart_svc
 from app.services import checkout as checkout_svc
 from app.services import discovery as discovery_svc
 from app.services import lifecycle as lifecycle_svc
+from app.services.mcp_oauth import SCOPE
 
 # Request-scoped authenticated context (set by the authenticated FastAPI /mcp wrapper)
 _ctx_db: ContextVar[Session | None] = ContextVar("mcp_db", default=None)
@@ -128,8 +129,16 @@ mcp_server = MCPServer(
 )
 
 
+_oauth_tool_meta = (
+    {"securitySchemes": [{"type": "oauth2", "scopes": [SCOPE]}]}
+    if settings.mcp_oauth_issuer else None
+)
+
+
 @mcp_server.tool(
     name="search_restaurants",
+    title="Search Restaurants",
+    meta=_oauth_tool_meta,
     description=(
         "Search open own-city restaurants with safe dishes matching diet, allergen, "
         "checkout total for the requested quantity, spice, rating, and ETA constraints."
@@ -182,6 +191,8 @@ def search_restaurants(
 
 @mcp_server.tool(
     name="get_menu",
+    title="Get Restaurant Menu",
+    meta=_oauth_tool_meta,
     description="Return a restaurant's menu with per-dish deterministic policy eligibility.",
     annotations=ToolAnnotations(
         read_only_hint=True,
@@ -200,6 +211,8 @@ def get_menu(restaurant_id: str) -> MenuResponse:
 
 @mcp_server.tool(
     name="add_to_cart",
+    title="Update Cart Items",
+    meta=_oauth_tool_meta,
     description=(
         "Add, set exact quantity (set_quantity=true; quantity=0 removes), remove (remove=true), "
         "or swap (swap_dish_id=<old_dish_id>) a dish in the owner's persistent cart. Enforces "
@@ -248,6 +261,8 @@ def add_to_cart(
 
 @mcp_server.tool(
     name="view_cart",
+    title="View Cart",
+    meta=_oauth_tool_meta,
     description="View the authenticated owner's persistent cart, constraints, totals, and version.",
     annotations=ToolAnnotations(
         read_only_hint=False,  # The first call can create a persistent cart.
@@ -266,6 +281,8 @@ def view_cart() -> CartResponse:
 
 @mcp_server.tool(
     name="preview_order",
+    title="Preview Order",
+    meta=_oauth_tool_meta,
     description=(
         "Create a 5-minute single-use checkout confirmation preview bound to owner, cart version, "
         "profile version, and live repriced total. Quotes above ₹2000 require owner approval."
@@ -288,6 +305,8 @@ def preview_order(expected_version: int | None = None) -> PreviewOrderResponse:
 
 @mcp_server.tool(
     name="place_order",
+    title="Place Order",
+    meta=_oauth_tool_meta,
     description=(
         "Atomically consume a valid confirmation ID and place an immutable order. "
         "Orders strictly above ₹2000 fail with HIGH_VALUE_APPROVAL_REQUIRED until owner approval."
@@ -313,6 +332,8 @@ def place_order(confirmation_id: str, idempotency_key: str | None = None) -> Ord
 
 @mcp_server.tool(
     name="track_order",
+    title="Track Order",
+    meta=_oauth_tool_meta,
     description="Track one owned order by order_id (status, due time, events), or list orders.",
     annotations=ToolAnnotations(
         read_only_hint=True,
@@ -335,6 +356,8 @@ def track_order(order_id: str | None = None) -> TrackOrderResponse:
 
 @mcp_server.tool(
     name="cancel_order",
+    title="Cancel Order",
+    meta=_oauth_tool_meta,
     description="Cancel an owned order while it is still in PLACED or ACCEPTED status.",
     annotations=ToolAnnotations(
         read_only_hint=False,

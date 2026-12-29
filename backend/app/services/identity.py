@@ -34,22 +34,42 @@ from app.services import stream_signals
 from app.services.weather import CITY_COORDS
 
 
-def _issue_session(db: Session, user: User, scope: str, minutes: int) -> str:
+def stage_session(
+    db: Session,
+    user_id: str,
+    scope: str,
+    minutes: int,
+    *,
+    audience: str | None = None,
+    issuer: str | None = None,
+    client_id: str | None = None,
+) -> str:
+    """Stage a session so callers can commit it atomically with other writes."""
     jti = uuid.uuid4().hex
+    claims = {"scope": scope}
+    if audience is not None and issuer is not None:
+        claims.update(aud=audience, iss=issuer)
+    if client_id is not None:
+        claims["client_id"] = client_id
     token, token_id, expires_at = create_access_token(
-        subject=user.id,
-        extra={"scope": scope},
+        subject=user_id,
+        extra=claims,
         minutes=minutes,
         jti=jti,
     )
     session = UserSession(
         id=token_id,
-        user_id=user.id,
+        user_id=user_id,
         token_hash=hash_token(token),
         scope=scope,
         expires_at=expires_at,
     )
     db.add(session)
+    return token
+
+
+def _issue_session(db: Session, user: User, scope: str, minutes: int) -> str:
+    token = stage_session(db, user.id, scope, minutes)
     db.commit()
     return token
 
@@ -318,7 +338,7 @@ def signup_user(db: Session, req: SignupRequest) -> tuple[User, str]:
     return user, token
 
 
-def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
+def authenticate_user(db: Session, email: str, password: str) -> User:
     try:
         normalized = normalize_email(email)
     except ValueError as exc:
@@ -332,6 +352,11 @@ def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "UNAUTHORIZED", "message": "Invalid email or password"},
         )
+    return user
+
+
+def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
+    user = authenticate_user(db, email, password)
     token = _issue_session(db, user, scope="browser", minutes=settings.access_token_expire_minutes)
     return user, token
 
@@ -362,7 +387,9 @@ def create_eval_user_token(db: Session, req: EvalTokenRequest) -> str:
     return _issue_session(db, user, scope="eval", minutes=settings.eval_token_expire_minutes)
 
 
-def resolve_session_user(db: Session, authorization: str | None) -> tuple[User, UserSession]:
+def resolve_session_user(
+    db: Session, authorization: str | None, *, mcp_audience: str | None = None
+) -> tuple[User, UserSession]:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -375,7 +402,15 @@ def resolve_session_user(db: Session, authorization: str | None) -> tuple[User, 
             detail={"code": "UNAUTHORIZED", "message": "Empty Bearer token"},
         )
     try:
-        claims = decode_access_token(raw)
+        claims = decode_access_token(raw, verify_audience=mcp_audience is None)
+        if "aud" in claims or claims.get("scope") == "mcp":
+            if (
+                mcp_audience is None
+                or claims.get("aud") != mcp_audience
+                or claims.get("iss") != settings.mcp_oauth_issuer
+                or claims.get("scope") != "mcp"
+            ):
+                raise jwt.InvalidAudienceError("Invalid MCP token audience, issuer, or scope")
     except jwt.PyJWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -48,6 +50,7 @@ class Settings(BaseSettings):
     dataset_dir: str = "./data/raw/twiggy_genie_v1"
 
     mcp_path: str = "/mcp"
+    mcp_oauth_issuer: str = ""
     mcp_internal_url: str = ""
     mcp_max_tool_calls_per_turn: int = 12
     mcp_rate_limit_per_min: int = 120
@@ -83,6 +86,24 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+    @model_validator(mode="after")
+    def validate_mcp_oauth_issuer(self) -> Settings:
+        if self.mcp_oauth_issuer:
+            issuer = urlsplit(self.mcp_oauth_issuer)
+            loopback = issuer.hostname in {"localhost", "127.0.0.1", "::1"}
+            if (
+                not issuer.hostname
+                or issuer.username is not None
+                or issuer.path
+                or issuer.query
+                or issuer.fragment
+                or (issuer.scheme != "https" and not (
+                    issuer.scheme == "http" and loopback and not self.production
+                ))
+            ):
+                raise ValueError("MCP_OAUTH_ISSUER must be a canonical HTTPS origin")
+        return self
 
 
 settings = Settings()

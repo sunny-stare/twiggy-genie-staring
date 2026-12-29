@@ -139,6 +139,7 @@ jobs:
                       "PORT": "8080",
                       "CADDY_TRUSTED_PROXIES": "private_ranges",
                       "MCP_ALLOWED_HOSTS": "127.0.0.1:8000," + urlsplit(os.environ["LIGHTSAIL_PUBLIC_URL"]).netloc,
+                      "MCP_OAUTH_ISSUER": os.environ["LIGHTSAIL_PUBLIC_URL"].rstrip("/"),
                       "ALLOWED_ORIGINS": os.environ["LIGHTSAIL_PUBLIC_URL"].rstrip("/"),
                       "DATABASE_URL": os.environ["DATABASE_URL"],
                       "SECRET_KEY": os.environ["SECRET_KEY"],

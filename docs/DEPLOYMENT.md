@@ -6,6 +6,8 @@ The current reviewer deployment serves revision `58` (`2b77b5c`) with the GitHub
 
 For a custom domain, include its authority in `MCP_ALLOWED_HOSTS` alongside the internal MCP authority, and its browser origin in `ALLOWED_ORIGINS`.
 
+Lightsail sets `MCP_OAUTH_ISSUER` to the public HTTPS origin. Set this variable on other public deployments to enable MCP OAuth. Route `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource` (including its `/mcp` suffix) to the backend. OAuth clients register through discovery, then users sign in and consent with their Twiggy Genie account. OAuth access tokens are scoped to `/mcp`.
+
 
 ## Primary Production — AWS Lightsail Micro (`E0`, `2026-12-25`)
 

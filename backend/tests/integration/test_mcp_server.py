@@ -196,6 +196,7 @@ def test_mcp_tools_list_matches_contract_and_hides_owner_params(
 
     for tool in tools:
         name = tool["name"]
+        assert isinstance(tool.get("title"), str) and tool["title"].strip(), name
         annotations = tool["annotations"]
         assert annotations.get("readOnlyHint") is (name in read_only_tools), name
         assert annotations.get("destructiveHint") is (name in destructive_tools), name

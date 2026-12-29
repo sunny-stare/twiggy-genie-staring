@@ -20,10 +20,20 @@
         Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
         Strict-Transport-Security "max-age=31536000"
     }
+    handle /api/oauth/* {
+        request_body {
+            max_size 32KB
+        }
+        import app_proxy
+    }
     handle /api/* {
         import app_proxy
     }
     handle /mcp* {
+        import app_proxy
+    }
+    @oauth_discovery path /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp
+    handle @oauth_discovery {
         import app_proxy
     }
     handle /health {
