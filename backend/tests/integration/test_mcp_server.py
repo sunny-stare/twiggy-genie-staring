@@ -190,8 +190,18 @@ def test_mcp_tools_list_matches_contract_and_hides_owner_params(
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     assert names == set(contract["required_tools"])
 
-    # No tool exposes user_id or owner_id; all 8 tools expose typed outputSchema
+    read_only_tools = {"search_restaurants", "get_menu", "track_order"}
+    destructive_tools = {"add_to_cart", "place_order", "cancel_order"}
+    non_idempotent_tools = {"add_to_cart", "preview_order"}
+
     for tool in tools:
+        name = tool["name"]
+        annotations = tool["annotations"]
+        assert annotations.get("readOnlyHint") is (name in read_only_tools), name
+        assert annotations.get("destructiveHint") is (name in destructive_tools), name
+        assert annotations.get("idempotentHint") is (name not in non_idempotent_tools), name
+        assert annotations.get("openWorldHint") is False, name
+
         props = set(tool.get("inputSchema", {}).get("properties", {}).keys())
         assert "user_id" not in props
         assert "owner_id" not in props

@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -133,6 +134,12 @@ mcp_server = MCPServer(
         "Search open own-city restaurants with safe dishes matching diet, allergen, "
         "checkout total for the requested quantity, spice, rating, and ETA constraints."
     ),
+    annotations=ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
 )
 def search_restaurants(
     city: str | None = None,
@@ -176,6 +183,12 @@ def search_restaurants(
 @mcp_server.tool(
     name="get_menu",
     description="Return a restaurant's menu with per-dish deterministic policy eligibility.",
+    annotations=ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
 )
 def get_menu(restaurant_id: str) -> MenuResponse:
     db, user = _require_context()
@@ -192,6 +205,12 @@ def get_menu(restaurant_id: str) -> MenuResponse:
         "or swap (swap_dish_id=<old_dish_id>) a dish in the owner's persistent cart. Enforces "
         "independent write-time policy checks, server-side repricing, spending authority, "
         "single-restaurant rule, and optimistic locking."
+    ),
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
     ),
 )
 def add_to_cart(
@@ -230,6 +249,12 @@ def add_to_cart(
 @mcp_server.tool(
     name="view_cart",
     description="View the authenticated owner's persistent cart, constraints, totals, and version.",
+    annotations=ToolAnnotations(
+        read_only_hint=False,  # The first call can create a persistent cart.
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
 )
 def view_cart() -> CartResponse:
     db, user = _require_context()
@@ -244,6 +269,12 @@ def view_cart() -> CartResponse:
     description=(
         "Create a 5-minute single-use checkout confirmation preview bound to owner, cart version, "
         "profile version, and live repriced total. Quotes above ₹2000 require owner approval."
+    ),
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
     ),
 )
 def preview_order(expected_version: int | None = None) -> PreviewOrderResponse:
@@ -261,6 +292,12 @@ def preview_order(expected_version: int | None = None) -> PreviewOrderResponse:
         "Atomically consume a valid confirmation ID and place an immutable order. "
         "Orders strictly above ₹2000 fail with HIGH_VALUE_APPROVAL_REQUIRED until owner approval."
     ),
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,  # A confirmation can only be consumed once.
+        open_world_hint=False,
+    ),
 )
 def place_order(confirmation_id: str, idempotency_key: str | None = None) -> OrderResponse:
     db, user = _require_context()
@@ -277,6 +314,12 @@ def place_order(confirmation_id: str, idempotency_key: str | None = None) -> Ord
 @mcp_server.tool(
     name="track_order",
     description="Track one owned order by order_id (status, due time, events), or list orders.",
+    annotations=ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
 )
 def track_order(order_id: str | None = None) -> TrackOrderResponse:
     db, user = _require_context()
@@ -293,6 +336,12 @@ def track_order(order_id: str | None = None) -> TrackOrderResponse:
 @mcp_server.tool(
     name="cancel_order",
     description="Cancel an owned order while it is still in PLACED or ACCEPTED status.",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
 )
 def cancel_order(order_id: str, reason: str | None = None) -> OrderResponse:
     db, user = _require_context()
