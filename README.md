@@ -196,3 +196,5 @@ This is the validation and evaluation index for the [detailed AI usage log](docs
 ## License
 
 Source code and documentation in this repository are licensed under the [MIT License](LICENSE). Any third-party organizer dataset archive referenced during setup is excluded from this repository and is not covered by the MIT License.
+
+[![M8ven Score](https://m8ven.ai/badge/mcp/sunny-stare-twiggy-genie-staring-3utpwj?v=1320f092922f4de7445d8d3145a71a60)](https://m8ven.ai/mcp/sunny-stare-twiggy-genie-staring-3utpwj?s=readme)
